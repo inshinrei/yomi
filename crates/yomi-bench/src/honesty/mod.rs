@@ -4,7 +4,7 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-pub use sample::{Empty, measure, run_sample};
+pub use sample::{MeasureFail, measure, run_sample};
 pub use text::{ParseFail, parse, render};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,8 +56,11 @@ pub enum Protocol {
 pub enum Gate {
     Hold,
     Regress(ArmId),
+    Alloc(ArmId),
     Protocol(Protocol),
 }
+
+pub(super) const MAX_SAMPLES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProveFail {
@@ -70,6 +73,14 @@ pub enum ProveFail {
     HoldB,
     RegressB,
     Dataset,
+}
+
+pub fn arm_spread(report: &Report, arm: ArmId) -> Option<Spread> {
+    spread(
+        &report.arms[arm_slot(arm)].samples,
+        report.ci_seed,
+        report.ci_draws,
+    )
 }
 
 pub fn spread(samples: &[u64], seed: u64, draws: u16) -> Option<Spread> {
@@ -97,10 +108,14 @@ pub fn gate(baseline: &Report, candidate: &Report) -> Gate {
         return Gate::Protocol(kind);
     }
     match regressed(baseline, candidate) {
-        Ok(Some(arm)) => Gate::Regress(arm),
-        Ok(None) => Gate::Hold,
-        Err(kind) => Gate::Protocol(kind),
+        Ok(Some(arm)) => return Gate::Regress(arm),
+        Ok(None) => {}
+        Err(kind) => return Gate::Protocol(kind),
     }
+    if let Some(arm) = alloc_regressed(baseline, candidate) {
+        return Gate::Alloc(arm);
+    }
+    Gate::Hold
 }
 
 pub fn retarget(report: &Report, arm: ArmId, median: u64) -> Report {
@@ -234,6 +249,29 @@ fn regressed(baseline: &Report, candidate: &Report) -> Result<Option<ArmId>, Pro
         }
     }
     Ok(None)
+}
+
+fn alloc_regressed(baseline: &Report, candidate: &Report) -> Option<ArmId> {
+    let arms = [ArmId::A, ArmId::B];
+    for (index, arm) in arms.into_iter().enumerate() {
+        if alloc_worse(&baseline.arms[index], &candidate.arms[index]) {
+            return Some(arm);
+        }
+    }
+    None
+}
+
+fn alloc_worse(baseline: &Arm, candidate: &Arm) -> bool {
+    (0..baseline.before.len()).any(|index| {
+        tag_delta(candidate.before[index].count, candidate.after[index].count)
+            > tag_delta(baseline.before[index].count, baseline.after[index].count)
+            || tag_delta(candidate.before[index].live, candidate.after[index].live)
+                > tag_delta(baseline.before[index].live, baseline.after[index].live)
+    })
+}
+
+pub(super) fn tag_delta(before: u64, after: u64) -> i128 {
+    i128::from(after) - i128::from(before)
 }
 
 fn arm_slot(arm: ArmId) -> usize {

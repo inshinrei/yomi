@@ -13,16 +13,22 @@ const ARM_A: u64 = 0x9E37_79B9;
 const ARM_B: u64 = 0xBF58_476D_1CE4_E5B9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Empty;
+pub enum MeasureFail {
+    Empty,
+    Uncounted,
+}
 
 pub fn measure(
     dataset: u64,
     warmup: u16,
     samples: &mut [u64],
     body: &mut dyn FnMut(u64) -> u64,
-) -> Result<([TagSnap; 5], [TagSnap; 5]), Empty> {
+) -> Result<([TagSnap; 5], [TagSnap; 5]), MeasureFail> {
+    if !counting_alloc() {
+        return Err(MeasureFail::Uncounted);
+    }
     if samples.is_empty() {
-        return Err(Empty);
+        return Err(MeasureFail::Empty);
     }
     for _ in 0..warmup {
         let value = body(black_box(dataset));
@@ -40,7 +46,11 @@ pub fn measure(
     Ok((before, after))
 }
 
-pub fn run_sample() -> Result<Report, Empty> {
+fn counting_alloc() -> bool {
+    cfg!(any(test, feature = "count-alloc"))
+}
+
+pub fn run_sample() -> Result<Report, MeasureFail> {
     let mut a_samples = vec![0u64; SAMPLES];
     let mut b_samples = vec![0u64; SAMPLES];
     let (a_before, a_after) = measure(DATASET, WARMUP, &mut a_samples, &mut |steps| {

@@ -1,6 +1,6 @@
 use super::{
-    Arm, ArmId, Empty, Gate, ParseFail, Protocol, ProveFail, Report, TagSnap, exceeds_tenth, gate,
-    measure, median, parse, prove, render, retarget, run_sample, spread,
+    Arm, ArmId, Gate, MeasureFail, ParseFail, Protocol, ProveFail, Report, TagSnap, arm_spread,
+    exceeds_tenth, gate, measure, median, parse, prove, render, retarget, run_sample, spread,
 };
 use crate::alloc::AllocTag;
 
@@ -103,6 +103,27 @@ fn tenth_holds_on_1100_and_regresses_on_1101() {
 }
 
 #[test]
+fn alloc_growth_is_alloc_and_a_drop_holds() {
+    let base = flat(&[1000], &[1000]);
+    let mut grown = base.clone();
+    grown.arms[0].after[0].count += 1;
+    assert_eq!(gate(&base, &grown), Gate::Alloc(ArmId::A));
+    let mut other = base.clone();
+    other.arms[1].after[0].live += 1;
+    assert_eq!(gate(&base, &other), Gate::Alloc(ArmId::B));
+    let mut both = base.clone();
+    both.arms[0].after[0].count += 1;
+    both.arms[1].after[0].count += 1;
+    assert_eq!(gate(&base, &both), Gate::Alloc(ArmId::A));
+    let mut shrunk = base.clone();
+    shrunk.arms[0].after[0].count -= 1;
+    assert_eq!(gate(&base, &shrunk), Gate::Hold);
+    let mut slower = retarget(&base, ArmId::A, 1101);
+    slower.arms[0].after[0].count += 1;
+    assert_eq!(gate(&base, &slower), Gate::Regress(ArmId::A));
+}
+
+#[test]
 fn retarget_b_regresses_only_b() {
     let base = flat(&[1000], &[1000]);
     let next = retarget(&base, ArmId::B, 1101);
@@ -153,10 +174,11 @@ fn dataset_mismatch_is_protocol_not_regress() {
 }
 
 #[test]
-fn render_and_parse_roundtrip() {
+fn render_prints_spread_and_tag_deltas() {
     let report = tiny();
     let text = render(&report);
-    let expected = "\
+    assert!(text.starts_with(
+        "\
 yomi-honesty 1
 dataset 7
 warmup 1
@@ -166,24 +188,100 @@ arm a
 samples 2
 3
 1
-ours 0 0 0 0
-scratch 0 0 0 0
-storage 0 0 0 0
-wire 2 8 5 0
-host 0 0 0 0
-arm b
-samples 1
-4
-ours 0 0 0 0
-scratch 0 0 0 0
-storage 0 0 0 0
-wire 0 0 0 0
-host 0 0 0 0
-";
-    assert_eq!(text, expected);
+"
+    ));
+    for arm in [ArmId::A, ArmId::B] {
+        let stats = arm_spread(&report, arm).unwrap();
+        for line in [
+            format!("median {}", stats.median_ns),
+            format!("p99 {}", stats.p99_ns),
+            format!("ci95_low {}", stats.ci95_low_ns),
+            format!("ci95_high {}", stats.ci95_high_ns),
+        ] {
+            assert!(text.contains(&format!("{line}\n")), "{line}");
+        }
+    }
+    let wire = "wire 2 8 5 0 3 -8\n";
+    assert!(text.contains(wire));
+    assert!(text.contains("ours 0 0 0 0 0 0\n"));
     assert_eq!(parse(&text).unwrap(), report);
     assert_eq!(render(&parse(&text).unwrap()), text);
+    let lied_median = text.replacen(
+        &format!(
+            "median {}\n",
+            arm_spread(&report, ArmId::A).unwrap().median_ns
+        ),
+        "median 0\n",
+        1,
+    );
+    assert_eq!(parse(&lied_median).unwrap_err(), ParseFail::Stats);
+    let lied_delta = text.replacen(wire, "wire 2 8 5 0 9 -8\n", 1);
+    assert_eq!(parse(&lied_delta).unwrap_err(), ParseFail::Stats);
 }
+
+#[test]
+fn sample_count_above_the_cap_is_short() {
+    let head = "\
+yomi-honesty 1
+dataset 1
+warmup 1
+ci_seed 1
+ci_draws 1
+arm a
+samples ";
+    assert_eq!(
+        parse(&format!("{head}{}\n", u64::MAX)).unwrap_err(),
+        ParseFail::Short
+    );
+    assert_eq!(
+        parse(&format!("{head}{}\n", super::MAX_SAMPLES + 1)).unwrap_err(),
+        ParseFail::Short
+    );
+    assert!(parse(&constant_report(super::MAX_SAMPLES)).is_ok());
+}
+
+fn constant_report(count: usize) -> String {
+    let mut text = format!(
+        "\
+yomi-honesty 1
+dataset 1
+warmup 1
+ci_seed 1
+ci_draws 1
+arm a
+samples {count}
+"
+    );
+    for _ in 0..count {
+        text.push_str("8\n");
+    }
+    text.push_str(CONSTANT_TAIL);
+    text
+}
+
+const CONSTANT_TAIL: &str = "\
+median 8
+p99 8
+ci95_low 8
+ci95_high 8
+ours 0 0 0 0 0 0
+scratch 0 0 0 0 0 0
+storage 0 0 0 0 0 0
+wire 0 0 0 0 0 0
+host 0 0 0 0 0 0
+arm b
+samples 1
+8
+median 8
+p99 8
+ci95_low 8
+ci95_high 8
+ours 0 0 0 0 0 0
+scratch 0 0 0 0 0 0
+storage 0 0 0 0 0 0
+wire 0 0 0 0 0 0
+host 0 0 0 0 0 0
+";
 
 #[test]
 fn bad_version_fails_parse() {
@@ -236,7 +334,10 @@ fn zero_seed_zero_draws_and_unknown_key_fail_parse() {
 #[test]
 fn measure_rejects_an_empty_buffer() {
     let mut samples = [];
-    assert_eq!(measure(1, 0, &mut samples, &mut |_| 0).unwrap_err(), Empty);
+    assert_eq!(
+        measure(1, 0, &mut samples, &mut |_| 0).unwrap_err(),
+        MeasureFail::Empty
+    );
 }
 
 #[test]

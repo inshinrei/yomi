@@ -8,6 +8,7 @@ autobins = false
 autobenches = false
 
 [features]
+default = ["count-alloc"]
 count-alloc = []
 
 [lints]
