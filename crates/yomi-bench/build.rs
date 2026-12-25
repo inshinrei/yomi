@@ -25,9 +25,72 @@ fn main() {
     }
     println!("cargo::rerun-if-env-changed=RUSTC");
     println!("cargo::rerun-if-changed=src/size_asserts.rs");
-    if !under_ceiling_fails(&rustc, &out) {
+    println!("cargo::rerun-if-changed=src/lib.rs");
+    if !witnesses_present() || !under_ceiling_fails(&rustc, &out) {
         exit(1);
     }
+}
+
+const WITNESSES: [&str; 10] = [
+    "BudgetLocalId",
+    "BudgetEntityKey",
+    "BudgetRemoteId",
+    "BudgetBlobId",
+    "BudgetCancelGen",
+    "BudgetDirtyBitset4",
+    "BudgetFrameHeader",
+    "BudgetOutboxEntryMeta",
+    "BudgetDeltaHeader",
+    "BudgetAuthState",
+];
+
+#[allow(clippy::disallowed_methods)]
+fn witnesses_present() -> bool {
+    let manifest = match env_var("CARGO_MANIFEST_DIR") {
+        Some(value) => value,
+        None => {
+            eprintln!("CARGO_MANIFEST_DIR is unset");
+            return false;
+        }
+    };
+    let root = Path::new(&manifest);
+    let size = match fs::read_to_string(root.join("src/size_asserts.rs")) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("failed to read size asserts: {err}");
+            return false;
+        }
+    };
+    let lib = match fs::read_to_string(root.join("src/lib.rs")) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("failed to read bench lib: {err}");
+            return false;
+        }
+    };
+    for name in WITNESSES {
+        let struct_name = format!("struct {name}");
+        let sized = format!("size_of::<{name}>");
+        if !code_has(&size, &struct_name) || !code_has(&lib, &sized) {
+            eprintln!("missing layout witness {name}");
+            return false;
+        }
+    }
+    if !code_has(&size, "const ROWS: usize = 10;") {
+        eprintln!("layout row count drifted");
+        return false;
+    }
+    true
+}
+
+fn code_has(src: &str, needle: &str) -> bool {
+    src.lines().any(|line| {
+        let code = match line.split_once("//") {
+            Some((code, _)) => code,
+            None => line,
+        };
+        code.contains(needle)
+    })
 }
 
 #[allow(clippy::disallowed_methods)]

@@ -2,7 +2,7 @@ mod escape;
 mod std_path;
 
 pub(crate) use escape::escape_hits;
-pub(super) use std_path::std_paths;
+pub(super) use std_path::{std_paths, std_paths_using, std_state};
 
 pub(super) fn blank_non_code(source: &str) -> String {
     let bytes = source.as_bytes();

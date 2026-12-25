@@ -1,13 +1,25 @@
 use super::{at_boundary, ident, skip_ws, word_at};
 
 pub(crate) fn std_paths(blanked: &str) -> Vec<(usize, &'static str)> {
+    let (aliases, invoked) = std_state(blanked, &[]);
+    std_paths_using(blanked, &aliases, invoked)
+}
+
+pub(crate) fn std_state(blanked: &str, prior: &[Vec<u8>]) -> (Vec<Vec<u8>>, bool) {
     let bytes = blanked.as_bytes();
-    let aliases = std_aliases(bytes);
-    let invoked = invokes_std(bytes);
+    (std_aliases(bytes, prior), invokes_std(bytes))
+}
+
+pub(crate) fn std_paths_using(
+    blanked: &str,
+    aliases: &[Vec<u8>],
+    invoked: bool,
+) -> Vec<(usize, &'static str)> {
+    let bytes = blanked.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(next) = std_item(bytes, i, &aliases, blanked, invoked, &mut found) {
+        if let Some(next) = std_item(bytes, i, aliases, blanked, invoked, &mut found) {
             i = next.max(i + 1);
             continue;
         }
@@ -185,8 +197,8 @@ fn alias_width(bytes: &[u8], i: usize, name: &[u8]) -> Option<usize> {
     word_at(bytes, start, name).then_some(prefix + name.len())
 }
 
-fn std_aliases(bytes: &[u8]) -> Vec<Vec<u8>> {
-    let mut aliases = Vec::new();
+fn std_aliases(bytes: &[u8], prior: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut aliases = prior.to_vec();
     let mut i = 0;
     while i < bytes.len() {
         if at_boundary(bytes, i) && word_at(bytes, i, b"use") {
@@ -373,7 +385,8 @@ fn invokes_std(bytes: &[u8]) -> bool {
     while i < bytes.len() {
         if bytes[i] == b'!' && ident(bytes[i - 1]) {
             let mut k = skip_ws(bytes, i + 1);
-            if bytes.get(k) == Some(&b'(') {
+            let open = bytes.get(k);
+            if open == Some(&b'(') || open == Some(&b'{') || open == Some(&b'[') {
                 k = skip_ws(bytes, k + 1);
                 if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
                     k = skip_ws(bytes, k + 2);
