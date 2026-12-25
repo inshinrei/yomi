@@ -1,4 +1,5 @@
 pub mod alloc;
+pub mod honesty;
 
 mod size_asserts;
 
