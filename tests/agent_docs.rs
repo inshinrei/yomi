@@ -101,6 +101,7 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+#[allow(clippy::disallowed_methods)]
 fn read_text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))
 }
@@ -168,6 +169,7 @@ fn scalar(value: &str) -> Option<String> {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 fn workspace_members(root: &Path) -> Result<Vec<String>, String> {
     let mut names = vec![package_name(&read_text(&root.join("Cargo.toml"))?)?];
     let crates = root.join("crates");
@@ -184,6 +186,7 @@ fn workspace_members(root: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+#[allow(clippy::disallowed_methods)]
 fn present_crates(root: &Path, root_package: &str) -> Result<Vec<String>, String> {
     let mut names = vec![root_package.to_string()];
     let crates = root.join("crates");

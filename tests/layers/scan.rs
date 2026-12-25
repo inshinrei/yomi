@@ -174,6 +174,7 @@ pub(crate) fn tree_hits(crate_name: &str, place: &str, tree: &str) -> Vec<String
     sorted(hits)
 }
 
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn live_hits(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     walk(root, &mut files);
@@ -253,6 +254,7 @@ fn crate_dir_of(crate_name: &str, rel: &str) -> String {
     format!("crates/{}", norm(crate_name))
 }
 
+#[allow(clippy::disallowed_methods)]
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -272,6 +274,7 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 fn cargo_tree(root: &Path, pkg: &str) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!("yomi-tree-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;

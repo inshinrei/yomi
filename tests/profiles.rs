@@ -190,6 +190,7 @@ fn thin_lto_fixture_fails() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn workspace_profiles_match() -> Result<(), String> {
     let text = fs::read_to_string(repo_root().join("Cargo.toml")).map_err(|err| err.to_string())?;
     let hits = check(&text);
@@ -247,6 +248,7 @@ fn dev_profile_unwinds() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn resolved_release_flags_when_asked() -> Result<(), String> {
     if option_env!("YOMI_RESOLVE_PROFILE") != Some("1") {
         return Ok(());

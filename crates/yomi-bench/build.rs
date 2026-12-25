@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::exit;
 
+#[allow(clippy::disallowed_methods)]
 fn main() {
     let rustc = match env_var("RUSTC") {
         Some(value) => value,

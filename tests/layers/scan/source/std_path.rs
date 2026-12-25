@@ -22,6 +22,9 @@ fn std_item(
     blanked: &str,
     found: &mut Vec<(usize, &'static str)>,
 ) -> Option<usize> {
+    if let Some(next) = pasted_dollar(bytes, i, blanked, found) {
+        return Some(next);
+    }
     if let Some(next) = std_prefix(bytes, i, blanked, found) {
         return Some(next);
     }
@@ -66,6 +69,17 @@ fn path_tail(
     if bytes.get(k) == Some(&b'*') {
         found.push((line_at(blanked, at), "std::*"));
         return Some(k + 1);
+    }
+    if bytes.get(k) == Some(&b'$') {
+        let mut j = k + 1;
+        let start = j;
+        while j < bytes.len() && ident(bytes[j]) {
+            j += 1;
+        }
+        if j > start {
+            found.push((line_at(blanked, at), "std::$"));
+            return Some(j);
+        }
     }
     let (kind, next) = banned_std(bytes, k)?;
     found.push((line_at(blanked, at), kind));
@@ -201,24 +215,117 @@ fn std_aliases(bytes: &[u8]) -> Vec<Vec<u8>> {
 fn note_renames(bytes: &[u8], known: &[Vec<u8>], aliases: &mut Vec<Vec<u8>>) {
     let mut i = 0;
     while i < bytes.len() {
-        if at_boundary(bytes, i)
-            && word_at(bytes, i, b"use")
-            && let Some(after) = alias_introduced(bytes, skip_ws(bytes, i + 3), known)
-        {
-            note_std_binding(bytes, after, aliases);
+        if at_boundary(bytes, i) && word_at(bytes, i, b"use") {
+            let after = skip_ws(bytes, i + 3);
+            if let Some(at) = alias_introduced(bytes, after, known) {
+                note_std_binding(bytes, at, aliases);
+            } else if let Some(open) = qualifier_group(bytes, after) {
+                note_alias_group(bytes, open, known, aliases);
+            }
         }
         i += 1;
     }
 }
 
 fn alias_introduced(bytes: &[u8], i: usize, known: &[Vec<u8>]) -> Option<usize> {
-    if !at_boundary(bytes, i) {
+    let mut k = skip_ws(bytes, i);
+    if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+        k = skip_ws(bytes, k + 2);
+    }
+    loop {
+        if !at_boundary(bytes, k) {
+            return None;
+        }
+        if let Some(width) = known.iter().find_map(|name| alias_width(bytes, k, name)) {
+            return Some(k + width);
+        }
+        let width = qualifier_width(bytes, k)?;
+        k = skip_ws(bytes, k + width);
+        if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+            k = skip_ws(bytes, k + 2);
+            continue;
+        }
         return None;
     }
-    known
-        .iter()
-        .find_map(|name| alias_width(bytes, i, name))
-        .map(|width| i + width)
+}
+
+fn qualifier_width(bytes: &[u8], i: usize) -> Option<usize> {
+    for word in [b"super".as_slice(), b"crate".as_slice(), b"self".as_slice()] {
+        if word_at(bytes, i, word) {
+            return Some(word.len());
+        }
+    }
+    None
+}
+
+fn qualifier_group(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut k = skip_ws(bytes, i);
+    if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+        k = skip_ws(bytes, k + 2);
+    }
+    loop {
+        let width = qualifier_width(bytes, k)?;
+        k = skip_ws(bytes, k + width);
+        if !bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+            return None;
+        }
+        k = skip_ws(bytes, k + 2);
+        if bytes.get(k) == Some(&b'{') {
+            return Some(k);
+        }
+    }
+}
+
+fn note_alias_group(bytes: &[u8], open: usize, known: &[Vec<u8>], aliases: &mut Vec<Vec<u8>>) {
+    let mut depth = 1i32;
+    let mut i = open + 1;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => {
+                if depth == 1
+                    && let Some(width) = known.iter().find_map(|name| alias_width(bytes, i, name))
+                {
+                    note_std_binding(bytes, i + width, aliases);
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+fn pasted_dollar(
+    bytes: &[u8],
+    i: usize,
+    blanked: &str,
+    found: &mut Vec<(usize, &'static str)>,
+) -> Option<usize> {
+    if !(at_boundary(bytes, i) && bytes.get(i) == Some(&b'$')) {
+        return None;
+    }
+    let mut k = i + 1;
+    let start = k;
+    while k < bytes.len() && ident(bytes[k]) {
+        k += 1;
+    }
+    if k == start {
+        return None;
+    }
+    k = skip_ws(bytes, k);
+    if !bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+        return None;
+    }
+    k = skip_ws(bytes, k + 2);
+    let (kind, next) = banned_std(bytes, k)?;
+    found.push((line_at(blanked, i), kind));
+    Some(next)
 }
 
 fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {

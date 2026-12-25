@@ -17,58 +17,208 @@ macro_rules! assert_max_layout {
     };
 }
 
-macro_rules! layout_budget {
-    ($name:ident, native: $ns:literal, align $na:literal, wasm: $ws:literal, align $wa:literal) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        #[repr(C, align($na))]
-        struct $name([u8; $ns]);
-        #[cfg(target_arch = "wasm32")]
-        #[repr(C, align($wa))]
-        struct $name([u8; $ws]);
-        impl $name {
-            const NATIVE_SIZE: usize = $ns;
-            const NATIVE_ALIGN: usize = $na;
-            const WASM_SIZE: usize = $ws;
-            const WASM_ALIGN: usize = $wa;
+#[allow(dead_code)]
+mod layout {
+    use core::marker::PhantomData;
+    use core::mem::{align_of, size_of};
+
+    #[repr(C, align(8))]
+    struct BudgetLocalId {
+        raw: u64,
+        _marker: PhantomData<fn() -> ()>,
+    }
+
+    #[repr(C, align(8))]
+    struct BudgetEntityKey {
+        kind: u16,
+        flags: u16,
+        id: u64,
+    }
+
+    #[repr(C, align(8))]
+    struct BudgetRemoteId {
+        lo: u64,
+        hi: u64,
+        len: usize,
+        cap: usize,
+    }
+
+    #[repr(C, align(8))]
+    struct BudgetBlobId(u64, u64);
+
+    struct BudgetCancelGen(u32);
+
+    #[repr(C, align(8))]
+    struct BudgetDirtyBitset4([u64; 4]);
+
+    #[repr(C)]
+    struct BudgetFrameHeader {
+        magic: u16,
+        version: u8,
+        kind: u8,
+        seq: u32,
+        payload_len: u32,
+        crc32: u32,
+    }
+
+    #[repr(C, align(8))]
+    struct BudgetOutboxEntryMeta {
+        seq_id: u64,
+        target: BudgetEntityKey,
+        lease_until_ms: u64,
+        next_retry_at_ms: u64,
+        attempts: u8,
+        status: u8,
+        waiting_kind: u16,
+        created_at_ms: u32,
+        waiting_hi: usize,
+        waiting_lo: usize,
+    }
+
+    #[repr(C, align(8))]
+    struct BudgetDeltaHeader {
+        query_id: u32,
+        cancel_gen: u32,
+        version: u64,
+        upserted_len: u32,
+        removed_len: u32,
+    }
+
+    #[repr(C, align(8))]
+    struct BudgetAuthState {
+        account_hi: u64,
+        account_lo: u64,
+        scopes: u64,
+        expires_at_ms: u64,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Spec {
+        native_size: usize,
+        native_align: usize,
+        wasm_size: usize,
+        wasm_align: usize,
+    }
+
+    const ROWS: usize = 10;
+
+    const BUDGETS: [Spec; ROWS] = [
+        Spec {
+            native_size: 8,
+            native_align: 8,
+            wasm_size: 8,
+            wasm_align: 8,
+        },
+        Spec {
+            native_size: 16,
+            native_align: 8,
+            wasm_size: 16,
+            wasm_align: 8,
+        },
+        Spec {
+            native_size: 32,
+            native_align: 8,
+            wasm_size: 24,
+            wasm_align: 8,
+        },
+        Spec {
+            native_size: 16,
+            native_align: 8,
+            wasm_size: 16,
+            wasm_align: 8,
+        },
+        Spec {
+            native_size: 4,
+            native_align: 4,
+            wasm_size: 4,
+            wasm_align: 4,
+        },
+        Spec {
+            native_size: 32,
+            native_align: 8,
+            wasm_size: 32,
+            wasm_align: 8,
+        },
+        Spec {
+            native_size: 16,
+            native_align: 4,
+            wasm_size: 16,
+            wasm_align: 4,
+        },
+        Spec {
+            native_size: 64,
+            native_align: 8,
+            wasm_size: 56,
+            wasm_align: 8,
+        },
+        Spec {
+            native_size: 24,
+            native_align: 8,
+            wasm_size: 24,
+            wasm_align: 8,
+        },
+        Spec {
+            native_size: 32,
+            native_align: 8,
+            wasm_size: 32,
+            wasm_align: 8,
+        },
+    ];
+
+    const fn measured() -> [(usize, usize); ROWS] {
+        [
+            (size_of::<BudgetLocalId>(), align_of::<BudgetLocalId>()),
+            (size_of::<BudgetEntityKey>(), align_of::<BudgetEntityKey>()),
+            (size_of::<BudgetRemoteId>(), align_of::<BudgetRemoteId>()),
+            (size_of::<BudgetBlobId>(), align_of::<BudgetBlobId>()),
+            (size_of::<BudgetCancelGen>(), align_of::<BudgetCancelGen>()),
+            (
+                size_of::<BudgetDirtyBitset4>(),
+                align_of::<BudgetDirtyBitset4>(),
+            ),
+            (
+                size_of::<BudgetFrameHeader>(),
+                align_of::<BudgetFrameHeader>(),
+            ),
+            (
+                size_of::<BudgetOutboxEntryMeta>(),
+                align_of::<BudgetOutboxEntryMeta>(),
+            ),
+            (
+                size_of::<BudgetDeltaHeader>(),
+                align_of::<BudgetDeltaHeader>(),
+            ),
+            (size_of::<BudgetAuthState>(), align_of::<BudgetAuthState>()),
+        ]
+    }
+
+    const fn budgets_hold() {
+        let got = measured();
+        let mut i = 0;
+        while i < ROWS {
+            let row = BUDGETS[i];
+            let (size, align) = got[i];
+            assert!(usize::is_power_of_two(row.native_align));
+            assert!(usize::is_power_of_two(row.wasm_align));
+            assert!(row.native_size.is_multiple_of(row.native_align));
+            assert!(row.wasm_size.is_multiple_of(row.wasm_align));
+            assert!(row.wasm_size <= row.native_size);
+            let (expect_size, expect_align) = if cfg!(target_arch = "wasm32") {
+                (row.wasm_size, row.wasm_align)
+            } else {
+                (row.native_size, row.native_align)
+            };
+            assert!(size == expect_size);
+            assert!(align == expect_align);
+            i += 1;
         }
-        assert_max_layout!($name, native: $ns, align $na, wasm: $ws, align $wa);
-    };
+    }
+
+    const _: () = budgets_hold();
 }
-
-macro_rules! lock_budget {
-    ($name:ident, native: $ns:literal, align $na:literal, wasm: $ws:literal, align $wa:literal) => {
-        assert!($name::NATIVE_SIZE == $ns);
-        assert!($name::NATIVE_ALIGN == $na);
-        assert!($name::WASM_SIZE == $ws);
-        assert!($name::WASM_ALIGN == $wa);
-    };
-}
-
-layout_budget!(BudgetLocalId, native: 8, align 8, wasm: 8, align 8);
-layout_budget!(BudgetEntityKey, native: 16, align 8, wasm: 16, align 8);
-layout_budget!(BudgetRemoteId, native: 32, align 8, wasm: 24, align 8);
-layout_budget!(BudgetBlobId, native: 16, align 8, wasm: 16, align 8);
-layout_budget!(BudgetCancelGen, native: 4, align 4, wasm: 4, align 4);
-layout_budget!(BudgetDirtyBitset4, native: 32, align 8, wasm: 32, align 8);
-layout_budget!(BudgetFrameHeader, native: 16, align 4, wasm: 16, align 4);
-layout_budget!(BudgetOutboxEntryMeta, native: 64, align 8, wasm: 56, align 8);
-layout_budget!(BudgetDeltaHeader, native: 24, align 8, wasm: 24, align 8);
-layout_budget!(BudgetAuthState, native: 32, align 8, wasm: 32, align 8);
-
-const _: () = {
-    lock_budget!(BudgetLocalId, native: 8, align 8, wasm: 8, align 8);
-    lock_budget!(BudgetEntityKey, native: 16, align 8, wasm: 16, align 8);
-    lock_budget!(BudgetRemoteId, native: 32, align 8, wasm: 24, align 8);
-    lock_budget!(BudgetBlobId, native: 16, align 8, wasm: 16, align 8);
-    lock_budget!(BudgetCancelGen, native: 4, align 4, wasm: 4, align 4);
-    lock_budget!(BudgetDirtyBitset4, native: 32, align 8, wasm: 32, align 8);
-    lock_budget!(BudgetFrameHeader, native: 16, align 4, wasm: 16, align 4);
-    lock_budget!(BudgetOutboxEntryMeta, native: 64, align 8, wasm: 56, align 8);
-    lock_budget!(BudgetDeltaHeader, native: 24, align 8, wasm: 24, align 8);
-    lock_budget!(BudgetAuthState, native: 32, align 8, wasm: 32, align 8);
-};
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
