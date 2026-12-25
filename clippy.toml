@@ -1,0 +1,18 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "inject ClockPort" },
+  { path = "std::time::Instant::now", reason = "inject ClockPort" },
+  { path = "rand::random", reason = "inject RngPort" },
+  { path = "getrandom::fill", reason = "inject RngPort" },
+  { path = "std::thread::spawn", reason = "L0-L3 are single-owner and spawn no threads; hosts own threads" },
+  { path = "std::env::var", reason = "config enters through BootConfig / ConfigSnapshot, not ambient env reads" },
+  { path = "std::env::var_os", reason = "same as std::env::var" },
+]
+
+disallowed-types = [
+  { path = "std::fs::File", reason = "no direct filesystem I/O in L0-L3" },
+  { path = "std::fs::OpenOptions", reason = "no direct filesystem I/O in L0-L3" },
+]
