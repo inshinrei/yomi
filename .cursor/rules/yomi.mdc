@@ -3,4 +3,4 @@ description: yomi workspace map and allowlist
 alwaysApply: true
 ---
 
-Read AGENTS.md before changing this repo. Treat its table as the dependency allowlist. On every PR, answer the performance.md section 8 checklist. Do not change the toolchain pin or the Rust edition unless the owner approves.
+Read AGENTS.md before changing this repo. Treat its table as the third-party dependency allowlist. Workspace crates follow the rank rule in AGENTS.md. On every PR, answer the performance.md section 8 checklist. Do not change the toolchain pin or the Rust edition unless the owner approves.
