@@ -6,6 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+type StdNames = Vec<Vec<u8>>;
+type StdPaths = Vec<Vec<Vec<u8>>>;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rank {
     L0a,
@@ -139,6 +142,36 @@ pub(crate) fn source_hits_rooted(
     source: &str,
     root: Option<&Path>,
 ) -> Vec<String> {
+    sorted(source_hits_std(crate_name, place, source, root, None))
+}
+
+pub(crate) fn crate_source_hits(crate_name: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let blanked: Vec<String> = files
+        .iter()
+        .map(|(_, src)| source::blank_non_code(src))
+        .collect();
+    let places: Vec<&str> = files.iter().map(|(place, _)| *place).collect();
+    let (locals, exports, invoked) = shared_std(&blanked, &places);
+    let mut hits = Vec::new();
+    for (index, (place, src)) in files.iter().enumerate() {
+        hits.extend(source_hits_std(
+            crate_name,
+            place,
+            src,
+            None,
+            Some((&locals[index], &exports, invoked)),
+        ));
+    }
+    sorted(hits)
+}
+
+fn source_hits_std(
+    crate_name: &str,
+    place: &str,
+    source: &str,
+    root: Option<&Path>,
+    shared: Option<(&StdNames, &StdPaths, bool)>,
+) -> Vec<String> {
     let mut hits = Vec::new();
     note_unknown(crate_name, place, &mut hits);
     let blanked = source::blank_non_code(source);
@@ -149,7 +182,13 @@ pub(crate) fn source_hits_rooted(
     }
     if rank_of(&norm(crate_name)).is_some_and(|rank| ord(rank) <= ord(Rank::L3)) {
         let name = norm(crate_name);
-        for (line, path) in source::std_paths(&blanked) {
+        let paths = match shared {
+            Some((aliases, exports, invoked)) => {
+                source::std_paths_using(&blanked, aliases, exports, invoked)
+            }
+            None => source::std_paths(&blanked, place),
+        };
+        for (line, path) in paths {
             hits.push(format!("{place}:{line}: {name} -> {path}"));
         }
     }
@@ -157,7 +196,49 @@ pub(crate) fn source_hits_rooted(
     for (line, msg) in source::escape_hits(source, place, &crate_dir, root) {
         hits.push(format!("{place}:{line}: {msg}"));
     }
-    sorted(hits)
+    hits
+}
+
+fn shared_std(blanked: &[String], places: &[&str]) -> (Vec<StdNames>, StdPaths, bool) {
+    let mut known = Vec::new();
+    loop {
+        let before = known.len();
+        for text in blanked {
+            let (found, _) = source::std_state(text, &known);
+            for name in found {
+                if !known.iter().any(|have| have == &name) {
+                    known.push(name);
+                }
+            }
+        }
+        if known.len() == before {
+            break;
+        }
+    }
+    let mut pastes = Vec::new();
+    for text in blanked {
+        for name in source::paste_macros(text) {
+            if !pastes.iter().any(|have| have == &name) {
+                pastes.push(name);
+            }
+        }
+    }
+    let invoked = blanked
+        .iter()
+        .any(|text| source::std_invoked(text, &pastes));
+    let locals = blanked
+        .iter()
+        .map(|text| source::local_aliases(text, &known))
+        .collect();
+    let mut exports = Vec::new();
+    for (text, place) in blanked.iter().zip(places) {
+        for path in source::export_paths(text, &source::module_prefix(place)) {
+            if !exports.contains(&path) {
+                exports.push(path);
+            }
+        }
+    }
+    (locals, exports, invoked)
 }
 
 pub(crate) fn tree_hits(crate_name: &str, place: &str, tree: &str) -> Vec<String> {
@@ -174,6 +255,7 @@ pub(crate) fn tree_hits(crate_name: &str, place: &str, tree: &str) -> Vec<String
     sorted(hits)
 }
 
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn live_hits(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     walk(root, &mut files);
@@ -185,6 +267,7 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
             BTreeMap::new()
         }
     };
+    let mut rust_files = Vec::new();
     for path in files {
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
@@ -197,11 +280,36 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
             hits.push(format!("{rel}: unreadable"));
             continue;
         };
-        let text = String::from_utf8_lossy(&bytes);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         if rust_file(&rel) {
-            hits.extend(source_hits_rooted(&crate_name, &rel, &text, Some(root)));
+            rust_files.push((crate_name, rel, text));
         } else if rel == "Cargo.toml" || rel.ends_with("/Cargo.toml") {
             hits.extend(manifest_hits_with(&crate_name, &rel, &text, &workspace));
+        }
+    }
+    let mut by_crate: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, (crate_name, _, _)) in rust_files.iter().enumerate() {
+        by_crate.entry(crate_name.clone()).or_default().push(index);
+    }
+    for indexes in by_crate.values() {
+        let blanked: Vec<String> = indexes
+            .iter()
+            .map(|index| source::blank_non_code(&rust_files[*index].2))
+            .collect();
+        let places: Vec<&str> = indexes
+            .iter()
+            .map(|index| rust_files[*index].1.as_str())
+            .collect();
+        let (locals, exports, invoked) = shared_std(&blanked, &places);
+        for (slot, index) in indexes.iter().enumerate() {
+            let (crate_name, rel, text) = &rust_files[*index];
+            hits.extend(source_hits_std(
+                crate_name,
+                rel,
+                text,
+                Some(root),
+                Some((&locals[slot], &exports, invoked)),
+            ));
         }
     }
     for name in [
@@ -253,6 +361,7 @@ fn crate_dir_of(crate_name: &str, rel: &str) -> String {
     format!("crates/{}", norm(crate_name))
 }
 
+#[allow(clippy::disallowed_methods)]
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -272,6 +381,7 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 fn cargo_tree(root: &Path, pkg: &str) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!("yomi-tree-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;

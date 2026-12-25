@@ -78,6 +78,7 @@ fn git_paths(root: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+#[allow(clippy::disallowed_methods)]
 fn repo_hits(root: &Path) -> Result<Vec<String>, String> {
     let mut hits = Vec::new();
     for rel in git_paths(root)? {

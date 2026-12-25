@@ -155,10 +155,12 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+#[allow(clippy::disallowed_methods)]
 fn read_text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
+#[allow(clippy::disallowed_methods)]
 fn manifest_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = vec![root.join("Cargo.toml")];
     let entries = fs::read_dir(root.join("crates")).map_err(|err| err.to_string())?;

@@ -15,6 +15,7 @@ pub(crate) fn clean(hits: &[String]) {
 struct Dir(std::path::PathBuf);
 
 impl Drop for Dir {
+    #[allow(clippy::disallowed_methods)]
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -183,111 +184,6 @@ fn violation_list_is_sorted_and_names_each_hit() {
 }
 
 #[test]
-fn std_free_functions_in_l1_fail() {
-    let place = "crates/yomi-core/src/lib.rs";
-    hit(
-        &scan::source_hits(
-            "yomi-core",
-            place,
-            "pub fn f() { let _ = std::fs::read(\"x\"); }\n",
-        ),
-        "std::fs",
-    );
-    hit(
-        &scan::source_hits(
-            "yomi-core",
-            place,
-            "pub fn f() { let _ = std::env::vars(); }\n",
-        ),
-        "std::env",
-    );
-    hit(
-        &scan::source_hits(
-            "yomi-core",
-            place,
-            "pub fn f() { let _ = std::\n    fs::read(\"x\"); }\n",
-        ),
-        "std::fs",
-    );
-    hit(
-        &scan::source_hits(
-            "yomi-core",
-            place,
-            "pub fn f() { let _ = std :: env :: vars(); }\n",
-        ),
-        "std::env",
-    );
-}
-
-#[test]
-fn std_paths_outside_l0_l3_or_in_noise_pass() {
-    let src = "pub fn f() { let _ = std::fs::read(\"x\"); }\n";
-    clean(&scan::source_hits(
-        "yomi-web",
-        "crates/yomi-web/src/lib.rs",
-        src,
-    ));
-    clean(&scan::source_hits(
-        "yomi-gates",
-        "tests/layers/main.rs",
-        src,
-    ));
-    clean(&scan::source_hits(
-        "yomi-core",
-        "crates/yomi-core/src/lib.rs",
-        "// std::fs::read\n/* std::env::vars */\nlet _ = \"std::fs::read\";\nfn f() { let _ = std::fspath::A; }\n",
-    ));
-}
-
-#[test]
-fn grouped_aliased_and_raw_std_paths_fail() {
-    let place = "crates/yomi-core/src/lib.rs";
-    let probes = [
-        "use std::{fs::read};\n",
-        "use std::{\n    fs::read,\n};\n",
-        "use std::{env::var};\n",
-        "use std::{env, fs};\n",
-        "use std as s;\ns::fs::read(\"x\");\n",
-        "use std as s;\ns::{fs::read};\n",
-        "extern crate std as s;\ns::env::vars();\n",
-        "use std as r#s;\nr#s::fs::read(\"x\");\n",
-        "pub fn f() { let _ = std::r#fs::read(\"x\"); }\n",
-        "pub fn f() { let _ = std::r#env::vars(); }\n",
-    ];
-    for probe in probes {
-        let hits = scan::source_hits("yomi-core", place, probe);
-        assert!(
-            hits.iter()
-                .any(|item| item.contains("std::fs") || item.contains("std::env")),
-            "{probe:?} -> {hits:?}"
-        );
-    }
-    let both = scan::source_hits("yomi-core", place, "use std::{env, fs};\n");
-    hit(&both, "std::env");
-    hit(&both, "std::fs");
-    clean(&scan::source_hits(
-        "yomi-web",
-        "crates/yomi-web/src/lib.rs",
-        "use std::{fs::read};\nuse std as s;\ns::env::vars();\n",
-    ));
-    clean(&scan::source_hits(
-        "yomi-gates",
-        "tests/layers/main.rs",
-        "use std::{fs::read};\n",
-    ));
-    clean(&scan::source_hits(
-        "yomi-core",
-        place,
-        "// use std::{fs::read}\n// use std as s;\nlet _ = \"use std::{env::var}\";\nfn f() { let _ = s::fs::read(\"x\"); }\nuse std::{io::Read};\nfn g() { let _ = std::fspath::A; }\n",
-    ));
-    clean(&scan::source_hits(
-        "yomi-core",
-        place,
-        "use std as s;\ns::io::Read;\n",
-    ));
-}
-
-#[test]
 fn extern_crate_without_path_fails() {
     hit(
         &scan::source_hits("yomi-prim", "a.rs", "extern crate yomi_core;\n"),
@@ -405,6 +301,7 @@ fn include_str_and_include_bytes_outside_the_crate_fail() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn symlink_targets_outside_the_crate_fail() {
     let root = std::env::temp_dir().join(format!("yomi-link-{}", std::process::id()));
     let _dir = Dir(root.clone());

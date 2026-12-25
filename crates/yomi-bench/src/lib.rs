@@ -1,1 +1,23 @@
+mod size_asserts;
 
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)]
+mod layout_probes;
+
+use size_asserts::layout::{
+    BudgetAuthState, BudgetBlobId, BudgetCancelGen, BudgetDeltaHeader, BudgetDirtyBitset4,
+    BudgetEntityKey, BudgetFrameHeader, BudgetLocalId, BudgetOutboxEntryMeta, BudgetRemoteId,
+};
+
+const _: [usize; 10] = [
+    core::mem::size_of::<BudgetLocalId>(),
+    core::mem::size_of::<BudgetEntityKey>(),
+    core::mem::size_of::<BudgetRemoteId>(),
+    core::mem::size_of::<BudgetBlobId>(),
+    core::mem::size_of::<BudgetCancelGen>(),
+    core::mem::size_of::<BudgetDirtyBitset4>(),
+    core::mem::size_of::<BudgetFrameHeader>(),
+    core::mem::size_of::<BudgetOutboxEntryMeta>(),
+    core::mem::size_of::<BudgetDeltaHeader>(),
+    core::mem::size_of::<BudgetAuthState>(),
+];

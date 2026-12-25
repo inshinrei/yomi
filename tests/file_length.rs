@@ -53,6 +53,7 @@ fn rust_source(path: &str) -> bool {
     })
 }
 
+#[allow(clippy::disallowed_methods)]
 fn offenders(root: &Path) -> Result<Vec<String>, String> {
     let mut paths = git_paths(root, &["ls-files", "-z"])?;
     paths.extend(git_paths(
@@ -81,6 +82,7 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+#[allow(clippy::disallowed_methods)]
 fn write_lines(path: &Path, count: usize) -> Result<(), String> {
     let mut text = String::new();
     for index in 0..count {
@@ -132,6 +134,7 @@ fn this_repo_has_no_long_rust_files() -> Result<(), String> {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn planted_files_follow_the_cap() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("yomi-lines-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
