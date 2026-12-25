@@ -2,7 +2,6 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 
-# Deterministic L0 to L3 code takes time and randomness through injected ports.
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "inject ClockPort" },
   { path = "std::time::Instant::now", reason = "inject ClockPort" },
