@@ -37,7 +37,7 @@ Third-party allowlist only. Add no crate absent from this table.
 
 Commands. `cargo fmt --check`. `cargo clippy --all-targets -- -D warnings`. `cargo test --workspace`. `cargo check -p yomi-prim --no-default-features`.
 
-Toolchain pin. Rust 1.101.0, edition 2024, file `rust-toolchain.toml`. Do not change the toolchain or the edition unless the owner approves.
+Toolchain pin. Rust 1.101.0, edition 2024, `rust-toolchain.toml`. Owner approval required.
 
 PR checklist. performance.md section 8.
 

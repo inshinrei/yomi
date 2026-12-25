@@ -11,6 +11,14 @@ fn clean(hits: &[String]) {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn upward_import_fails() {
     let src = "fn f<'a>(x: &'a str) {\n    use yomi_core::Foo;\n}\n";
@@ -231,6 +239,54 @@ fn std_paths_outside_l0_l3_or_in_noise_pass() {
 }
 
 #[test]
+fn grouped_aliased_and_raw_std_paths_fail() {
+    let place = "crates/yomi-core/src/lib.rs";
+    let probes = [
+        "use std::{fs::read};\n",
+        "use std::{\n    fs::read,\n};\n",
+        "use std::{env::var};\n",
+        "use std::{env, fs};\n",
+        "use std as s;\ns::fs::read(\"x\");\n",
+        "use std as s;\ns::{fs::read};\n",
+        "extern crate std as s;\ns::env::vars();\n",
+        "use std as r#s;\nr#s::fs::read(\"x\");\n",
+        "pub fn f() { let _ = std::r#fs::read(\"x\"); }\n",
+        "pub fn f() { let _ = std::r#env::vars(); }\n",
+    ];
+    for probe in probes {
+        let hits = scan::source_hits("yomi-core", place, probe);
+        assert!(
+            hits.iter()
+                .any(|item| item.contains("std::fs") || item.contains("std::env")),
+            "{probe:?} -> {hits:?}"
+        );
+    }
+    let both = scan::source_hits("yomi-core", place, "use std::{env, fs};\n");
+    hit(&both, "std::env");
+    hit(&both, "std::fs");
+    clean(&scan::source_hits(
+        "yomi-web",
+        "crates/yomi-web/src/lib.rs",
+        "use std::{fs::read};\nuse std as s;\ns::env::vars();\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-gates",
+        "tests/layers/main.rs",
+        "use std::{fs::read};\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-core",
+        place,
+        "// use std::{fs::read}\n// use std as s;\nlet _ = \"use std::{env::var}\";\nfn f() { let _ = s::fs::read(\"x\"); }\nuse std::{io::Read};\nfn g() { let _ = std::fspath::A; }\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-core",
+        place,
+        "use std as s;\ns::io::Read;\n",
+    ));
+}
+
+#[test]
 fn extern_crate_without_path_fails() {
     hit(
         &scan::source_hits("yomi-prim", "a.rs", "extern crate yomi_core;\n"),
@@ -290,6 +346,109 @@ fn include_and_path_outside_the_crate_fail() {
         &scan::source_hits("yomi-prim", place, "#[path = path_name]\nmod stolen;\n"),
         "path target not a literal",
     );
+    hit(
+        &scan::source_hits("yomi-prim", place, "include!(\"/etc/passwd\");\n"),
+        "include outside",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "mod inline { include!(\"../../yomi-core/src/lib.rs\"); }\n",
+        ),
+        "include outside",
+    );
+}
+
+#[test]
+fn include_str_and_include_bytes_outside_the_crate_fail() {
+    let place = "crates/yomi-prim/src/lib.rs";
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "let _ = include_str!(\"../../yomi-core/src/lib.rs\");\n",
+        ),
+        "include outside",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "let _ = include_bytes!(\"../../yomi-core/src/lib.rs\");\n",
+        ),
+        "include outside",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "#[doc = include_str!(\"../../yomi-core/src/lib.rs\")]\nfn f() {}\n",
+        ),
+        "include outside",
+    );
+    hit(
+        &scan::source_hits("yomi-prim", place, "let _ = include_str!(path);\n"),
+        "include target not a literal",
+    );
+    clean(&scan::source_hits(
+        "yomi-prim",
+        place,
+        "let _ = include_str!(\"sibling.txt\");\nlet _ = include_bytes!(\"sibling.bin\");\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-prim",
+        place,
+        "fn f() { let _ = \"include_str!(\\\"../../yomi-core/src/lib.rs\\\")\"; }\n",
+    ));
+}
+
+#[test]
+fn symlink_targets_outside_the_crate_fail() {
+    let root = std::env::temp_dir().join(format!("yomi-link-{}", std::process::id()));
+    let _dir = Dir(root.clone());
+    let _ = std::fs::remove_dir_all(&root);
+    let prim = root.join("crates/yomi-prim/src");
+    let core = root.join("crates/yomi-core/src");
+    std::fs::create_dir_all(&prim).unwrap();
+    std::fs::create_dir_all(&core).unwrap();
+    let core_lib = core.join("lib.rs");
+    std::fs::write(&core_lib, "fn stolen() {}\n").unwrap();
+    std::os::unix::fs::symlink(&core_lib, prim.join("stolen.rs")).unwrap();
+    std::os::unix::fs::symlink(&core, prim.join("other")).unwrap();
+    std::os::unix::fs::symlink(&core_lib, prim.join("note.txt")).unwrap();
+    let real = prim.join("real.rs");
+    std::fs::write(&real, "fn local() {}\n").unwrap();
+    std::os::unix::fs::symlink(&real, prim.join("inside.rs")).unwrap();
+    let place = "crates/yomi-prim/src/lib.rs";
+    hit(
+        &scan::source_hits_rooted("yomi-prim", place, "mod stolen;\n", Some(&root)),
+        "mod outside",
+    );
+    hit(
+        &scan::source_hits_rooted(
+            "yomi-prim",
+            place,
+            "#[path = \"other/lib.rs\"]\nmod kept;\n",
+            Some(&root),
+        ),
+        "path outside",
+    );
+    hit(
+        &scan::source_hits_rooted(
+            "yomi-prim",
+            place,
+            "let _ = include_str!(\"note.txt\");\n",
+            Some(&root),
+        ),
+        "include outside",
+    );
+    clean(&scan::source_hits_rooted(
+        "yomi-prim",
+        place,
+        "mod inside;\n",
+        Some(&root),
+    ));
 }
 
 #[test]

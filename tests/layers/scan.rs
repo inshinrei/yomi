@@ -130,6 +130,15 @@ pub(crate) fn workspace_packages(manifest: &str) -> BTreeMap<String, String> {
 }
 
 pub(crate) fn source_hits(crate_name: &str, place: &str, source: &str) -> Vec<String> {
+    source_hits_rooted(crate_name, place, source, None)
+}
+
+pub(crate) fn source_hits_rooted(
+    crate_name: &str,
+    place: &str,
+    source: &str,
+    root: Option<&Path>,
+) -> Vec<String> {
     let mut hits = Vec::new();
     note_unknown(crate_name, place, &mut hits);
     let blanked = source::blank_non_code(source);
@@ -145,7 +154,7 @@ pub(crate) fn source_hits(crate_name: &str, place: &str, source: &str) -> Vec<St
         }
     }
     let crate_dir = crate_dir_of(crate_name, place);
-    for (line, msg) in source::escape_hits(source, place, &crate_dir) {
+    for (line, msg) in source::escape_hits(source, place, &crate_dir, root) {
         hits.push(format!("{place}:{line}: {msg}"));
     }
     sorted(hits)
@@ -190,7 +199,7 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
         };
         let text = String::from_utf8_lossy(&bytes);
         if rust_file(&rel) {
-            hits.extend(source_hits(&crate_name, &rel, &text));
+            hits.extend(source_hits_rooted(&crate_name, &rel, &text, Some(root)));
         } else if rel == "Cargo.toml" || rel.ends_with("/Cargo.toml") {
             hits.extend(manifest_hits_with(&crate_name, &rel, &text, &workspace));
         }
