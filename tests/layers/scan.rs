@@ -200,14 +200,7 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
         let path = entry.path();
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy();
-        let skip = [
-            ("target", "build output"),
-            (".git", "version control metadata"),
-        ];
-        if skip
-            .iter()
-            .any(|(dir, reason)| !reason.is_empty() && name == *dir)
-        {
+        if name == "target" || name == ".git" {
             continue;
         }
         if path.is_dir() {

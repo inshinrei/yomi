@@ -102,21 +102,64 @@ fn live_bindgen(lock: &str) -> Vec<String> {
     hits
 }
 
-fn allow_hits(agents: &str, manifest: &str) -> Vec<String> {
+fn norm_crate(name: &str) -> String {
+    name.replace('_', "-")
+}
+
+fn package_name(text: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("name") else {
+            continue;
+        };
+        let Some(rest) = rest.trim().strip_prefix('=') else {
+            continue;
+        };
+        let name = rest.trim().trim_matches('"');
+        if !name.is_empty() {
+            return Some(norm_crate(name));
+        }
+    }
+    None
+}
+
+fn workspace_names(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut names = BTreeSet::new();
+    for path in manifest_paths(root)? {
+        if let Some(name) = package_name(&read_text(&path)?) {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
+fn allow_hits(agents: &str, manifest: &str, workspace: &BTreeSet<String>) -> Vec<String> {
     let table = parse::allowlist(agents);
     let mut hits = Vec::new();
     for dep in parse::direct_deps(manifest) {
-        let Some(allowed) = table.get(&dep.name) else {
-            hits.push(format!("allowlist: {}", dep.name));
+        let name = norm_crate(&dep.name);
+        if workspace.contains(&name) {
+            continue;
+        }
+        let Some(allowed) = table.get(&name) else {
+            hits.push(format!("allowlist: {name}"));
             continue;
         };
         for token in &dep.features {
             if !allowed.iter().any(|item| item == token) {
-                hits.push(format!("allowlist: {} feature {token}", dep.name));
+                hits.push(format!("allowlist: {name} feature {token}"));
             }
         }
         if allowed.iter().any(|item| item == "no_std") && dep.defaults != Some(false) {
-            hits.push(format!("allowlist: {} default-features = false", dep.name));
+            hits.push(format!("allowlist: {name} default-features = false"));
         }
     }
     hits.sort();
@@ -154,6 +197,7 @@ fn live(root: &Path) -> Result<Vec<String>, String> {
     hits.extend(duplicate_hits(&lock));
     hits.extend(live_bindgen(&lock));
     let agents = read_text(&root.join("AGENTS.md"))?;
+    let workspace = workspace_names(root)?;
     for path in manifest_paths(root)? {
         let text = read_text(&path)?;
         let rel = path
@@ -161,7 +205,7 @@ fn live(root: &Path) -> Result<Vec<String>, String> {
             .map_err(|err| err.to_string())?
             .display()
             .to_string();
-        for hit in allow_hits(&agents, &text) {
+        for hit in allow_hits(&agents, &text, &workspace) {
             hits.push(format!("{rel}: {hit}"));
         }
     }
@@ -209,7 +253,7 @@ fn unknown_direct_dep_fails() {
     let agents = "| slotmap | L0+ | no_std | D8 |\n";
     let manifest = "[dependencies]\nnot-a-crate = \"1\"\n";
     assert_eq!(
-        allow_hits(agents, manifest),
+        allow_hits(agents, manifest, &BTreeSet::new()),
         vec!["allowlist: not-a-crate".to_string()]
     );
 }
@@ -219,7 +263,7 @@ fn widened_feature_fails() {
     let agents = "| serde | L0+ | no_std, alloc | D13 |\n";
     let manifest = "[dependencies]\nserde = { version = \"1\", features = [\"derive\"], default-features = false }\n";
     assert_eq!(
-        allow_hits(agents, manifest),
+        allow_hits(agents, manifest, &BTreeSet::new()),
         vec!["allowlist: serde feature derive".to_string()]
     );
 }
@@ -229,7 +273,7 @@ fn no_std_row_requires_default_features_off() {
     let agents = "| serde | L0+ | no_std, alloc | D13 |\n";
     let manifest = "[dependencies]\nserde = { version = \"1\", features = [\"alloc\"] }\n";
     assert_eq!(
-        allow_hits(agents, manifest),
+        allow_hits(agents, manifest, &BTreeSet::new()),
         vec!["allowlist: serde default-features = false".to_string()]
     );
 }
@@ -238,7 +282,19 @@ fn no_std_row_requires_default_features_off() {
 fn slash_separated_cell_lists_each_crate() {
     let agents = "| `left` / `right` | L1 | no_std | D1 |\n";
     let manifest = "[dependencies]\nright = { version = \"1\", default-features = false }\n";
-    assert!(allow_hits(agents, manifest).is_empty());
+    assert!(allow_hits(agents, manifest, &BTreeSet::new()).is_empty());
+}
+
+#[test]
+fn workspace_member_is_not_an_allowlist_miss() {
+    let agents = "| serde | L0+ | no_std, alloc | D13 |\n";
+    let manifest = "[dependencies]\nyomi_prim = { path = \"../yomi-prim\" }\n";
+    let members = BTreeSet::from(["yomi-prim".to_string()]);
+    assert!(allow_hits(agents, manifest, &members).is_empty());
+    assert_eq!(
+        allow_hits(agents, manifest, &BTreeSet::new()),
+        vec!["allowlist: yomi-prim".to_string()]
+    );
 }
 
 #[test]

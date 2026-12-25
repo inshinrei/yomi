@@ -27,9 +27,7 @@ fn line_count(bytes: &[u8]) -> usize {
 }
 
 fn excluded(path: &str) -> bool {
-    EXCLUDES
-        .iter()
-        .any(|item| !item.reason.is_empty() && path.starts_with(item.prefix))
+    EXCLUDES.iter().any(|item| path.starts_with(item.prefix))
 }
 
 fn git_paths(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
@@ -97,6 +95,13 @@ fn git(root: &Path, args: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+#[test]
+fn exclude_prefixes_carry_a_reason() {
+    for item in EXCLUDES {
+        assert!(!item.reason.is_empty(), "{}", item.prefix);
     }
 }
 

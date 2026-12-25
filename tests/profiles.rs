@@ -208,12 +208,7 @@ fn dev_profile_unwinds() {
 
 #[test]
 fn resolved_release_flags_when_asked() -> Result<(), String> {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "YOMI_RESOLVE_PROFILE opts into the release rustc check"
-    )]
-    let asked = std::env::var("YOMI_RESOLVE_PROFILE").ok();
-    if asked.as_deref() != Some("1") {
+    if option_env!("YOMI_RESOLVE_PROFILE") != Some("1") {
         return Ok(());
     }
     let dir = std::env::temp_dir().join(format!("yomi-profile-{}", std::process::id()));
@@ -241,7 +236,7 @@ fn resolved_release_flags_when_asked() -> Result<(), String> {
     });
     if !found {
         return Err(
-            "release rustc line missing -C lto=fat, -C codegen-units=1, or -C panic=abort"
+            "release rustc line missing -C lto=fat, -C codegen-units=1, or -C panic=abort; lto=fat is passed when cargo links the yomi-gates bin"
                 .to_string(),
         );
     }
