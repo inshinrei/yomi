@@ -4,12 +4,15 @@ use std::cmp::min;
 use std::marker::PhantomData;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 
 const TAGS: usize = 5;
 const SLOT_CAP: usize = 128;
 const UNTRACKED: u8 = u8::MAX;
 const UNCLAIMED: u16 = u16::MAX;
+const PHASE_FREE: u8 = 0;
+const PHASE_HELD: u8 = 1;
+const PHASE_ABANDONED: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -119,20 +122,58 @@ impl ThreadState {
 struct Slot {
     count: [AtomicU64; TAGS],
     live: [AtomicU64; TAGS],
+    phase: AtomicU8,
+    next: AtomicU16,
 }
 
 const fn zero_slot() -> Slot {
     Slot {
         count: [const { AtomicU64::new(0) }; TAGS],
         live: [const { AtomicU64::new(0) }; TAGS],
+        phase: AtomicU8::new(PHASE_FREE),
+        next: AtomicU16::new(UNCLAIMED),
     }
 }
 
 static SLOTS: [Slot; SLOT_CAP] = [const { zero_slot() }; SLOT_CAP];
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+static FREE_HEAD: AtomicU16 = AtomicU16::new(UNCLAIMED);
+// One gate covers the free list and counters. Reuse needs exit and zero live bytes.
+static GATE: AtomicBool = AtomicBool::new(false);
+
+struct SlotRelease {
+    slot: Cell<u16>,
+}
+
+impl Drop for SlotRelease {
+    fn drop(&mut self) {
+        let slot = self.slot.replace(UNCLAIMED);
+        if slot != UNCLAIMED {
+            release_slot(usize::from(slot));
+        }
+    }
+}
 
 thread_local! {
     static THREAD: Cell<ThreadState> = const { Cell::new(ThreadState::NEW) };
+    static SLOT_RELEASE: SlotRelease = const { SlotRelease { slot: Cell::new(UNCLAIMED) } };
+}
+
+struct GateGuard;
+
+impl GateGuard {
+    fn enter() -> Self {
+        while GATE.swap(true, Ordering::Acquire) {
+            std::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        GATE.store(false, Ordering::Release);
+    }
 }
 
 #[repr(C)]
@@ -160,23 +201,108 @@ fn thread_slot() -> Option<usize> {
     THREAD
         .try_with(|cell| {
             let mut state = cell.get();
-            ensure_slot(&mut state);
+            if state.slot != UNCLAIMED {
+                return Some(usize::from(state.slot));
+            }
+            if state.entered {
+                return None;
+            }
+            state.entered = true;
             cell.set(state);
-            usize::from(state.slot)
+            let slot = {
+                let _gate = GateGuard::enter();
+                ensure_slot(&mut state);
+                state.slot
+            };
+            state.entered = false;
+            cell.set(state);
+            if slot == UNCLAIMED {
+                return None;
+            }
+            publish_slot(slot);
+            Some(usize::from(slot))
         })
         .ok()
+        .flatten()
+}
+
+fn publish_slot(slot: u16) {
+    let _ = SLOT_RELEASE.try_with(|release| {
+        if release.slot.get() == UNCLAIMED {
+            release.slot.set(slot);
+        }
+    });
 }
 
 fn ensure_slot(state: &mut ThreadState) {
     if state.slot != UNCLAIMED {
         return;
     }
-    let claimed = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
-    state.slot = if claimed < SLOT_CAP {
-        claimed as u16
-    } else {
-        (SLOT_CAP - 1) as u16
+    let slot = match pop_free() {
+        Some(slot) => slot,
+        None => {
+            let claimed = NEXT_SLOT.load(Ordering::Relaxed);
+            if claimed >= SLOT_CAP {
+                return;
+            }
+            NEXT_SLOT.store(claimed + 1, Ordering::Relaxed);
+            claimed
+        }
     };
+    let Ok(index) = u16::try_from(slot) else {
+        return;
+    };
+    SLOTS[slot].phase.store(PHASE_HELD, Ordering::Relaxed);
+    state.slot = index;
+}
+
+fn pop_free() -> Option<usize> {
+    let head = FREE_HEAD.load(Ordering::Relaxed);
+    if head == UNCLAIMED {
+        return None;
+    }
+    let slot = usize::from(head);
+    FREE_HEAD.store(SLOTS[slot].next.load(Ordering::Relaxed), Ordering::Relaxed);
+    Some(slot)
+}
+
+fn push_free(slot: usize) {
+    SLOTS[slot]
+        .next
+        .store(FREE_HEAD.load(Ordering::Relaxed), Ordering::Relaxed);
+    FREE_HEAD.store(slot as u16, Ordering::Relaxed);
+}
+
+fn slot_idle(slot: usize) -> bool {
+    SLOTS[slot]
+        .live
+        .iter()
+        .all(|live| live.load(Ordering::Relaxed) == 0)
+}
+
+fn recycle(slot: usize) {
+    let row = &SLOTS[slot];
+    for index in 0..TAGS {
+        row.count[index].store(0, Ordering::Relaxed);
+        row.live[index].store(0, Ordering::Relaxed);
+    }
+    row.phase.store(PHASE_FREE, Ordering::Relaxed);
+    push_free(slot);
+}
+
+fn release_slot(slot: usize) {
+    if slot >= SLOT_CAP {
+        return;
+    }
+    let _gate = GateGuard::enter();
+    if SLOTS[slot].phase.load(Ordering::Relaxed) != PHASE_HELD {
+        return;
+    }
+    if slot_idle(slot) {
+        recycle(slot);
+        return;
+    }
+    SLOTS[slot].phase.store(PHASE_ABANDONED, Ordering::Relaxed);
 }
 
 fn set_tag(next: u8) -> u8 {
@@ -203,19 +329,26 @@ fn record_alloc(size: usize) -> (u8, u16) {
     let mut charged = (UNTRACKED, UNCLAIMED);
     let _ = THREAD.try_with(|cell| {
         let mut state = cell.get();
-        ensure_slot(&mut state);
-        cell.set(state);
         if state.entered {
             charged = (UNTRACKED, state.slot);
             return;
         }
         state.entered = true;
         cell.set(state);
-        if let Some(index) = tag_index(state.tag) {
-            let slot = usize::from(state.slot);
-            SLOTS[slot].count[index].fetch_add(1, Ordering::Relaxed);
-            SLOTS[slot].live[index].fetch_add(size as u64, Ordering::Relaxed);
-            charged = (state.tag, state.slot);
+        {
+            let _gate = GateGuard::enter();
+            ensure_slot(&mut state);
+            if let Some(index) = tag_index(state.tag)
+                && state.slot != UNCLAIMED
+            {
+                let slot = usize::from(state.slot);
+                SLOTS[slot].count[index].fetch_add(1, Ordering::Relaxed);
+                SLOTS[slot].live[index].fetch_add(size as u64, Ordering::Relaxed);
+                charged = (state.tag, state.slot);
+            }
+        }
+        if state.slot != UNCLAIMED {
+            publish_slot(state.slot);
         }
         state.entered = false;
         cell.set(state);
@@ -231,7 +364,14 @@ fn record_free(tag: u8, slot: u16, size: usize) {
     if slot >= SLOT_CAP {
         return;
     }
+    let _gate = GateGuard::enter();
+    if SLOTS[slot].phase.load(Ordering::Relaxed) == PHASE_FREE {
+        return;
+    }
     charge_free(slot, index, size);
+    if SLOTS[slot].phase.load(Ordering::Relaxed) == PHASE_ABANDONED && slot_idle(slot) {
+        recycle(slot);
+    }
 }
 
 fn charge_free(slot: usize, index: usize, size: usize) {

@@ -187,6 +187,67 @@ fn panic_inside_guard_is_one_panic() {
 }
 
 #[test]
+fn joined_threads_do_not_share_the_observers_slot() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    std::thread::scope(|scope| {
+        for _ in 0..130 {
+            scope.spawn(|| drop(Box::new(1u32))).join().unwrap();
+        }
+    });
+    let ready = AtomicBool::new(false);
+    let go = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    let intruder_counted = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            ready.store(true, Ordering::Release);
+            while !go.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            let start = AllocTag::Ours.count();
+            drop(Box::new(1u32));
+            intruder_counted.store(AllocTag::Ours.count() == start + 1, Ordering::Release);
+            done.store(true, Ordering::Release);
+        });
+        scope.spawn(|| {
+            while !ready.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            let before = AllocTag::Ours.count();
+            let _guard = NoAllocGuard::new();
+            go.store(true, Ordering::Release);
+            while !done.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            assert_eq!(AllocTag::Ours.count(), before);
+        });
+    });
+    assert!(intruder_counted.load(Ordering::Acquire));
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn abandoned_slot_stays_put_until_its_bytes_are_freed() {
+    let addr = std::thread::scope(|scope| {
+        scope
+            .spawn(|| Box::into_raw(Box::new([0u8; 32])).expose_provenance())
+            .join()
+            .unwrap()
+    });
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let before = AllocTag::Ours.live_bytes();
+                let ptr = std::ptr::with_exposed_provenance_mut::<[u8; 32]>(addr);
+                unsafe { drop(Box::from_raw(ptr)) };
+                assert_eq!(AllocTag::Ours.live_bytes(), before);
+            })
+            .join()
+            .unwrap();
+    });
+}
+
+#[test]
 fn alloc_then_panic_keeps_the_payload_and_notes_the_guard() {
     let caught = catch_unwind(std::panic::AssertUnwindSafe(|| -> () {
         let _guard = NoAllocGuard::new();
