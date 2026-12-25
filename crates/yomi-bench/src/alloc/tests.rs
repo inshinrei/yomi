@@ -1,5 +1,6 @@
 use super::{AllocTag, NoAllocGuard, guard_noted};
 use std::alloc::{Layout, alloc, dealloc};
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::panic::catch_unwind;
 
@@ -241,6 +242,71 @@ fn abandoned_slot_stays_put_until_its_bytes_are_freed() {
                 let ptr = std::ptr::with_exposed_provenance_mut::<[u8; 32]>(addr);
                 unsafe { drop(Box::from_raw(ptr)) };
                 assert_eq!(AllocTag::Ours.live_bytes(), before);
+            })
+            .join()
+            .unwrap();
+    });
+}
+
+struct AllocOnDrop;
+
+impl Drop for AllocOnDrop {
+    fn drop(&mut self) {
+        drop(Box::new(1u32));
+    }
+}
+
+#[test]
+fn early_thread_local_drop_does_not_leak_a_slot() {
+    thread_local! {
+        static EARLY: RefCell<Option<AllocOnDrop>> = const { RefCell::new(None) };
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..300 {
+            scope
+                .spawn(|| {
+                    EARLY.with(|_| {});
+                    drop(Box::new(1u32));
+                    EARLY.with(|slot| *slot.borrow_mut() = Some(AllocOnDrop));
+                })
+                .join()
+                .unwrap();
+        }
+    });
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let start = AllocTag::Ours.count();
+                drop(Box::new(1u32));
+                assert_eq!(AllocTag::Ours.count(), start + 1);
+            })
+            .join()
+            .unwrap();
+    });
+}
+
+#[test]
+fn thread_local_free_after_release_returns_the_slot() {
+    thread_local! {
+        static HELD: RefCell<Option<Box<u32>>> = const { RefCell::new(None) };
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..300 {
+            scope
+                .spawn(|| {
+                    HELD.with(|_| {});
+                    HELD.with(|slot| *slot.borrow_mut() = Some(Box::new(1u32)));
+                })
+                .join()
+                .unwrap();
+        }
+    });
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let start = AllocTag::Ours.count();
+                drop(Box::new(1u32));
+                assert_eq!(AllocTag::Ours.count(), start + 1);
             })
             .join()
             .unwrap();

@@ -201,11 +201,11 @@ fn thread_slot() -> Option<usize> {
     THREAD
         .try_with(|cell| {
             let mut state = cell.get();
+            if state.entered || !release_hook_live() {
+                return None;
+            }
             if state.slot != UNCLAIMED {
                 return Some(usize::from(state.slot));
-            }
-            if state.entered {
-                return None;
             }
             state.entered = true;
             cell.set(state);
@@ -234,6 +234,10 @@ fn publish_slot(slot: u16) {
     });
 }
 
+fn release_hook_live() -> bool {
+    SLOT_RELEASE.try_with(|_| ()).is_ok()
+}
+
 fn ensure_slot(state: &mut ThreadState) {
     if state.slot != UNCLAIMED {
         return;
@@ -249,11 +253,8 @@ fn ensure_slot(state: &mut ThreadState) {
             claimed
         }
     };
-    let Ok(index) = u16::try_from(slot) else {
-        return;
-    };
     SLOTS[slot].phase.store(PHASE_HELD, Ordering::Relaxed);
-    state.slot = index;
+    state.slot = slot as u16;
 }
 
 fn pop_free() -> Option<usize> {
@@ -329,8 +330,7 @@ fn record_alloc(size: usize) -> (u8, u16) {
     let mut charged = (UNTRACKED, UNCLAIMED);
     let _ = THREAD.try_with(|cell| {
         let mut state = cell.get();
-        if state.entered {
-            charged = (UNTRACKED, state.slot);
+        if state.entered || !release_hook_live() {
             return;
         }
         state.entered = true;
