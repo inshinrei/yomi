@@ -4,6 +4,22 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+autobins = false
+autobenches = false
+
+[features]
+count-alloc = []
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "yomi-bench-honesty"
+path = "src/bin/honesty.rs"
+required-features = ["count-alloc"]
+
+[[bench]]
+name = "sample"
+path = "benches/sample.rs"
+harness = false
+required-features = ["count-alloc"]

@@ -490,7 +490,7 @@ unsafe fn counting_grow(
     new_ptr
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "count-alloc"))]
 #[global_allocator]
 static COUNTING_ALLOC: CountingAlloc = CountingAlloc::new();
 
