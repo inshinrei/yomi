@@ -235,13 +235,43 @@ fn qualified_std_alias_renames_fail() {
         PLACE,
         "use my_mod::std as v;\nfn h() { let _ = v::fs::read(\"x\"); }\n",
     ));
+    clean(&scan::source_hits(
+        "yomi-core",
+        PLACE,
+        "use crate::std as t;\nfn f() { let _ = t::fs::read(\"x\"); }\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-core",
+        PLACE,
+        "mod inner { pub(crate) use std as s; }\nuse crate::inner::other as t;\nfn f() { let _ = t::fs::read(\"x\"); }\n",
+    ));
+}
+
+#[test]
+fn module_path_reexport_fails() {
+    let probes = [
+        "mod inner { pub(crate) use std as s; }\nuse crate::inner::s as t;\nt::fs::read(\"x\");\n",
+        "mod inner { pub(crate) use std as s; }\nuse crate::inner::s as t;\nt::env::vars();\n",
+        "mod inner { pub(crate) use std as s; }\nuse crate::inner::{s as t};\nt::env::var(\"X\");\n",
+        "mod inner { pub(crate) use std as s; }\nuse super::inner::s as t;\nt::fs::read(\"x\");\n",
+        "mod inner { pub(crate) use std as s; }\nuse crate::r#inner::s as t;\nt::env::vars();\n",
+    ];
+    for probe in probes {
+        let hits = scan::source_hits("yomi-core", PLACE, probe);
+        assert!(
+            hits.iter()
+                .any(|item| item.contains("std::fs") || item.contains("std::env")),
+            "{probe:?} -> {hits:?}"
+        );
+    }
 }
 
 #[test]
 fn macro_rules_std_paste_fails() {
     let probes = [
-        "macro_rules! m { ($p:ident) => { $p::fs::read(\"x\") }; }\n",
-        "macro_rules! m { ($p:ident) => { $p::env::var(\"X\") }; }\n",
+        "macro_rules! m { ($p:ident) => { $p::fs::read(\"x\") }; }\nm!(std);\n",
+        "macro_rules! m { ($p:ident) => { $p::env::var(\"X\") }; }\nm!(::std);\n",
+        "macro_rules! m { ($p:ident) => { $p::fs::metadata(\"x\") }; }\nm!(r#std);\n",
         "macro_rules! m { ($m:ident) => { std::$m::read(\"x\") }; }\n",
         "macro_rules! m { ($m:ident) => { ::std::$m }; }\n",
     ];
@@ -258,5 +288,10 @@ fn macro_rules_std_paste_fails() {
         "yomi-core",
         PLACE,
         "macro_rules! m { ($p:ident) => { $p::io::Read }; }\nmacro_rules! n { ($m:ident) => { other::$m }; }\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-core",
+        PLACE,
+        "macro_rules! m { ($p:ident) => { $p::fs::metadata(\"x\") }; }\nm!(other);\n",
     ));
 }

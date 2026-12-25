@@ -1,7 +1,7 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
-use std::process::exit;
+use std::path::{Path, PathBuf};
+use std::process::{Command, exit};
 
 #[allow(clippy::disallowed_methods)]
 fn main() {
@@ -24,6 +24,60 @@ fn main() {
         exit(1);
     }
     println!("cargo::rerun-if-env-changed=RUSTC");
+    println!("cargo::rerun-if-changed=src/size_asserts.rs");
+    if !under_ceiling_fails(&rustc, &out) {
+        exit(1);
+    }
+}
+
+#[allow(clippy::disallowed_methods)]
+fn under_ceiling_fails(rustc: &str, out: &Path) -> bool {
+    let manifest = match env_var("CARGO_MANIFEST_DIR") {
+        Some(value) => value,
+        None => {
+            eprintln!("CARGO_MANIFEST_DIR is unset");
+            return false;
+        }
+    };
+    let source = PathBuf::from(&manifest).join("src/size_asserts.rs");
+    let shown = source
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let probe = out.join("exact_under.rs");
+    let body = format!("include!(\"{shown}\");\nconst _: () = layout::exact(4, 8);\n");
+    if fs::write(&probe, body).is_err() {
+        eprintln!("failed to write the equality probe");
+        return false;
+    }
+    let output = match Command::new(rustc)
+        .current_dir(&manifest)
+        .arg(&probe)
+        .args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "lib",
+            "--emit",
+            "metadata",
+            "--out-dir",
+        ])
+        .arg(out)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => {
+            eprintln!("failed to run rustc: {err}");
+            return false;
+        }
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !stderr.contains("evaluation panicked") {
+        eprintln!("layout::exact(4, 8) must fail const eval\n{stderr}");
+        return false;
+    }
+    true
 }
 
 // Cargo sets RUSTC and OUT_DIR for this build script. The test calls that rustc.

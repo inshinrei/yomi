@@ -3,10 +3,11 @@ use super::{at_boundary, ident, skip_ws, word_at};
 pub(crate) fn std_paths(blanked: &str) -> Vec<(usize, &'static str)> {
     let bytes = blanked.as_bytes();
     let aliases = std_aliases(bytes);
+    let invoked = invokes_std(bytes);
     let mut found = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(next) = std_item(bytes, i, &aliases, blanked, &mut found) {
+        if let Some(next) = std_item(bytes, i, &aliases, blanked, invoked, &mut found) {
             i = next.max(i + 1);
             continue;
         }
@@ -20,9 +21,10 @@ fn std_item(
     i: usize,
     aliases: &[Vec<u8>],
     blanked: &str,
+    invoked: bool,
     found: &mut Vec<(usize, &'static str)>,
 ) -> Option<usize> {
-    if let Some(next) = pasted_dollar(bytes, i, blanked, found) {
+    if let Some(next) = pasted_dollar(bytes, i, blanked, invoked, found) {
         return Some(next);
     }
     if let Some(next) = std_prefix(bytes, i, blanked, found) {
@@ -228,10 +230,8 @@ fn note_renames(bytes: &[u8], known: &[Vec<u8>], aliases: &mut Vec<Vec<u8>>) {
 }
 
 fn alias_introduced(bytes: &[u8], i: usize, known: &[Vec<u8>]) -> Option<usize> {
-    let mut k = skip_ws(bytes, i);
-    if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
-        k = skip_ws(bytes, k + 2);
-    }
+    let mut k = skip_colons(bytes, i);
+    let mut rooted = false;
     loop {
         if !at_boundary(bytes, k) {
             return None;
@@ -239,8 +239,15 @@ fn alias_introduced(bytes: &[u8], i: usize, known: &[Vec<u8>]) -> Option<usize> 
         if let Some(width) = known.iter().find_map(|name| alias_width(bytes, k, name)) {
             return Some(k + width);
         }
-        let width = qualifier_width(bytes, k)?;
-        k = skip_ws(bytes, k + width);
+        if let Some(width) = qualifier_width(bytes, k) {
+            rooted = true;
+            k = skip_ws(bytes, k + width);
+        } else if rooted {
+            let width = ident_width(bytes, k)?;
+            k = skip_ws(bytes, k + width);
+        } else {
+            return None;
+        }
         if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
             k = skip_ws(bytes, k + 2);
             continue;
@@ -259,13 +266,21 @@ fn qualifier_width(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn qualifier_group(bytes: &[u8], i: usize) -> Option<usize> {
-    let mut k = skip_ws(bytes, i);
-    if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
-        k = skip_ws(bytes, k + 2);
-    }
+    let mut k = skip_colons(bytes, i);
+    let mut rooted = false;
     loop {
-        let width = qualifier_width(bytes, k)?;
-        k = skip_ws(bytes, k + width);
+        if !at_boundary(bytes, k) {
+            return None;
+        }
+        if let Some(width) = qualifier_width(bytes, k) {
+            rooted = true;
+            k = skip_ws(bytes, k + width);
+        } else if rooted {
+            let width = ident_width(bytes, k)?;
+            k = skip_ws(bytes, k + width);
+        } else {
+            return None;
+        }
         if !bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
             return None;
         }
@@ -274,6 +289,30 @@ fn qualifier_group(bytes: &[u8], i: usize) -> Option<usize> {
             return Some(k);
         }
     }
+}
+
+fn skip_colons(bytes: &[u8], i: usize) -> usize {
+    let k = skip_ws(bytes, i);
+    if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+        skip_ws(bytes, k + 2)
+    } else {
+        k
+    }
+}
+
+fn ident_width(bytes: &[u8], i: usize) -> Option<usize> {
+    if !at_boundary(bytes, i) {
+        return None;
+    }
+    let mut k = i;
+    if bytes[k..].starts_with(b"r#") {
+        k += 2;
+    }
+    let start = k;
+    while k < bytes.len() && ident(bytes[k]) {
+        k += 1;
+    }
+    (k > start).then_some(k - i)
 }
 
 fn note_alias_group(bytes: &[u8], open: usize, known: &[Vec<u8>], aliases: &mut Vec<Vec<u8>>) {
@@ -305,9 +344,10 @@ fn pasted_dollar(
     bytes: &[u8],
     i: usize,
     blanked: &str,
+    invoked: bool,
     found: &mut Vec<(usize, &'static str)>,
 ) -> Option<usize> {
-    if !(at_boundary(bytes, i) && bytes.get(i) == Some(&b'$')) {
+    if !invoked || !(at_boundary(bytes, i) && bytes.get(i) == Some(&b'$')) {
         return None;
     }
     let mut k = i + 1;
@@ -326,6 +366,29 @@ fn pasted_dollar(
     let (kind, next) = banned_std(bytes, k)?;
     found.push((line_at(blanked, i), kind));
     Some(next)
+}
+
+fn invokes_std(bytes: &[u8]) -> bool {
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'!' && ident(bytes[i - 1]) {
+            let mut k = skip_ws(bytes, i + 1);
+            if bytes.get(k) == Some(&b'(') {
+                k = skip_ws(bytes, k + 1);
+                if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+                    k = skip_ws(bytes, k + 2);
+                }
+                if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"r#")) {
+                    k += 2;
+                }
+                if k < bytes.len() && word_at(bytes, k, b"std") {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {
