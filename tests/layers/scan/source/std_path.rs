@@ -1,0 +1,267 @@
+use super::{at_boundary, ident, skip_ws, word_at};
+
+pub(crate) fn std_paths(blanked: &str) -> Vec<(usize, &'static str)> {
+    let bytes = blanked.as_bytes();
+    let aliases = std_aliases(bytes);
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(next) = std_item(bytes, i, &aliases, blanked, &mut found) {
+            i = next.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
+fn std_item(
+    bytes: &[u8],
+    i: usize,
+    aliases: &[Vec<u8>],
+    blanked: &str,
+    found: &mut Vec<(usize, &'static str)>,
+) -> Option<usize> {
+    if let Some(next) = std_prefix(bytes, i, blanked, found) {
+        return Some(next);
+    }
+    let width = aliases
+        .iter()
+        .find_map(|name| alias_width(bytes, i, name))?;
+    let mut k = skip_ws(bytes, i + width);
+    if !bytes[k..].starts_with(b"::") {
+        return None;
+    }
+    k = skip_ws(bytes, k + 2);
+    path_tail(bytes, k, blanked, i, found)
+}
+
+fn std_prefix(
+    bytes: &[u8],
+    i: usize,
+    blanked: &str,
+    found: &mut Vec<(usize, &'static str)>,
+) -> Option<usize> {
+    if !(at_boundary(bytes, i) && word_at(bytes, i, b"std")) {
+        return None;
+    }
+    let mut k = skip_ws(bytes, i + 3);
+    if !bytes[k..].starts_with(b"::") {
+        return None;
+    }
+    k = skip_ws(bytes, k + 2);
+    path_tail(bytes, k, blanked, i, found)
+}
+
+fn path_tail(
+    bytes: &[u8],
+    k: usize,
+    blanked: &str,
+    at: usize,
+    found: &mut Vec<(usize, &'static str)>,
+) -> Option<usize> {
+    if bytes.get(k) == Some(&b'{') {
+        return Some(scan_std_group(bytes, k, blanked, found));
+    }
+    if bytes.get(k) == Some(&b'*') {
+        found.push((line_at(blanked, at), "std::*"));
+        return Some(k + 1);
+    }
+    let (kind, next) = banned_std(bytes, k)?;
+    found.push((line_at(blanked, at), kind));
+    Some(next)
+}
+
+fn scan_std_group(
+    bytes: &[u8],
+    open: usize,
+    blanked: &str,
+    found: &mut Vec<(usize, &'static str)>,
+) -> usize {
+    let mut depth = 1i32;
+    let mut i = open + 1;
+    let mut segment = true;
+    while i < bytes.len() && depth > 0 {
+        let byte = bytes[i];
+        if byte == b'{' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if byte == b'}' {
+            depth -= 1;
+            if depth == 1 {
+                segment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if byte.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if byte == b',' && depth == 1 {
+            segment = true;
+            i += 1;
+            continue;
+        }
+        if depth != 1 || !segment {
+            i += 1;
+            continue;
+        }
+        if byte == b'*' {
+            found.push((line_at(blanked, i), "std::*"));
+            segment = false;
+            i += 1;
+            continue;
+        }
+        if let Some((kind, next)) = banned_std(bytes, i) {
+            found.push((line_at(blanked, i), kind));
+            segment = false;
+            i = next;
+            continue;
+        }
+        i = skip_name(bytes, i);
+        segment = false;
+    }
+    i
+}
+
+fn skip_name(bytes: &[u8], i: usize) -> usize {
+    let mut k = i;
+    if bytes[k..].starts_with(b"r#") {
+        k += 2;
+    }
+    let start = k;
+    while k < bytes.len() && ident(bytes[k]) {
+        k += 1;
+    }
+    if k == start { i + 1 } else { k }
+}
+
+fn banned_std(bytes: &[u8], i: usize) -> Option<(&'static str, usize)> {
+    if !at_boundary(bytes, i) {
+        return None;
+    }
+    let start = if bytes[i..].starts_with(b"r#") {
+        i + 2
+    } else {
+        i
+    };
+    if word_at(bytes, start, b"fs") {
+        Some(("std::fs", start + 2))
+    } else if word_at(bytes, start, b"env") {
+        Some(("std::env", start + 3))
+    } else {
+        None
+    }
+}
+
+fn alias_width(bytes: &[u8], i: usize, name: &[u8]) -> Option<usize> {
+    if !at_boundary(bytes, i) {
+        return None;
+    }
+    let (start, prefix) = if bytes[i..].starts_with(b"r#") {
+        (i + 2, 2)
+    } else {
+        (i, 0)
+    };
+    word_at(bytes, start, name).then_some(prefix + name.len())
+}
+
+fn std_aliases(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut aliases = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if at_boundary(bytes, i) && word_at(bytes, i, b"use") {
+            if let Some(after) = std_introduced(bytes, skip_ws(bytes, i + 3)) {
+                note_std_binding(bytes, after, &mut aliases);
+            }
+        } else if at_boundary(bytes, i) && word_at(bytes, i, b"extern") {
+            let crate_at = skip_ws(bytes, i + 6);
+            if word_at(bytes, crate_at, b"crate")
+                && let Some(after) = std_introduced(bytes, skip_ws(bytes, crate_at + 5))
+            {
+                note_std_binding(bytes, after, &mut aliases);
+            }
+        }
+        i += 1;
+    }
+    aliases
+}
+
+fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut k = i;
+    if bytes[k..].starts_with(b"::") {
+        k = skip_ws(bytes, k + 2);
+    }
+    if !at_boundary(bytes, k) {
+        return None;
+    }
+    if bytes[k..].starts_with(b"r#") {
+        k += 2;
+    }
+    word_at(bytes, k, b"std").then_some(k + 3)
+}
+
+fn note_std_binding(bytes: &[u8], after_std: usize, aliases: &mut Vec<Vec<u8>>) {
+    let mut k = skip_ws(bytes, after_std);
+    if word_at(bytes, k, b"as") {
+        note_alias(bytes, k, aliases);
+        return;
+    }
+    if bytes[k..].starts_with(b"::") {
+        k = skip_ws(bytes, k + 2);
+        if bytes.get(k) == Some(&b'{') {
+            note_self_aliases(bytes, k, aliases);
+        }
+    }
+}
+
+fn note_self_aliases(bytes: &[u8], open: usize, aliases: &mut Vec<Vec<u8>>) {
+    let mut depth = 1i32;
+    let mut i = open + 1;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => {
+                if depth == 1 && at_boundary(bytes, i) && word_at(bytes, i, b"self") {
+                    note_alias(bytes, skip_ws(bytes, i + 4), aliases);
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+fn note_alias(bytes: &[u8], i: usize, aliases: &mut Vec<Vec<u8>>) {
+    if !word_at(bytes, i, b"as") {
+        return;
+    }
+    let mut name = skip_ws(bytes, i + 2);
+    if at_boundary(bytes, name) && bytes[name..].starts_with(b"r#") {
+        name += 2;
+    }
+    let mut end = name;
+    while end < bytes.len() && ident(bytes[end]) {
+        end += 1;
+    }
+    if end > name {
+        aliases.push(bytes[name..end].to_vec());
+    }
+}
+
+fn line_at(text: &str, index: usize) -> usize {
+    text[..index.min(text.len())]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count()
+        + 1
+}

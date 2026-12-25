@@ -1,13 +1,14 @@
 mod scan;
+mod std_ban;
 
-fn hit(hits: &[String], needle: &str) {
+pub(crate) fn hit(hits: &[String], needle: &str) {
     assert!(
         hits.iter().any(|item| item.contains(needle)),
         "{hits:?} missing {needle}"
     );
 }
 
-fn clean(hits: &[String]) {
+pub(crate) fn clean(hits: &[String]) {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
