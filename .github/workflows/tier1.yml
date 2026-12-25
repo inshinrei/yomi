@@ -44,6 +44,8 @@ jobs:
           set -o pipefail
           YOMI_RESOLVE_PROFILE=1 cargo test --locked --workspace -- --nocapture 2>&1 | tee "$RUNNER_TEMP/tier1.log"
           grep -F "profile-resolve: checked" "$RUNNER_TEMP/tier1.log"
+      - name: no-alloc mutation
+        run: bash scripts/no-alloc-mutation.sh
       - name: install cargo-deny
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
