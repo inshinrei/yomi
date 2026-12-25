@@ -1,11 +1,5 @@
 use super::{at_boundary, ident, skip_ws, word_at};
 
-pub(crate) fn std_paths(blanked: &str, place: &str) -> Vec<(usize, &'static str)> {
-    let (aliases, invoked) = std_state(blanked, &[]);
-    let exports = super::std_qual::export_paths(blanked, &super::std_qual::module_prefix(place));
-    std_paths_using(blanked, &aliases, &exports, invoked)
-}
-
 pub(crate) fn std_state(blanked: &str, prior: &[Vec<u8>]) -> (Vec<Vec<u8>>, bool) {
     let bytes = blanked.as_bytes();
     let pastes = super::std_paste::paste_macros(blanked);
@@ -28,12 +22,18 @@ pub(crate) fn std_paths_using(
     aliases: &[Vec<u8>],
     exports: &[Vec<Vec<u8>>],
     invoked: bool,
+    prefix: &[Vec<u8>],
 ) -> Vec<(usize, &'static str)> {
+    let aliases = super::std_qual::with_globs(blanked, aliases, exports, prefix);
+    let exports = super::std_qual::Exports {
+        paths: exports,
+        prefix,
+    };
     let bytes = blanked.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(next) = std_item(bytes, i, aliases, exports, blanked, invoked, &mut found) {
+        if let Some(next) = std_item(bytes, i, &aliases, &exports, blanked, invoked, &mut found) {
             i = next.max(i + 1);
             continue;
         }
@@ -46,7 +46,7 @@ fn std_item(
     bytes: &[u8],
     i: usize,
     aliases: &[Vec<u8>],
-    exports: &[Vec<Vec<u8>>],
+    exports: &super::std_qual::Exports<'_>,
     blanked: &str,
     invoked: bool,
     found: &mut Vec<(usize, &'static str)>,
@@ -64,7 +64,7 @@ fn std_item(
             return path_tail(bytes, k, blanked, i, found);
         }
     }
-    let at = super::std_qual::export_alias(bytes, i, exports)?;
+    let at = super::std_qual::export_alias(bytes, i, exports.paths, exports.prefix)?;
     let mut k = skip_ws(bytes, at);
     if !bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
         return None;

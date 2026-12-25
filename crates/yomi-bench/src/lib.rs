@@ -1,3 +1,5 @@
+pub mod alloc;
+
 mod size_asserts;
 
 #[cfg(test)]

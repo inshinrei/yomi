@@ -183,9 +183,13 @@ fn source_hits_std(
     if rank_of(&norm(crate_name)).is_some_and(|rank| ord(rank) <= ord(Rank::L3)) {
         let name = norm(crate_name);
         let paths = match shared {
-            Some((aliases, exports, invoked)) => {
-                source::std_paths_using(&blanked, aliases, exports, invoked)
-            }
+            Some((aliases, exports, invoked)) => source::std_paths_using(
+                &blanked,
+                aliases,
+                exports,
+                invoked,
+                &source::module_prefix(place),
+            ),
             None => source::std_paths(&blanked, place),
         };
         for (line, path) in paths {

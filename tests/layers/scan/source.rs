@@ -5,8 +5,8 @@ mod std_qual;
 
 pub(crate) use escape::escape_hits;
 pub(super) use std_paste::{paste_macros, std_invoked};
-pub(super) use std_path::{local_aliases, std_paths, std_paths_using, std_state};
-pub(super) use std_qual::{export_paths, module_prefix};
+pub(super) use std_path::{local_aliases, std_paths_using, std_state};
+pub(super) use std_qual::{export_paths, module_prefix, std_paths};
 
 pub(super) fn blank_non_code(source: &str) -> String {
     let bytes = source.as_bytes();
