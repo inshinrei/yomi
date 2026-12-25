@@ -187,7 +187,38 @@ fn std_aliases(bytes: &[u8]) -> Vec<Vec<u8>> {
         }
         i += 1;
     }
+    loop {
+        let before = aliases.len();
+        let known = aliases.clone();
+        note_renames(bytes, &known, &mut aliases);
+        if aliases.len() == before {
+            break;
+        }
+    }
     aliases
+}
+
+fn note_renames(bytes: &[u8], known: &[Vec<u8>], aliases: &mut Vec<Vec<u8>>) {
+    let mut i = 0;
+    while i < bytes.len() {
+        if at_boundary(bytes, i)
+            && word_at(bytes, i, b"use")
+            && let Some(after) = alias_introduced(bytes, skip_ws(bytes, i + 3), known)
+        {
+            note_std_binding(bytes, after, aliases);
+        }
+        i += 1;
+    }
+}
+
+fn alias_introduced(bytes: &[u8], i: usize, known: &[Vec<u8>]) -> Option<usize> {
+    if !at_boundary(bytes, i) {
+        return None;
+    }
+    known
+        .iter()
+        .find_map(|name| alias_width(bytes, i, name))
+        .map(|width| i + width)
 }
 
 fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {
@@ -214,6 +245,10 @@ fn note_std_binding(bytes: &[u8], after_std: usize, aliases: &mut Vec<Vec<u8>>) 
         k = skip_ws(bytes, k + 2);
         if bytes.get(k) == Some(&b'{') {
             note_self_aliases(bytes, k, aliases);
+            return;
+        }
+        if at_boundary(bytes, k) && word_at(bytes, k, b"self") {
+            note_alias(bytes, skip_ws(bytes, k + 4), aliases);
         }
     }
 }
@@ -254,7 +289,10 @@ fn note_alias(bytes: &[u8], i: usize, aliases: &mut Vec<Vec<u8>>) {
         end += 1;
     }
     if end > name {
-        aliases.push(bytes[name..end].to_vec());
+        let name = bytes[name..end].to_vec();
+        if !aliases.iter().any(|have| have == &name) {
+            aliases.push(name);
+        }
     }
 }
 

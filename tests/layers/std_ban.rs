@@ -52,6 +52,31 @@ fn std_globs_fail_in_l0_l3() {
 }
 
 #[test]
+fn chained_std_aliases_fail() {
+    let probes = [
+        "use std as s;\nuse s as t;\nt::fs::read(\"x\");\n",
+        "use ::std as s;\nuse s as t;\nt::env::var(\"X\");\n",
+        "extern crate std as s;\nuse s as t;\nt::fs::read(\"x\");\n",
+        "use std::{self as s};\nuse s as t;\nt::fs::read(\"x\");\n",
+        "use std as s;\nuse s::{self as t};\nt::fs::read(\"x\");\n",
+        "use std as s;\nuse s::{self as t};\nuse t::*;\nfn f() { let _ = fs::read(\"x\"); }\n",
+        "use std as a;\nuse a as b;\nuse b as c;\nc::fs::read(\"x\");\n",
+        "use std as r#s;\nuse r#s as t;\nt::fs::read(\"x\");\n",
+        "use std as s;\nuse s::self as t;\nt::fs::read(\"x\");\n",
+        "pub(crate) use std as s;\npub(crate) use s as t;\nt::env::var(\"X\");\n",
+    ];
+    for probe in probes {
+        let hits = scan::source_hits("yomi-core", PLACE, probe);
+        assert!(
+            hits.iter().any(|item| item.contains("std::fs")
+                || item.contains("std::env")
+                || item.contains("std::*")),
+            "{probe:?} -> {hits:?}"
+        );
+    }
+}
+
+#[test]
 fn nested_fs_and_narrow_globs_pass() {
     clean(&scan::source_hits(
         "yomi-core",
@@ -67,5 +92,10 @@ fn nested_fs_and_narrow_globs_pass() {
         "yomi-core",
         PLACE,
         "// use ::std as s;\n// use std::*;\n// use r#std as s;\nfn f() { let _ = s::fs::read(\"x\"); }\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-core",
+        PLACE,
+        "use std as s;\nuse s as t;\nfn f() { let _ = t::io::Read; }\nuse s::io as u;\nfn g() { let _ = u::Read; }\nuse my_mod::std as v;\nfn h() { let _ = v::fs::read(\"x\"); }\n",
     ));
 }
