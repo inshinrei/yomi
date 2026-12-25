@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "wasm-stub"
+version = "0.0.0"
+
+[[package]]
 name = "yomi-apple"
 version = "0.0.0"
 
