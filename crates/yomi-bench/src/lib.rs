@@ -1,5 +1,6 @@
 pub mod alloc;
 pub mod honesty;
+pub mod wasm_gate;
 
 mod size_asserts;
 
