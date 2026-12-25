@@ -7,7 +7,19 @@ pub(crate) fn std_paths(blanked: &str) -> Vec<(usize, &'static str)> {
 
 pub(crate) fn std_state(blanked: &str, prior: &[Vec<u8>]) -> (Vec<Vec<u8>>, bool) {
     let bytes = blanked.as_bytes();
-    (std_aliases(bytes, prior), invokes_std(bytes))
+    let pastes = super::std_paste::paste_macros(blanked);
+    (
+        std_aliases(bytes, prior),
+        super::std_paste::std_invoked(blanked, &pastes),
+    )
+}
+
+pub(crate) fn local_aliases(blanked: &str, known: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let bytes = blanked.as_bytes();
+    let mut aliases = Vec::new();
+    collect_introductions(bytes, &mut aliases);
+    note_renames(bytes, known, &mut aliases);
+    aliases
 }
 
 pub(crate) fn std_paths_using(
@@ -199,22 +211,7 @@ fn alias_width(bytes: &[u8], i: usize, name: &[u8]) -> Option<usize> {
 
 fn std_aliases(bytes: &[u8], prior: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let mut aliases = prior.to_vec();
-    let mut i = 0;
-    while i < bytes.len() {
-        if at_boundary(bytes, i) && word_at(bytes, i, b"use") {
-            if let Some(after) = std_introduced(bytes, skip_ws(bytes, i + 3)) {
-                note_std_binding(bytes, after, &mut aliases);
-            }
-        } else if at_boundary(bytes, i) && word_at(bytes, i, b"extern") {
-            let crate_at = skip_ws(bytes, i + 6);
-            if word_at(bytes, crate_at, b"crate")
-                && let Some(after) = std_introduced(bytes, skip_ws(bytes, crate_at + 5))
-            {
-                note_std_binding(bytes, after, &mut aliases);
-            }
-        }
-        i += 1;
-    }
+    collect_introductions(bytes, &mut aliases);
     loop {
         let before = aliases.len();
         let known = aliases.clone();
@@ -224,6 +221,25 @@ fn std_aliases(bytes: &[u8], prior: &[Vec<u8>]) -> Vec<Vec<u8>> {
         }
     }
     aliases
+}
+
+fn collect_introductions(bytes: &[u8], aliases: &mut Vec<Vec<u8>>) {
+    let mut i = 0;
+    while i < bytes.len() {
+        if at_boundary(bytes, i) && word_at(bytes, i, b"use") {
+            if let Some(after) = std_introduced(bytes, skip_ws(bytes, i + 3)) {
+                note_std_binding(bytes, after, aliases);
+            }
+        } else if at_boundary(bytes, i) && word_at(bytes, i, b"extern") {
+            let crate_at = skip_ws(bytes, i + 6);
+            if word_at(bytes, crate_at, b"crate")
+                && let Some(after) = std_introduced(bytes, skip_ws(bytes, crate_at + 5))
+            {
+                note_std_binding(bytes, after, aliases);
+            }
+        }
+        i += 1;
+    }
 }
 
 fn note_renames(bytes: &[u8], known: &[Vec<u8>], aliases: &mut Vec<Vec<u8>>) {
@@ -378,30 +394,6 @@ fn pasted_dollar(
     let (kind, next) = banned_std(bytes, k)?;
     found.push((line_at(blanked, i), kind));
     Some(next)
-}
-
-fn invokes_std(bytes: &[u8]) -> bool {
-    let mut i = 1;
-    while i < bytes.len() {
-        if bytes[i] == b'!' && ident(bytes[i - 1]) {
-            let mut k = skip_ws(bytes, i + 1);
-            let open = bytes.get(k);
-            if open == Some(&b'(') || open == Some(&b'{') || open == Some(&b'[') {
-                k = skip_ws(bytes, k + 1);
-                if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
-                    k = skip_ws(bytes, k + 2);
-                }
-                if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"r#")) {
-                    k += 2;
-                }
-                if k < bytes.len() && word_at(bytes, k, b"std") {
-                    return true;
-                }
-            }
-        }
-        i += 1;
-    }
-    false
 }
 
 fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {

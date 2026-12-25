@@ -147,15 +147,15 @@ pub(crate) fn crate_source_hits(crate_name: &str, files: &[(&str, &str)]) -> Vec
         .iter()
         .map(|(_, src)| source::blank_non_code(src))
         .collect();
-    let (aliases, invoked) = shared_std(&blanked);
+    let (locals, invoked) = shared_std(&blanked);
     let mut hits = Vec::new();
-    for (place, src) in files {
+    for (index, (place, src)) in files.iter().enumerate() {
         hits.extend(source_hits_std(
             crate_name,
             place,
             src,
             None,
-            Some((&aliases, invoked)),
+            Some((&locals[index], invoked)),
         ));
     }
     sorted(hits)
@@ -193,25 +193,38 @@ fn source_hits_std(
     hits
 }
 
-fn shared_std(blanked: &[String]) -> (Vec<Vec<u8>>, bool) {
-    let mut aliases = Vec::new();
-    let mut invoked = false;
+fn shared_std(blanked: &[String]) -> (Vec<Vec<Vec<u8>>>, bool) {
+    let mut known = Vec::new();
     loop {
-        let before = aliases.len();
+        let before = known.len();
         for text in blanked {
-            let (found, inv) = source::std_state(text, &aliases);
-            invoked |= inv;
+            let (found, _) = source::std_state(text, &known);
             for name in found {
-                if !aliases.iter().any(|have| have == &name) {
-                    aliases.push(name);
+                if !known.iter().any(|have| have == &name) {
+                    known.push(name);
                 }
             }
         }
-        if aliases.len() == before {
+        if known.len() == before {
             break;
         }
     }
-    (aliases, invoked)
+    let mut pastes = Vec::new();
+    for text in blanked {
+        for name in source::paste_macros(text) {
+            if !pastes.iter().any(|have| have == &name) {
+                pastes.push(name);
+            }
+        }
+    }
+    let invoked = blanked
+        .iter()
+        .any(|text| source::std_invoked(text, &pastes));
+    let locals = blanked
+        .iter()
+        .map(|text| source::local_aliases(text, &known))
+        .collect();
+    (locals, invoked)
 }
 
 pub(crate) fn tree_hits(crate_name: &str, place: &str, tree: &str) -> Vec<String> {
@@ -269,15 +282,15 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
             .iter()
             .map(|index| source::blank_non_code(&rust_files[*index].2))
             .collect();
-        let (aliases, invoked) = shared_std(&blanked);
-        for index in indexes {
+        let (locals, invoked) = shared_std(&blanked);
+        for (slot, index) in indexes.iter().enumerate() {
             let (crate_name, rel, text) = &rust_files[*index];
             hits.extend(source_hits_std(
                 crate_name,
                 rel,
                 text,
                 Some(root),
-                Some((&aliases, invoked)),
+                Some((&locals[slot], invoked)),
             ));
         }
     }

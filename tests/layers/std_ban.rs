@@ -310,6 +310,14 @@ fn macro_rules_std_paste_fails() {
         PLACE,
         "macro_rules! m { ($p:ident) => { $p::env::home_dir() }; }\nm![other]\n",
     ));
+    let ignored = [
+        "macro_rules! m { ($p:ident) => { $p::fs::metadata(\"x\") }; }\nstringify!(std);\n",
+        "macro_rules! m { ($p:ident) => { $p::fs::metadata(\"x\") }; }\nconcat!(std);\n",
+        "macro_rules! m { ($p:ident) => { $p::fs::metadata(\"x\") }; }\nvec![std];\n",
+    ];
+    for probe in ignored {
+        clean(&scan::source_hits("yomi-core", PLACE, probe));
+    }
 }
 
 #[test]
@@ -379,6 +387,43 @@ fn cross_file_std_reexport_fails() {
             (
                 "crates/yomi-core/src/lib.rs",
                 "#[macro_use]\nmod mac;\nm!(other);\n",
+            ),
+        ],
+    ));
+    clean(&scan::crate_source_hits(
+        "yomi-core",
+        &[
+            (
+                "crates/yomi-core/src/inner.rs",
+                "pub(crate) use std as s;\n",
+            ),
+            (
+                "crates/yomi-core/src/other.rs",
+                "pub mod s { pub fn fs() {} }\npub fn f() { s::fs(); }\n",
+            ),
+        ],
+    ));
+    let hits = scan::crate_source_hits(
+        "yomi-core",
+        &[
+            (
+                "crates/yomi-core/src/inner.rs",
+                "pub(crate) use std as s;\ns::fs::read(\"x\");\n",
+            ),
+            ("crates/yomi-core/src/other.rs", "pub fn f() {}\n"),
+        ],
+    );
+    assert!(hits.iter().any(|item| item.contains("std::fs")), "{hits:?}");
+    clean(&scan::crate_source_hits(
+        "yomi-core",
+        &[
+            (
+                "crates/yomi-core/src/mac.rs",
+                "macro_rules! m { ($p:ident) => { $p::env::home_dir() }; }\n",
+            ),
+            (
+                "crates/yomi-core/src/lib.rs",
+                "#[macro_use]\nmod mac;\nstringify!(std);\nconcat!(std);\nvec![std];\n",
             ),
         ],
     ));
