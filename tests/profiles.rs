@@ -200,6 +200,46 @@ fn workspace_profiles_match() -> Result<(), String> {
     }
 }
 
+fn flag_token(line: &str, flag: &str) -> bool {
+    let bytes = line.as_bytes();
+    let needle = flag.as_bytes();
+    if needle.is_empty() || bytes.len() < needle.len() {
+        return false;
+    }
+    bytes
+        .windows(needle.len())
+        .enumerate()
+        .any(|(index, window)| window == needle && token_end(bytes, index + needle.len()))
+}
+
+fn token_end(bytes: &[u8], index: usize) -> bool {
+    bytes
+        .get(index)
+        .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+}
+
+fn release_flags(line: &str) -> bool {
+    flag_token(line, "-C lto=fat")
+        && flag_token(line, "-C codegen-units=1")
+        && flag_token(line, "-C panic=abort")
+}
+
+#[test]
+fn codegen_units_token_does_not_prefix_match() {
+    assert!(release_flags(
+        "rustc -C lto=fat -C codegen-units=1 -C panic=abort"
+    ));
+    assert!(!release_flags(
+        "rustc -C lto=fat -C codegen-units=16 -C panic=abort"
+    ));
+    assert!(!release_flags(
+        "rustc -C lto=fatter -C codegen-units=1 -C panic=abort"
+    ));
+    assert!(!release_flags(
+        "rustc -C lto=fat -C codegen-units=1 -C panic=aborting"
+    ));
+}
+
 #[test]
 fn dev_profile_unwinds() {
     let caught = std::panic::catch_unwind(|| panic!("unwind-probe"));
@@ -215,7 +255,7 @@ fn resolved_release_flags_when_asked() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let output = Command::new("cargo")
-        .args(["build", "--release", "-v"])
+        .args(["build", "--locked", "--release", "-v"])
         .current_dir(repo_root())
         .env("CARGO_TARGET_DIR", &dir)
         .env("CARGO_TERM_COLOR", "never")
@@ -229,11 +269,7 @@ fn resolved_release_flags_when_asked() -> Result<(), String> {
     if !output.status.success() {
         return Err(text);
     }
-    let found = text.lines().any(|line| {
-        line.contains("-C lto=fat")
-            && line.contains("-C codegen-units=1")
-            && line.contains("-C panic=abort")
-    });
+    let found = text.lines().any(release_flags);
     if !found {
         return Err(
             "release rustc line missing -C lto=fat, -C codegen-units=1, or -C panic=abort; lto=fat is passed when cargo links the yomi-gates bin"

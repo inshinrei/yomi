@@ -1,10 +1,42 @@
 use std::collections::BTreeMap;
 
-pub(super) fn dependency_names(manifest: &str) -> Vec<String> {
+pub(super) fn dependency_names_with(
+    manifest: &str,
+    inherited: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut known = workspace_packages(manifest);
+    for (alias, package) in inherited {
+        known
+            .entry(alias.clone())
+            .or_insert_with(|| package.clone());
+    }
+    parse(manifest, &known).deps
+}
+
+pub(super) fn workspace_packages(manifest: &str) -> BTreeMap<String, String> {
+    parse(manifest, &BTreeMap::new()).workspace
+}
+
+struct Parsed {
+    deps: Vec<String>,
+    workspace: BTreeMap<String, String>,
+}
+
+enum Table {
+    Deps(BTreeMap<String, String>),
+    One(String),
+    Ws(BTreeMap<String, String>),
+    WsOne {
+        alias: String,
+        package: Option<String>,
+    },
+}
+
+fn parse(manifest: &str, inherited: &BTreeMap<String, String>) -> Parsed {
     let lines: Vec<&str> = manifest.lines().collect();
     let mut deps = Vec::new();
-    let mut keys: Option<BTreeMap<String, String>> = None;
-    let mut one: Option<String> = None;
+    let mut workspace = BTreeMap::new();
+    let mut table: Option<Table> = None;
     let mut i = 0;
     while i < lines.len() {
         let trimmed = uncomment(lines[i]).trim().to_string();
@@ -13,8 +45,8 @@ pub(super) fn dependency_names(manifest: &str) -> Vec<String> {
             continue;
         }
         if header(&trimmed) {
-            flush(&mut keys, &mut one, &mut deps);
-            (keys, one) = open_header(&trimmed);
+            flush(&mut table, &mut deps, &mut workspace);
+            table = open_header(&trimmed);
             i += 1;
             continue;
         }
@@ -33,57 +65,70 @@ pub(super) fn dependency_names(manifest: &str) -> Vec<String> {
         if key.is_empty() {
             continue;
         }
-        if let Some(map) = &mut keys {
-            record(map, key, value);
-        } else if key == "package"
-            && let Some(pkg) = scalar(value)
-        {
-            one = Some(pkg);
+        match &mut table {
+            Some(Table::Deps(map) | Table::Ws(map)) => record(map, key, value, inherited),
+            Some(Table::One(name)) if key == "package" => {
+                if let Some(pkg) = scalar(value) {
+                    *name = pkg;
+                }
+            }
+            Some(Table::WsOne { package, .. }) if key == "package" => {
+                *package = scalar(value);
+            }
+            _ => {}
         }
     }
-    flush(&mut keys, &mut one, &mut deps);
-    deps
+    flush(&mut table, &mut deps, &mut workspace);
+    Parsed { deps, workspace }
 }
 
 fn flush(
-    keys: &mut Option<BTreeMap<String, String>>,
-    one: &mut Option<String>,
+    table: &mut Option<Table>,
     deps: &mut Vec<String>,
+    workspace: &mut BTreeMap<String, String>,
 ) {
-    if let Some(map) = keys.take() {
-        deps.extend(map.into_values());
-    }
-    if let Some(name) = one.take() {
-        deps.push(name);
+    match table.take() {
+        Some(Table::Deps(map)) => deps.extend(map.into_values()),
+        Some(Table::One(name)) => deps.push(name),
+        Some(Table::Ws(map)) => workspace.extend(map),
+        Some(Table::WsOne { alias, package }) => {
+            workspace.insert(alias.clone(), package.unwrap_or(alias));
+        }
+        None => {}
     }
 }
 
-fn open_header(header: &str) -> (Option<BTreeMap<String, String>>, Option<String>) {
+fn open_header(header: &str) -> Option<Table> {
     let inner = header
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim();
     let segs = segments(inner);
-    if segs.first().is_some_and(|seg| seg == "workspace") {
-        return (None, None);
-    }
-    let Some(at) = segs.iter().position(|seg| {
+    let ws = segs.first().is_some_and(|seg| seg == "workspace");
+    let at = segs.iter().position(|seg| {
         matches!(
             seg.as_str(),
             "dependencies" | "dev-dependencies" | "build-dependencies"
         )
-    }) else {
-        return (None, None);
-    };
-    if at + 1 == segs.len() {
-        (Some(BTreeMap::new()), None)
-    } else {
-        (None, Some(segs[at + 1].clone()))
+    })?;
+    match (ws, segs.get(at + 1).cloned()) {
+        (false, None) => Some(Table::Deps(BTreeMap::new())),
+        (false, Some(dep)) => Some(Table::One(dep)),
+        (true, None) => Some(Table::Ws(BTreeMap::new())),
+        (true, Some(alias)) => Some(Table::WsOne {
+            alias,
+            package: None,
+        }),
     }
 }
 
-fn record(map: &mut BTreeMap<String, String>, key: &str, value: &str) {
+fn record(
+    map: &mut BTreeMap<String, String>,
+    key: &str,
+    value: &str,
+    inherited: &BTreeMap<String, String>,
+) {
     let mut parts = key.split('.');
     let base = unquote(parts.next().unwrap_or(key).trim());
     if base.is_empty() {
@@ -95,13 +140,37 @@ fn record(map: &mut BTreeMap<String, String>, key: &str, value: &str) {
                 map.insert(base, pkg);
             }
         }
+        Some("workspace") => {
+            let pkg = if scalar(value).as_deref() == Some("true") {
+                inherited
+                    .get(&base)
+                    .cloned()
+                    .unwrap_or_else(|| base.clone())
+            } else {
+                base.clone()
+            };
+            map.insert(base, pkg);
+        }
         Some(_) => {
-            map.entry(base.clone()).or_insert(base);
+            map.entry(base.clone()).or_insert_with(|| base.clone());
         }
         None => {
-            map.insert(base.clone(), field(value, b"package").unwrap_or(base));
+            map.insert(base.clone(), resolve_inline(&base, value, inherited));
         }
     }
+}
+
+fn resolve_inline(base: &str, value: &str, inherited: &BTreeMap<String, String>) -> String {
+    if let Some(pkg) = field(value, b"package") {
+        return pkg;
+    }
+    if field(value, b"workspace").as_deref() == Some("true") {
+        return inherited
+            .get(base)
+            .cloned()
+            .unwrap_or_else(|| base.to_string());
+    }
+    base.to_string()
 }
 
 fn segments(inner: &str) -> Vec<String> {
@@ -241,6 +310,9 @@ fn field(value: &str, key: &[u8]) -> Option<String> {
                 if let Some(text) = quoted(value, j) {
                     return Some(text);
                 }
+                if let Some(text) = bare_token(value, j) {
+                    return Some(text);
+                }
             }
         }
         i += 1;
@@ -258,6 +330,15 @@ fn scalar(value: &str) -> Option<String> {
     }
     let token = value.split_whitespace().next()?;
     token.bytes().all(byte_name).then(|| token.to_string())
+}
+
+fn bare_token(value: &str, start: usize) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut end = start;
+    while end < bytes.len() && byte_name(bytes[end]) {
+        end += 1;
+    }
+    (end > start).then(|| value[start..end].to_string())
 }
 
 fn quoted(value: &str, start: usize) -> Option<String> {

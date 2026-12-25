@@ -1,6 +1,7 @@
 mod manifest;
 mod source;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,7 +79,7 @@ fn dep_hit(source: &str, dep: &str) -> Option<String> {
             return Some(format!("unknown crate {dep_name}"));
         };
         let legal = if source_rank == Rank::Harness {
-            dep_rank != Rank::Harness
+            true
         } else {
             dep_rank != Rank::Harness && ord(source_rank) > ord(dep_rank)
         };
@@ -105,14 +106,27 @@ fn note_unknown(crate_name: &str, place: &str, hits: &mut Vec<String>) {
 }
 
 pub(crate) fn manifest_hits(crate_name: &str, place: &str, manifest: &str) -> Vec<String> {
+    manifest_hits_with(crate_name, place, manifest, &BTreeMap::new())
+}
+
+pub(crate) fn manifest_hits_with(
+    crate_name: &str,
+    place: &str,
+    manifest: &str,
+    workspace: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut hits = Vec::new();
     note_unknown(crate_name, place, &mut hits);
-    for dep in manifest::dependency_names(manifest) {
+    for dep in manifest::dependency_names_with(manifest, workspace) {
         if let Some(hit) = dep_hit(crate_name, &dep) {
             hits.push(format!("{place}: {hit}"));
         }
     }
     sorted(hits)
+}
+
+pub(crate) fn workspace_packages(manifest: &str) -> BTreeMap<String, String> {
+    manifest::workspace_packages(manifest)
 }
 
 pub(crate) fn source_hits(crate_name: &str, place: &str, source: &str) -> Vec<String> {
@@ -123,6 +137,16 @@ pub(crate) fn source_hits(crate_name: &str, place: &str, source: &str) -> Vec<St
         if let Some(hit) = dep_hit(crate_name, &dep) {
             hits.push(format!("{place}:{line}: {hit}"));
         }
+    }
+    if rank_of(&norm(crate_name)).is_some_and(|rank| ord(rank) <= ord(Rank::L3)) {
+        let name = norm(crate_name);
+        for (line, path) in source::std_paths(&blanked) {
+            hits.push(format!("{place}:{line}: {name} -> {path}"));
+        }
+    }
+    let crate_dir = crate_dir_of(crate_name, place);
+    for (line, msg) in source::escape_hits(source, place, &crate_dir) {
+        hits.push(format!("{place}:{line}: {msg}"));
     }
     sorted(hits)
 }
@@ -145,6 +169,13 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     walk(root, &mut files);
     let mut hits = Vec::new();
+    let workspace = match fs::read_to_string(root.join("Cargo.toml")) {
+        Ok(text) => manifest::workspace_packages(&text),
+        Err(err) => {
+            hits.push(format!("Cargo.toml: {err}"));
+            BTreeMap::new()
+        }
+    };
     for path in files {
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
@@ -158,10 +189,10 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
             continue;
         };
         let text = String::from_utf8_lossy(&bytes);
-        if rel.ends_with(".rs") {
+        if rust_file(&rel) {
             hits.extend(source_hits(&crate_name, &rel, &text));
         } else if rel == "Cargo.toml" || rel.ends_with("/Cargo.toml") {
-            hits.extend(manifest_hits(&crate_name, &rel, &text));
+            hits.extend(manifest_hits_with(&crate_name, &rel, &text, &workspace));
         }
     }
     for name in [
@@ -189,7 +220,28 @@ fn owner_of(rel: &str) -> Option<String> {
     }
     let rest = rel.strip_prefix("crates/")?;
     let name = rest.split('/').next().filter(|name| !name.is_empty())?;
-    (rest.ends_with(".rs") || rest == format!("{name}/Cargo.toml")).then(|| name.to_string())
+    (rust_file(rest) || rest == format!("{name}/Cargo.toml")).then(|| name.to_string())
+}
+
+fn rust_file(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rs"))
+}
+
+fn crate_dir_of(crate_name: &str, rel: &str) -> String {
+    if norm(crate_name) == "yomi-gates" {
+        return String::new();
+    }
+    if let Some(rest) = rel.strip_prefix("crates/") {
+        let mut parts = rest.split('/');
+        if let Some(dir) = parts.next()
+            && parts.next().is_some()
+            && !dir.is_empty()
+        {
+            return format!("crates/{dir}");
+        }
+    }
+    format!("crates/{}", norm(crate_name))
 }
 
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -215,7 +267,7 @@ fn cargo_tree(root: &Path, pkg: &str) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!("yomi-tree-{}", std::process::id()));
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let output = Command::new("cargo")
-        .args(["tree", "-e", "normal", "-p", pkg, "--offline"])
+        .args(["tree", "-e", "normal,dev,build", "-p", pkg, "--offline"])
         .current_dir(root)
         .env("CARGO_TARGET_DIR", &dir)
         .env("CARGO_TERM_COLOR", "never")

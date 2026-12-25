@@ -1,41 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod parse;
+mod policy;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn denies_multiple_versions(text: &str) -> bool {
-    text.lines()
-        .any(|line| line.trim() == "multiple-versions = \"deny\"")
+    policy::denies_multiple_versions(text)
 }
 
 fn policy_hits(text: &str) -> Vec<String> {
-    let required = [
-        "multiple-versions = \"deny\"",
-        "yanked = \"deny\"",
-        "\"MIT\"",
-        "\"Apache-2.0\"",
-        "\"BSD-2-Clause\"",
-        "\"BSD-3-Clause\"",
-        "\"ISC\"",
-        "\"Unicode-3.0\"",
-        "\"Zlib\"",
-        "https://github.com/rust-lang/crates.io-index",
-        "unknown-git = \"deny\"",
-        "unknown-registry = \"deny\"",
-    ];
-    let mut hits = Vec::new();
-    for needle in required {
-        if !text.contains(needle) {
-            hits.push(format!("deny.toml: missing {needle}"));
-        }
-    }
-    if text.contains("vulnerability") {
-        hits.push("deny.toml: vulnerability key is rejected by cargo-deny".to_string());
-    }
-    hits.sort();
-    hits
+    policy::policy_hits(text)
 }
 
 fn duplicate_hits(lock: &str) -> Vec<String> {
@@ -142,9 +118,18 @@ fn workspace_names(root: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 fn allow_hits(agents: &str, manifest: &str, workspace: &BTreeSet<String>) -> Vec<String> {
+    allow_hits_with(agents, manifest, workspace, &BTreeMap::new())
+}
+
+fn allow_hits_with(
+    agents: &str,
+    manifest: &str,
+    workspace: &BTreeSet<String>,
+    aliases: &BTreeMap<String, String>,
+) -> Vec<String> {
     let table = parse::allowlist(agents);
     let mut hits = Vec::new();
-    for dep in parse::direct_deps(manifest) {
+    for dep in parse::direct_deps_with(manifest, aliases) {
         let name = norm_crate(&dep.name);
         if workspace.contains(&name) {
             continue;
@@ -198,6 +183,7 @@ fn live(root: &Path) -> Result<Vec<String>, String> {
     hits.extend(live_bindgen(&lock));
     let agents = read_text(&root.join("AGENTS.md"))?;
     let workspace = workspace_names(root)?;
+    let aliases = parse::workspace_aliases(&read_text(&root.join("Cargo.toml"))?);
     for path in manifest_paths(root)? {
         let text = read_text(&path)?;
         let rel = path
@@ -205,7 +191,7 @@ fn live(root: &Path) -> Result<Vec<String>, String> {
             .map_err(|err| err.to_string())?
             .display()
             .to_string();
-        for hit in allow_hits(&agents, &text, &workspace) {
+        for hit in allow_hits_with(&agents, &text, &workspace, &aliases) {
             hits.push(format!("{rel}: {hit}"));
         }
     }
@@ -294,6 +280,53 @@ fn workspace_member_is_not_an_allowlist_miss() {
     assert_eq!(
         allow_hits(agents, manifest, &BTreeSet::new()),
         vec!["allowlist: yomi-prim".to_string()]
+    );
+}
+
+#[test]
+fn quoted_package_rename_uses_the_real_name() {
+    let agents = "| rusqlite | native | bundled | D3 |\n";
+    let manifest = "[dependencies]\ndb = { package = \"rusqlite\", version = \"0.32\" }\n";
+    assert!(allow_hits(agents, manifest, &BTreeSet::new()).is_empty());
+}
+
+#[test]
+fn workspace_alias_uses_the_package_name() {
+    let agents = "| rusqlite | native | bundled | D3 |\n";
+    let root = "[workspace.dependencies]\ndb = { package = \"rusqlite\", version = \"0.32\" }\n";
+    let aliases = parse::workspace_aliases(root);
+    assert_eq!(aliases.get("db").map(String::as_str), Some("rusqlite"));
+    let member = "[dev-dependencies]\ndb.workspace = true\n";
+    assert!(allow_hits_with(agents, member, &BTreeSet::new(), &aliases).is_empty());
+    assert_eq!(
+        allow_hits(agents, member, &BTreeSet::new()),
+        vec!["allowlist: db".to_string()]
+    );
+}
+
+#[test]
+fn policy_comment_is_not_a_setting() {
+    let text = "# [bans]\n# multiple-versions = \"deny\"\n# yanked = \"deny\"\n";
+    assert!(!policy_hits(text).is_empty(), "{:?}", policy_hits(text));
+    assert!(!denies_multiple_versions(text));
+}
+
+#[test]
+fn vulnerability_comment_is_allowed_and_the_key_is_not() {
+    let text = include_str!("../../deny.toml");
+    let commented = format!("{text}\n# vulnerability = \"deny\"\n");
+    assert!(
+        policy_hits(&commented).is_empty(),
+        "{:?}",
+        policy_hits(&commented)
+    );
+    let keyed = text.replace("[advisories]\n", "[advisories]\nvulnerability = \"deny\"\n");
+    assert!(
+        policy_hits(&keyed)
+            .iter()
+            .any(|hit| hit.contains("vulnerability")),
+        "{:?}",
+        policy_hits(&keyed)
     );
 }
 

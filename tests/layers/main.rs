@@ -63,11 +63,12 @@ fn harness_depending_on_production_passes() {
 }
 
 #[test]
-fn harness_depending_on_harness_fails() {
-    hit(
-        &scan::source_hits("yomi-bench", "a.rs", "use yomi_sim::Sim;\n"),
-        "yomi-sim",
-    );
+fn harness_depending_on_harness_passes() {
+    clean(&scan::source_hits(
+        "yomi-bench",
+        "a.rs",
+        "use yomi_sim::Sim;\n",
+    ));
 }
 
 #[test]
@@ -170,6 +171,162 @@ fn violation_list_is_sorted_and_names_each_hit() {
     hit(&hits, "tokio");
     hit(&hits, "yomi-core");
     assert!(hits.len() >= 2, "{hits:?}");
+}
+
+#[test]
+fn std_free_functions_in_l1_fail() {
+    let place = "crates/yomi-core/src/lib.rs";
+    hit(
+        &scan::source_hits(
+            "yomi-core",
+            place,
+            "pub fn f() { let _ = std::fs::read(\"x\"); }\n",
+        ),
+        "std::fs",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-core",
+            place,
+            "pub fn f() { let _ = std::env::vars(); }\n",
+        ),
+        "std::env",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-core",
+            place,
+            "pub fn f() { let _ = std::\n    fs::read(\"x\"); }\n",
+        ),
+        "std::fs",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-core",
+            place,
+            "pub fn f() { let _ = std :: env :: vars(); }\n",
+        ),
+        "std::env",
+    );
+}
+
+#[test]
+fn std_paths_outside_l0_l3_or_in_noise_pass() {
+    let src = "pub fn f() { let _ = std::fs::read(\"x\"); }\n";
+    clean(&scan::source_hits(
+        "yomi-web",
+        "crates/yomi-web/src/lib.rs",
+        src,
+    ));
+    clean(&scan::source_hits(
+        "yomi-gates",
+        "tests/layers/main.rs",
+        src,
+    ));
+    clean(&scan::source_hits(
+        "yomi-core",
+        "crates/yomi-core/src/lib.rs",
+        "// std::fs::read\n/* std::env::vars */\nlet _ = \"std::fs::read\";\nfn f() { let _ = std::fspath::A; }\n",
+    ));
+}
+
+#[test]
+fn extern_crate_without_path_fails() {
+    hit(
+        &scan::source_hits("yomi-prim", "a.rs", "extern crate yomi_core;\n"),
+        "yomi-core",
+    );
+    hit(
+        &scan::source_hits("yomi-prim", "a.rs", "extern crate r#yomi_core;\n"),
+        "yomi-core",
+    );
+    clean(&scan::source_hits(
+        "yomi-prim",
+        "a.rs",
+        "// extern crate yomi_core;\n",
+    ));
+}
+
+#[test]
+fn include_and_path_outside_the_crate_fail() {
+    let place = "crates/yomi-prim/src/lib.rs";
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "include!(\"../../yomi-core/src/lib.rs\");\n",
+        ),
+        "include outside",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "include!(r#\"../../yomi-core/src/lib.rs\"#);\n",
+        ),
+        "include outside",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "#[path = \"../../yomi-core/src/lib.rs\"]\nmod stolen;\n",
+        ),
+        "path outside",
+    );
+    hit(
+        &scan::source_hits(
+            "yomi-prim",
+            place,
+            "#[cfg_attr(unix, path = \"../../yomi-core/src/lib.rs\")]\nmod stolen;\n",
+        ),
+        "path outside",
+    );
+    hit(
+        &scan::source_hits("yomi-prim", place, "include!(path);\n"),
+        "include target not a literal",
+    );
+    hit(
+        &scan::source_hits("yomi-prim", place, "#[path = path_name]\nmod stolen;\n"),
+        "path target not a literal",
+    );
+}
+
+#[test]
+fn include_inside_the_crate_passes() {
+    let place = "crates/yomi-prim/src/lib.rs";
+    clean(&scan::source_hits(
+        "yomi-prim",
+        place,
+        "include!(\"sibling.rs\");\n#[path = \"sub.rs\"]\nmod sub;\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-prim",
+        "crates/yomi-prim/tests/probe.rs",
+        "include!(\"../src/lib.rs\");\n",
+    ));
+    clean(&scan::source_hits(
+        "yomi-prim",
+        place,
+        "fn f() { let _ = \"include!(\\\"../../yomi-core/src/lib.rs\\\")\"; }\n",
+    ));
+}
+
+#[test]
+fn workspace_renamed_dev_dep_in_l1_fails() {
+    let root = "[workspace.dependencies]\ndb = { package = \"rusqlite\", version = \"0.32\" }\n";
+    let ws = scan::workspace_packages(root);
+    for member in [
+        "[dev-dependencies]\ndb.workspace = true\n",
+        "[dev-dependencies]\ndb = { workspace = true }\n",
+        "[build-dependencies]\ndb = { workspace = true }\n",
+        "[target.'cfg(unix)'.dev-dependencies]\ndb = { workspace = true }\n",
+    ] {
+        hit(
+            &scan::manifest_hits_with("yomi-core", "crates/yomi-core/Cargo.toml", member, &ws),
+            "rusqlite",
+        );
+    }
 }
 
 #[test]

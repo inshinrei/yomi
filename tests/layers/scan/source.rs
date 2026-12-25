@@ -1,3 +1,6 @@
+mod escape;
+pub(crate) use escape::escape_hits;
+
 pub(super) fn blank_non_code(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut out = vec![b' '; bytes.len()];
@@ -170,15 +173,63 @@ pub(super) fn yomi_paths(blanked: &str) -> Vec<(usize, String)> {
         while k < bytes.len() && bytes[k].is_ascii_whitespace() {
             k += 1;
         }
-        if j == start || !bytes[k..].starts_with(b"::") {
+        if j == start {
             i += 1;
             continue;
         }
+        let dep = super::norm(&format!("yomi_{}", &blanked[start..j]));
         let line = blanked[..i].bytes().filter(|byte| *byte == b'\n').count() + 1;
-        found.push((line, super::norm(&format!("yomi_{}", &blanked[start..j]))));
-        i = k + 2;
+        if bytes[k..].starts_with(b"::") {
+            found.push((line, dep));
+            i = k + 2;
+            continue;
+        }
+        if extern_crate_before(bytes, i) {
+            found.push((line, dep));
+            i = j;
+            continue;
+        }
+        i += 1;
     }
     found
+}
+
+pub(super) fn std_paths(blanked: &str) -> Vec<(usize, &'static str)> {
+    let bytes = blanked.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some((kind, next)) = std_path_at(bytes, i) {
+            let line = blanked[..i].bytes().filter(|byte| *byte == b'\n').count() + 1;
+            found.push((line, kind));
+            i = next.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
+fn std_path_at(bytes: &[u8], i: usize) -> Option<(&'static str, usize)> {
+    if !(at_boundary(bytes, i) && bytes[i..].starts_with(b"std")) {
+        return None;
+    }
+    if bytes.get(i + 3).is_some_and(|byte| ident(*byte)) {
+        return None;
+    }
+    let mut k = skip_ws(bytes, i + 3);
+    if !bytes[k..].starts_with(b"::") {
+        return None;
+    }
+    k = skip_ws(bytes, k + 2);
+    let (kind, len) = if word_at(bytes, k, b"fs") {
+        ("std::fs", 2)
+    } else if word_at(bytes, k, b"env") {
+        ("std::env", 3)
+    } else {
+        return None;
+    };
+    Some((kind, k + len))
 }
 
 fn at_boundary(bytes: &[u8], i: usize) -> bool {
@@ -187,4 +238,45 @@ fn at_boundary(bytes: &[u8], i: usize) -> bool {
 
 fn ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn skip_ws_back(bytes: &[u8], mut i: usize) -> usize {
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+fn word_at(bytes: &[u8], i: usize, word: &[u8]) -> bool {
+    bytes[i..].starts_with(word) && !bytes.get(i + word.len()).is_some_and(|byte| ident(*byte))
+}
+
+fn word_ends(bytes: &[u8], end: usize, word: &[u8]) -> bool {
+    if end < word.len() {
+        return false;
+    }
+    let start = end - word.len();
+    &bytes[start..end] == word
+        && at_boundary(bytes, start)
+        && !bytes.get(end).is_some_and(|byte| ident(*byte))
+}
+
+fn extern_crate_before(bytes: &[u8], name_at: usize) -> bool {
+    let mut end = name_at;
+    if end >= 2 && bytes[end - 1] == b'#' && bytes[end - 2] == b'r' && at_boundary(bytes, end - 2) {
+        end -= 2;
+    }
+    end = skip_ws_back(bytes, end);
+    if !word_ends(bytes, end, b"crate") {
+        return false;
+    }
+    end = skip_ws_back(bytes, end - b"crate".len());
+    word_ends(bytes, end, b"extern")
 }

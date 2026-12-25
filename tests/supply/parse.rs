@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 
 pub(super) struct Dep {
     pub(super) name: String,
+    alias: String,
     pub(super) features: Vec<String>,
     pub(super) defaults: Option<bool>,
+    from_workspace: bool,
 }
 pub(super) fn packages(lock: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -82,11 +84,12 @@ fn feature_tokens(cell: &str) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
-pub(super) fn direct_deps(manifest: &str) -> Vec<Dep> {
+pub(super) fn direct_deps_with(manifest: &str, aliases: &BTreeMap<String, String>) -> Vec<Dep> {
     let lines: Vec<&str> = manifest.lines().collect();
     let mut deps = Vec::new();
     let mut table: Option<BTreeMap<String, Dep>> = None;
     let mut one: Option<Dep> = None;
+    let mut from_workspace = false;
     let mut index = 0;
     while index < lines.len() {
         let trimmed = strip_comment(lines[index]).trim().to_string();
@@ -96,7 +99,7 @@ pub(super) fn direct_deps(manifest: &str) -> Vec<Dep> {
         }
         if is_header(&trimmed) {
             flush(&mut table, &mut one, &mut deps);
-            (table, one) = open_header(&trimmed);
+            (table, one, from_workspace) = open_header(&trimmed);
             index += 1;
             continue;
         }
@@ -116,13 +119,23 @@ pub(super) fn direct_deps(manifest: &str) -> Vec<Dep> {
             continue;
         }
         if let Some(map) = &mut table {
-            record_map(map, key, value);
+            record_map(map, key, value, aliases, from_workspace);
         } else if let Some(dep) = &mut one {
-            record_one(dep, key, value);
+            record_one(dep, key, value, aliases);
         }
     }
     flush(&mut table, &mut one, &mut deps);
     deps
+}
+
+pub(super) fn workspace_aliases(manifest: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for dep in direct_deps_with(manifest, &BTreeMap::new()) {
+        if dep.from_workspace {
+            map.insert(dep.alias, dep.name);
+        }
+    }
+    map
 }
 
 fn flush(table: &mut Option<BTreeMap<String, Dep>>, one: &mut Option<Dep>, deps: &mut Vec<Dep>) {
@@ -138,31 +151,36 @@ fn is_header(line: &str) -> bool {
     line.starts_with('[') && line.ends_with(']') && !line.contains('=')
 }
 
-fn open_header(header: &str) -> (Option<BTreeMap<String, Dep>>, Option<Dep>) {
+fn open_header(header: &str) -> (Option<BTreeMap<String, Dep>>, Option<Dep>, bool) {
     let inner = header
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim();
     let segs = segments(inner);
+    let workspace = segs.first().is_some_and(|seg| seg == "workspace");
     let Some(at) = segs.iter().position(|seg| {
         matches!(
             seg.as_str(),
             "dependencies" | "dev-dependencies" | "build-dependencies"
         )
     }) else {
-        return (None, None);
+        return (None, None, false);
     };
     if at + 1 == segs.len() {
-        (Some(BTreeMap::new()), None)
+        (Some(BTreeMap::new()), None, workspace)
     } else {
+        let name = segs[at + 1].clone();
         (
             None,
             Some(Dep {
-                name: segs[at + 1].clone(),
+                name: name.clone(),
+                alias: name,
                 features: Vec::new(),
                 defaults: None,
+                from_workspace: workspace,
             }),
+            workspace,
         )
     }
 }
@@ -201,7 +219,13 @@ fn segments(inner: &str) -> Vec<String> {
     segs
 }
 
-fn record_map(map: &mut BTreeMap<String, Dep>, key: &str, value: &str) {
+fn record_map(
+    map: &mut BTreeMap<String, Dep>,
+    key: &str,
+    value: &str,
+    aliases: &BTreeMap<String, String>,
+    from_workspace: bool,
+) {
     let (base, rest) = match key.split_once('.') {
         Some((base, rest)) => (unquote(base.trim()), Some(rest.trim())),
         None => (unquote(key.trim()), None),
@@ -210,9 +234,11 @@ fn record_map(map: &mut BTreeMap<String, Dep>, key: &str, value: &str) {
         return;
     }
     let dep = map.entry(base.clone()).or_insert(Dep {
-        name: base,
+        name: base.clone(),
+        alias: base,
         features: Vec::new(),
         defaults: None,
+        from_workspace,
     });
     match rest {
         Some("package") => {
@@ -220,29 +246,42 @@ fn record_map(map: &mut BTreeMap<String, Dep>, key: &str, value: &str) {
                 dep.name = name;
             }
         }
+        Some("workspace") => inherit_alias(dep, value, aliases),
         Some("features") => dep.features = array_tokens(value),
         Some("default-features") => dep.defaults = parse_bool(value),
         Some(_) => {}
-        None => apply_inline(dep, value),
+        None => apply_inline(dep, value, aliases),
     }
 }
 
-fn record_one(dep: &mut Dep, key: &str, value: &str) {
+fn record_one(dep: &mut Dep, key: &str, value: &str, aliases: &BTreeMap<String, String>) {
     match key {
         "package" => {
             if let Some(name) = scalar(value) {
                 dep.name = name;
             }
         }
+        "workspace" => inherit_alias(dep, value, aliases),
         "features" => dep.features = array_tokens(value),
         "default-features" => dep.defaults = parse_bool(value),
         _ => {}
     }
 }
 
-fn apply_inline(dep: &mut Dep, value: &str) {
+fn inherit_alias(dep: &mut Dep, value: &str, aliases: &BTreeMap<String, String>) {
+    if parse_bool(value) == Some(true)
+        && dep.name == dep.alias
+        && let Some(real) = aliases.get(&dep.alias)
+    {
+        dep.name = real.clone();
+    }
+}
+
+fn apply_inline(dep: &mut Dep, value: &str, aliases: &BTreeMap<String, String>) {
     if let Some(name) = field_rest(value, "package").and_then(scalar) {
         dep.name = name;
+    } else if field_rest(value, "workspace").and_then(parse_bool) == Some(true) {
+        inherit_alias(dep, "true", aliases);
     }
     if let Some(rest) = field_rest(value, "features")
         && rest.starts_with('[')
@@ -322,11 +361,8 @@ fn scalar(value: &str) -> Option<String> {
         return None;
     }
     let bytes = value.as_bytes();
-    if bytes.len() >= 2
-        && (bytes[0] == b'"' || bytes[0] == b'\'')
-        && bytes[0] == bytes[bytes.len() - 1]
-    {
-        return Some(value[1..value.len() - 1].to_string());
+    if bytes[0] == b'"' || bytes[0] == b'\'' {
+        return quoted_content(value);
     }
     let end = value.find([',', '}', ']']).unwrap_or(value.len());
     let token = value[..end].trim();
@@ -335,6 +371,28 @@ fn scalar(value: &str) -> Option<String> {
     } else {
         Some(token.to_string())
     }
+}
+
+fn quoted_content(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let quote = bytes[0];
+    let mut out = String::new();
+    let mut index = 1;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && quote == b'"' {
+            index += 1;
+            let esc = *bytes.get(index)?;
+            out.push(esc as char);
+            index += 1;
+            continue;
+        }
+        if bytes[index] == quote {
+            return Some(out);
+        }
+        out.push(bytes[index] as char);
+        index += 1;
+    }
+    None
 }
 
 fn unquote(text: &str) -> String {

@@ -17,12 +17,28 @@ fn contains_ci(haystack: &[u8], needle: &str) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
-    haystack.windows(needle.len()).any(|window| {
-        window
-            .iter()
-            .zip(needle)
-            .all(|(left, right)| left.eq_ignore_ascii_case(right))
-    })
+    haystack
+        .windows(needle.len())
+        .enumerate()
+        .any(|(index, window)| {
+            let matched = window
+                .iter()
+                .zip(needle)
+                .all(|(left, right)| left.eq_ignore_ascii_case(right));
+            matched && boundary_after(haystack, index + needle.len(), needle)
+        })
+}
+
+fn boundary_after(haystack: &[u8], end: usize, needle: &[u8]) -> bool {
+    if needle.last() == Some(&b'/') || end >= haystack.len() {
+        return true;
+    }
+    let next = haystack[end];
+    next == b'/' || !path_name_byte(next)
+}
+
+fn path_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
 }
 
 fn hits_in(path: &str, contents: &[u8]) -> Vec<String> {
@@ -89,10 +105,33 @@ fn fixture_text_reports_the_needle() {
         haystack.push_str(" post");
         let hits = hits_in("fixture", haystack.as_bytes());
         assert_eq!(hits, vec![format!("fixture: {needle}")]);
-        let path = format!("dir{needle}file");
+        let path = format!("dir{needle}");
         let path_hits = hits_in(&path, b"");
         assert_eq!(path_hits, vec![format!("{path}: {needle}")]);
+        let trailed = format!("dir{needle}/rest");
+        let trailed_hits = hits_in(&trailed, b"");
+        assert_eq!(trailed_hits, vec![format!("{trailed}: {needle}")]);
     }
+}
+
+#[test]
+fn longer_path_name_is_not_the_mount_prefix() {
+    let needles = needles();
+    let workspace = &needles[0];
+    let home = &needles[1];
+    let users = &needles[2];
+    let note = format!("crates/yomi-core/src{workspace}_note.rs");
+    assert!(hits_in(&note, b"").is_empty(), "{note}");
+    assert!(hits_in("ok.rs", format!("{workspace}_note").as_bytes()).is_empty());
+    let real = format!("srv{workspace}/crate.rs");
+    assert_eq!(hits_in(&real, b""), vec![format!("{real}: {workspace}")]);
+    let box_note = format!("mnt{home}_note");
+    assert!(hits_in(&box_note, b"").is_empty(), "{box_note}");
+    let home_dir = format!("dir{users}ada");
+    assert_eq!(
+        hits_in(&home_dir, b""),
+        vec![format!("{home_dir}: {users}")]
+    );
 }
 
 #[test]

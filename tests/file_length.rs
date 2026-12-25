@@ -47,12 +47,19 @@ fn git_paths(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
         .collect())
 }
 
+fn rust_source(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && !ext.contains('/') && ext.eq_ignore_ascii_case("rs")
+    })
+}
+
 fn offenders(root: &Path) -> Result<Vec<String>, String> {
-    let mut paths = git_paths(root, &["ls-files", "-z", "--", "*.rs"])?;
+    let mut paths = git_paths(root, &["ls-files", "-z"])?;
     paths.extend(git_paths(
         root,
-        &["ls-files", "-z", "-o", "--exclude-standard", "--", "*.rs"],
+        &["ls-files", "-z", "-o", "--exclude-standard"],
     )?);
+    paths.retain(|path| rust_source(path));
     paths.sort();
     paths.dedup();
     let mut hits = Vec::new();
@@ -140,12 +147,18 @@ fn planted_files_follow_the_cap() -> Result<(), String> {
 
     write_lines(&root.join("tracked.rs"), 501)?;
     git(&root, &["add", "tracked.rs"])?;
+    write_lines(&root.join("upper.RS"), 501)?;
+    git(&root, &["add", "upper.RS"])?;
     let hits = offenders(&root)?;
     if !hits.iter().any(|hit| hit == "tracked.rs: 501") {
         return Err(format!("tracked 501 should fail: {hits:?}"));
     }
+    if !hits.iter().any(|hit| hit == "upper.RS: 501") {
+        return Err(format!("uppercase 501 should fail: {hits:?}"));
+    }
 
     fs::remove_file(root.join("tracked.rs")).map_err(|err| err.to_string())?;
+    fs::remove_file(root.join("upper.RS")).map_err(|err| err.to_string())?;
     git(&root, &["add", "-u"])?;
     write_lines(&root.join("loose.rs"), 501)?;
     let hits = offenders(&root)?;

@@ -1,8 +1,8 @@
 # yomi
 
-Local-first Rust workspace. A crate depends only on a lower rank.
+Local-first Rust workspace. Production depends only on a lower rank.
 
-L0a `yomi-prim` and L0b `yomi-id` are `no_std`. `yomi-id` may depend on `yomi-prim`. L1 is `yomi-storage`, `yomi-core`, and `yomi-config`. L2 is `yomi-outbox`, `yomi-net`, and `yomi-auth`. L3 is `yomi-query`. L4 is `yomi-web` and `yomi-apple`. `yomi-bench`, `yomi-sim`, and `yomi-gates` are test-only. No production crate depends on them.
+L0a `yomi-prim` and L0b `yomi-id` are `no_std`. `yomi-id` may depend on `yomi-prim`. L1 is `yomi-storage`, `yomi-core`, and `yomi-config`. L2 is `yomi-outbox`, `yomi-net`, and `yomi-auth`. L3 is `yomi-query`. L4 is `yomi-web` and `yomi-apple`. `yomi-bench`, `yomi-sim`, and `yomi-gates` are test-only. No production crate depends on them. They may depend on each other.
 
 L0 to L3 ban `tokio`, `wasm-bindgen`, `js-sys`, `web-sys`, `reqwest`, `rusqlite`, `sqlite-wasm-rs`, `uniffi`, `rtrb`, `crossfire`, `rayon`, `talc`, clocks, ambient RNG, `std::thread::spawn`, `std::env::var`, and `std::fs`.
 
