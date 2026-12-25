@@ -1,8 +1,9 @@
 use super::{at_boundary, ident, skip_ws, word_at};
 
-pub(crate) fn std_paths(blanked: &str) -> Vec<(usize, &'static str)> {
+pub(crate) fn std_paths(blanked: &str, place: &str) -> Vec<(usize, &'static str)> {
     let (aliases, invoked) = std_state(blanked, &[]);
-    std_paths_using(blanked, &aliases, invoked)
+    let exports = super::std_qual::export_paths(blanked, &super::std_qual::module_prefix(place));
+    std_paths_using(blanked, &aliases, &exports, invoked)
 }
 
 pub(crate) fn std_state(blanked: &str, prior: &[Vec<u8>]) -> (Vec<Vec<u8>>, bool) {
@@ -25,13 +26,14 @@ pub(crate) fn local_aliases(blanked: &str, known: &[Vec<u8>]) -> Vec<Vec<u8>> {
 pub(crate) fn std_paths_using(
     blanked: &str,
     aliases: &[Vec<u8>],
+    exports: &[Vec<Vec<u8>>],
     invoked: bool,
 ) -> Vec<(usize, &'static str)> {
     let bytes = blanked.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(next) = std_item(bytes, i, aliases, blanked, invoked, &mut found) {
+        if let Some(next) = std_item(bytes, i, aliases, exports, blanked, invoked, &mut found) {
             i = next.max(i + 1);
             continue;
         }
@@ -44,6 +46,7 @@ fn std_item(
     bytes: &[u8],
     i: usize,
     aliases: &[Vec<u8>],
+    exports: &[Vec<Vec<u8>>],
     blanked: &str,
     invoked: bool,
     found: &mut Vec<(usize, &'static str)>,
@@ -54,11 +57,16 @@ fn std_item(
     if let Some(next) = std_prefix(bytes, i, blanked, found) {
         return Some(next);
     }
-    let width = aliases
-        .iter()
-        .find_map(|name| alias_width(bytes, i, name))?;
-    let mut k = skip_ws(bytes, i + width);
-    if !bytes[k..].starts_with(b"::") {
+    if let Some(width) = aliases.iter().find_map(|name| alias_width(bytes, i, name)) {
+        let mut k = skip_ws(bytes, i + width);
+        if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
+            k = skip_ws(bytes, k + 2);
+            return path_tail(bytes, k, blanked, i, found);
+        }
+    }
+    let at = super::std_qual::export_alias(bytes, i, exports)?;
+    let mut k = skip_ws(bytes, at);
+    if !bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
         return None;
     }
     k = skip_ws(bytes, k + 2);
@@ -396,7 +404,7 @@ fn pasted_dollar(
     Some(next)
 }
 
-fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {
+pub(crate) fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {
     let mut k = i;
     if bytes[k..].starts_with(b"::") {
         k = skip_ws(bytes, k + 2);
@@ -410,20 +418,29 @@ fn std_introduced(bytes: &[u8], i: usize) -> Option<usize> {
     word_at(bytes, k, b"std").then_some(k + 3)
 }
 
-fn note_std_binding(bytes: &[u8], after_std: usize, aliases: &mut Vec<Vec<u8>>) {
+pub(crate) fn note_std_binding(bytes: &[u8], after_std: usize, aliases: &mut Vec<Vec<u8>>) {
     let mut k = skip_ws(bytes, after_std);
-    if word_at(bytes, k, b"as") {
+    if k < bytes.len() && word_at(bytes, k, b"as") {
         note_alias(bytes, k, aliases);
         return;
     }
-    if bytes[k..].starts_with(b"::") {
+    if bytes.get(k..).is_some_and(|rest| rest.starts_with(b"::")) {
         k = skip_ws(bytes, k + 2);
         if bytes.get(k) == Some(&b'{') {
             note_self_aliases(bytes, k, aliases);
-            return;
-        }
-        if at_boundary(bytes, k) && word_at(bytes, k, b"self") {
+        } else if at_boundary(bytes, k) && word_at(bytes, k, b"self") {
             note_alias(bytes, skip_ws(bytes, k + 4), aliases);
+        }
+        return;
+    }
+    let mut start = after_std;
+    while start > 0 && ident(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start < after_std && &bytes[start..after_std] != b"std" {
+        let name = bytes[start..after_std].to_vec();
+        if !aliases.iter().any(|have| have == &name) {
+            aliases.push(name);
         }
     }
 }

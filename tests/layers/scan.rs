@@ -6,6 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+type StdNames = Vec<Vec<u8>>;
+type StdPaths = Vec<Vec<Vec<u8>>>;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rank {
     L0a,
@@ -147,7 +150,8 @@ pub(crate) fn crate_source_hits(crate_name: &str, files: &[(&str, &str)]) -> Vec
         .iter()
         .map(|(_, src)| source::blank_non_code(src))
         .collect();
-    let (locals, invoked) = shared_std(&blanked);
+    let places: Vec<&str> = files.iter().map(|(place, _)| *place).collect();
+    let (locals, exports, invoked) = shared_std(&blanked, &places);
     let mut hits = Vec::new();
     for (index, (place, src)) in files.iter().enumerate() {
         hits.extend(source_hits_std(
@@ -155,7 +159,7 @@ pub(crate) fn crate_source_hits(crate_name: &str, files: &[(&str, &str)]) -> Vec
             place,
             src,
             None,
-            Some((&locals[index], invoked)),
+            Some((&locals[index], &exports, invoked)),
         ));
     }
     sorted(hits)
@@ -166,7 +170,7 @@ fn source_hits_std(
     place: &str,
     source: &str,
     root: Option<&Path>,
-    shared: Option<(&[Vec<u8>], bool)>,
+    shared: Option<(&StdNames, &StdPaths, bool)>,
 ) -> Vec<String> {
     let mut hits = Vec::new();
     note_unknown(crate_name, place, &mut hits);
@@ -179,8 +183,10 @@ fn source_hits_std(
     if rank_of(&norm(crate_name)).is_some_and(|rank| ord(rank) <= ord(Rank::L3)) {
         let name = norm(crate_name);
         let paths = match shared {
-            Some((aliases, invoked)) => source::std_paths_using(&blanked, aliases, invoked),
-            None => source::std_paths(&blanked),
+            Some((aliases, exports, invoked)) => {
+                source::std_paths_using(&blanked, aliases, exports, invoked)
+            }
+            None => source::std_paths(&blanked, place),
         };
         for (line, path) in paths {
             hits.push(format!("{place}:{line}: {name} -> {path}"));
@@ -193,7 +199,7 @@ fn source_hits_std(
     hits
 }
 
-fn shared_std(blanked: &[String]) -> (Vec<Vec<Vec<u8>>>, bool) {
+fn shared_std(blanked: &[String], places: &[&str]) -> (Vec<StdNames>, StdPaths, bool) {
     let mut known = Vec::new();
     loop {
         let before = known.len();
@@ -224,7 +230,15 @@ fn shared_std(blanked: &[String]) -> (Vec<Vec<Vec<u8>>>, bool) {
         .iter()
         .map(|text| source::local_aliases(text, &known))
         .collect();
-    (locals, invoked)
+    let mut exports = Vec::new();
+    for (text, place) in blanked.iter().zip(places) {
+        for path in source::export_paths(text, &source::module_prefix(place)) {
+            if !exports.contains(&path) {
+                exports.push(path);
+            }
+        }
+    }
+    (locals, exports, invoked)
 }
 
 pub(crate) fn tree_hits(crate_name: &str, place: &str, tree: &str) -> Vec<String> {
@@ -282,7 +296,11 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
             .iter()
             .map(|index| source::blank_non_code(&rust_files[*index].2))
             .collect();
-        let (locals, invoked) = shared_std(&blanked);
+        let places: Vec<&str> = indexes
+            .iter()
+            .map(|index| rust_files[*index].1.as_str())
+            .collect();
+        let (locals, exports, invoked) = shared_std(&blanked, &places);
         for (slot, index) in indexes.iter().enumerate() {
             let (crate_name, rel, text) = &rust_files[*index];
             hits.extend(source_hits_std(
@@ -290,7 +308,7 @@ pub(crate) fn live_hits(root: &Path) -> Vec<String> {
                 rel,
                 text,
                 Some(root),
-                Some((&locals[slot], invoked)),
+                Some((&locals[slot], &exports, invoked)),
             ));
         }
     }

@@ -427,4 +427,50 @@ fn cross_file_std_reexport_fails() {
             ),
         ],
     ));
+    let unrenamed = [
+        "mod inner;\nuse crate::inner::s;\ns::env::vars();\n",
+        "mod inner;\nuse crate::inner::s;\ns::env::home_dir();\n",
+        "mod inner;\nfn f() { crate::inner::s::env::vars(); }\n",
+        "mod inner;\nfn f() { crate::inner::s::env::home_dir(); }\n",
+        "mod inner;\nfn f() { crate::inner::s::fs::read(\"x\"); }\n",
+    ];
+    for lib in unrenamed {
+        let hits = scan::crate_source_hits(
+            "yomi-core",
+            &[
+                (
+                    "crates/yomi-core/src/inner.rs",
+                    "pub(crate) use std as s;\n",
+                ),
+                ("crates/yomi-core/src/lib.rs", lib),
+            ],
+        );
+        assert!(
+            hits.iter()
+                .any(|item| item.contains("std::fs") || item.contains("std::env")),
+            "{lib:?} -> {hits:?}"
+        );
+    }
+    let hits = scan::source_hits(
+        "yomi-core",
+        PLACE,
+        "mod inner { pub(crate) use std as s; }\nuse crate::inner::s;\ns::env::vars();\n",
+    );
+    assert!(
+        hits.iter().any(|item| item.contains("std::env")),
+        "{hits:?}"
+    );
+    clean(&scan::crate_source_hits(
+        "yomi-core",
+        &[
+            (
+                "crates/yomi-core/src/inner.rs",
+                "pub(crate) use std as s;\n",
+            ),
+            (
+                "crates/yomi-core/src/lib.rs",
+                "fn f() { crate::other::s::fs::read(\"x\"); }\n",
+            ),
+        ],
+    ));
 }
