@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = [
+    "brand",
+    "debug",
+    "display",
+    "from-raw",
+    "round-trip",
+    "struct-literal",
+]
