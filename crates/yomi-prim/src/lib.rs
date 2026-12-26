@@ -46,7 +46,7 @@ const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<CoalescingQueue<u64, u64>>() == 112);
     assert!(align_of::<CoalescingQueue<u64, u64>>() == 8);
-    assert!(size_of::<BatchingQueue<u64>>() == 88);
+    assert!(size_of::<BatchingQueue<u64>>() == 96);
     assert!(align_of::<BatchingQueue<u64>>() == 8);
     assert!(size_of::<FairScheduler<u64>>() == 184);
     assert!(align_of::<FairScheduler<u64>>() == 8);
