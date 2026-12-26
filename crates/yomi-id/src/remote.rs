@@ -7,10 +7,32 @@ pub(crate) enum RemoteRaw {
     ScopedInt64 { parent_local: u64, id: i64 },
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RemoteId<T> {
     raw: RemoteRaw,
     _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for RemoteId<T> {
+    fn clone(&self) -> Self {
+        Self {
+            raw: self.raw.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> PartialEq for RemoteId<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl<T> Eq for RemoteId<T> {}
+
+impl<T> core::hash::Hash for RemoteId<T> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +49,9 @@ pub struct CodecCap {
     _private: (),
 }
 
+/// One text remote id cannot exceed the host frame cap.
+pub const REMOTE_TEXT_MAX_BYTES: usize = 1024 * 1024;
+
 impl CodecCap {
     pub const fn new() -> Self {
         Self { _private: () }
@@ -40,6 +65,9 @@ impl CodecCap {
     }
 
     pub fn remote_text<T>(&self, text: &str) -> Result<RemoteId<T>, RemoteTextError> {
+        if text.len() > REMOTE_TEXT_MAX_BYTES {
+            return Err(RemoteTextError);
+        }
         let text = compact_str::CompactString::try_new(text)?;
         Ok(RemoteId {
             raw: RemoteRaw::Text(text),
@@ -84,7 +112,7 @@ const _: () = {
 
 #[cfg(test)]
 mod tests {
-    use super::{CodecCap, RemoteId};
+    use super::{CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId};
 
     #[test]
     fn i64_extremes_round_trip_without_f64() {
@@ -146,5 +174,26 @@ mod tests {
     fn remote_id_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<RemoteId<std::rc::Rc<()>>>();
+    }
+
+    #[test]
+    fn brand_keeps_clone_and_eq_without_trait_bounds() {
+        struct NoTraits;
+        fn assert_bounds<T: Clone + Eq + core::hash::Hash>() {}
+        assert_bounds::<RemoteId<NoTraits>>();
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn remote_text_stops_at_the_frame_cap() {
+        let cap = CodecCap::new();
+        let ok = std::vec![b'a'; REMOTE_TEXT_MAX_BYTES];
+        let ok_text = core::str::from_utf8(&ok).unwrap();
+        let id = cap.remote_text::<()>(ok_text).unwrap();
+        assert_eq!(cap.text(&id), Some(ok_text));
+        let mut over = ok;
+        over.push(b'a');
+        let over_text = core::str::from_utf8(&over).unwrap();
+        assert!(cap.remote_text::<()>(over_text).is_err());
     }
 }

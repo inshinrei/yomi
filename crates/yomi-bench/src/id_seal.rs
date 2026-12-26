@@ -23,17 +23,23 @@ fn output_text(output: &Output) -> String {
     text
 }
 
-fn reject(rel: &str, needle: &str) {
+fn reject_all(rel: &str, needles: &[&str]) {
     let output = check(rel);
     let text = output_text(&output);
     assert!(
         !output.status.success(),
         "{rel} compiled, so the seal did not fail\n{text}"
     );
-    assert!(
-        text.contains(needle),
-        "{rel} failed without `{needle}`\n{text}"
-    );
+    for needle in needles {
+        assert!(
+            text.contains(needle),
+            "{rel} failed without `{needle}`\n{text}"
+        );
+    }
+}
+
+fn reject(rel: &str, needle: &str) {
+    reject_all(rel, &[needle]);
 }
 
 fn accept(rel: &str) {
@@ -49,5 +55,14 @@ fn remote_id_cannot_be_built_or_shown_outside_the_cap() {
     reject("seal/display/Cargo.toml", "Display");
     reject("seal/debug/Cargo.toml", "Debug");
     reject("seal/brand/Cargo.toml", "PartialEq");
+    reject("seal/remote-brand/Cargo.toml", "PartialEq");
+    reject("seal/field/Cargo.toml", "private");
+    reject("seal/default/Cargo.toml", "Default");
+    reject_all(
+        "seal/convert/Cargo.toml",
+        &["From<i64>", "TryFrom", "FromStr"],
+    );
+    reject_all("seal/view/Cargo.toml", &["AsRef", "Borrow", "Deref"]);
+    reject("seal/serde/Cargo.toml", "Serialize");
     accept("seal/round-trip/Cargo.toml");
 }

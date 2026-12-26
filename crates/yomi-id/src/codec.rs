@@ -5,6 +5,9 @@ pub enum EncodeWait {
     PendingRemote(EntityKey),
 }
 
+/// L2 wire encode and decode.
+///
+/// These methods take `CodecCap` only. F-010 adds `&IdMap` / `&mut IdMap` and replaces `Error` with `CodecError`.
 pub trait CodecBoundary {
     type DomainPayload;
     type WireBytes;

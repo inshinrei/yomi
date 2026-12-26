@@ -2,9 +2,15 @@
 resolver = "3"
 members = [
     "brand",
+    "convert",
     "debug",
+    "default",
     "display",
+    "field",
     "from-raw",
+    "remote-brand",
     "round-trip",
+    "serde",
     "struct-literal",
+    "view",
 ]
