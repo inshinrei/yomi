@@ -19,6 +19,10 @@ name = "yomi-bench-honesty"
 path = "src/bin/honesty.rs"
 required-features = ["count-alloc"]
 
+[[bin]]
+name = "yomi-bench-wasm"
+path = "src/bin/wasm_gate.rs"
+
 [[bench]]
 name = "sample"
 path = "benches/sample.rs"
