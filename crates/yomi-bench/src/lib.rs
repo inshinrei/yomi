@@ -15,6 +15,9 @@ mod layout_probes;
 mod b1;
 
 #[cfg(test)]
+mod id_hit;
+
+#[cfg(test)]
 mod prim_tests;
 
 use size_asserts::layout::{
