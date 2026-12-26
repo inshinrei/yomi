@@ -6,6 +6,10 @@ mod size_asserts;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
+mod id_seal;
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod layout_probes;
 
 #[cfg(test)]
