@@ -1,6 +1,5 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::cell::Cell;
 
 use crate::policy::{Counter, Full};
 
@@ -11,9 +10,13 @@ pub struct BatchingQueue<T> {
     max_bytes: usize,
     window_ms: u64,
     opened_at: Option<u64>,
-    batch_flushed: Cell<u64>,
-    flush_noted: Cell<bool>,
+    batch_flushed: u64,
+    flush_noted: bool,
 }
+
+const fn assert_sync<T: Sync>() {}
+
+const _: () = assert_sync::<BatchingQueue<u64>>();
 
 impl<T> BatchingQueue<T> {
     pub fn new(max_items: usize, max_bytes: usize, window_ms: u64) -> Self {
@@ -24,21 +27,25 @@ impl<T> BatchingQueue<T> {
             max_bytes,
             window_ms,
             opened_at: None,
-            batch_flushed: Cell::new(0),
-            flush_noted: Cell::new(false),
+            batch_flushed: 0,
+            flush_noted: false,
         }
     }
 
     #[inline]
     pub fn count(&self, counter: Counter) -> u64 {
         match counter {
-            Counter::BatchFlushed => self.batch_flushed.get(),
+            Counter::BatchFlushed => self.batch_flushed,
             _ => 0,
         }
     }
 
     pub fn push(&mut self, item: T, approx_bytes: usize, now_ms: u64) -> Result<bool, Full<T>> {
-        if self.max_items == 0 || (!self.items.is_empty() && self.should_flush(now_ms)) {
+        if self.max_items == 0 {
+            return Err(Full(item));
+        }
+        if !self.items.is_empty() && self.should_flush(now_ms) {
+            self.note_flush();
             return Err(Full(item));
         }
         if self.items.is_empty() {
@@ -46,41 +53,42 @@ impl<T> BatchingQueue<T> {
         }
         self.items.push_back(item);
         self.bytes = self.bytes.saturating_add(approx_bytes);
-        Ok(self.should_flush(now_ms))
+        let flush = self.should_flush(now_ms);
+        if flush {
+            self.note_flush();
+        }
+        Ok(flush)
     }
 
     pub fn should_flush(&self, now_ms: u64) -> bool {
         if self.items.is_empty() {
             return false;
         }
-        let ready = self.items.len() == self.max_items
+        self.items.len() == self.max_items
             || self.bytes >= self.max_bytes
             || matches!(
                 self.opened_at,
                 Some(opened) if now_ms >= opened && now_ms - opened >= self.window_ms
-            );
-        if ready {
-            self.note_flush();
-        }
-        ready
+            )
     }
 
-    fn note_flush(&self) {
-        if self.flush_noted.get() {
+    fn note_flush(&mut self) {
+        if self.flush_noted {
             return;
         }
-        self.flush_noted.set(true);
-        self.batch_flushed
-            .set(self.batch_flushed.get().saturating_add(1));
+        self.flush_noted = true;
+        self.batch_flushed = self.batch_flushed.saturating_add(1);
     }
 
-    /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`.
-    pub fn drain_batch(&mut self, out: &mut Vec<T>) {
+    /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`. A window that has elapsed at `now_ms` counts as flushed.
+    pub fn drain_batch(&mut self, out: &mut Vec<T>, now_ms: u64) {
+        self.record(now_ms);
         self.take(out);
     }
 
-    /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`.
-    pub fn shutdown_drain(&mut self, out: &mut Vec<T>) {
+    /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`. A window that has elapsed at `now_ms` counts as flushed.
+    pub fn shutdown_drain(&mut self, out: &mut Vec<T>, now_ms: u64) {
+        self.record(now_ms);
         self.take(out);
     }
 
@@ -89,15 +97,21 @@ impl<T> BatchingQueue<T> {
         self.items.clear();
         self.bytes = 0;
         self.opened_at = None;
-        self.flush_noted.set(false);
+        self.flush_noted = false;
         count
+    }
+
+    fn record(&mut self, now_ms: u64) {
+        if self.should_flush(now_ms) {
+            self.note_flush();
+        }
     }
 
     fn take(&mut self, out: &mut Vec<T>) {
         out.extend(self.items.drain(..));
         self.bytes = 0;
         self.opened_at = None;
-        self.flush_noted.set(false);
+        self.flush_noted = false;
     }
 }
 
@@ -116,11 +130,11 @@ mod tests {
         assert_eq!(queue.count(Counter::BatchFlushed), 0);
         assert!(queue.should_flush(16));
         assert!(queue.should_flush(20));
-        assert_eq!(queue.count(Counter::BatchFlushed), 1);
+        assert_eq!(queue.count(Counter::BatchFlushed), 0);
         assert_eq!(queue.push(b'b', 10, 16), Err(Full(b'b')));
         assert_eq!(queue.count(Counter::BatchFlushed), 1);
         let mut out = Vec::new();
-        queue.drain_batch(&mut out);
+        queue.drain_batch(&mut out, 16);
         assert_eq!(out, [b'a']);
         assert_eq!(queue.count(Counter::BatchFlushed), 1);
         assert!(!queue.should_flush(16));
@@ -132,9 +146,33 @@ mod tests {
         assert_eq!(queue.push(b'a', 10, 0), Ok(false));
         let mut out = Vec::new();
         out.push(b'z');
-        queue.drain_batch(&mut out);
+        queue.drain_batch(&mut out, 0);
         assert_eq!(out, [b'z', b'a']);
         assert_eq!(queue.count(Counter::BatchFlushed), 0);
+    }
+
+    #[test]
+    fn unobserved_window_counts_on_drain() {
+        let mut queue = BatchingQueue::new(4, 100, 16);
+        assert_eq!(queue.push(b'a', 10, 0), Ok(false));
+        let mut out = Vec::new();
+        queue.drain_batch(&mut out, 16);
+        assert_eq!(out, [b'a']);
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
+
+        let mut queue = BatchingQueue::new(4, 100, 16);
+        assert_eq!(queue.push(b'b', 10, 0), Ok(false));
+        let mut out = Vec::new();
+        queue.shutdown_drain(&mut out, 16);
+        assert_eq!(out, [b'b']);
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
+
+        let mut early = BatchingQueue::new(4, 100, 16);
+        assert_eq!(early.push(b'c', 10, 0), Ok(false));
+        let mut out = Vec::new();
+        early.drain_batch(&mut out, 15);
+        assert_eq!(out, [b'c']);
+        assert_eq!(early.count(Counter::BatchFlushed), 0);
     }
 
     #[test]
@@ -146,8 +184,9 @@ mod tests {
         assert_eq!(queue.push(b'c', 1, 0), Err(Full(b'c')));
         assert_eq!(queue.count(Counter::BatchFlushed), 1);
         let mut out = Vec::new();
-        queue.drain_batch(&mut out);
+        queue.drain_batch(&mut out, 0);
         assert_eq!(out, [b'a', b'b']);
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
 
         let mut queue = BatchingQueue::new(2, 1000, 1000);
         assert_eq!(queue.push(1, 1, 0), Ok(false));
@@ -163,7 +202,7 @@ mod tests {
         assert_eq!(queue.push(2u8, 20, 0), Ok(true));
         assert_eq!(queue.push(3u8, 1, 0), Err(Full(3)));
         let mut out = Vec::new();
-        queue.drain_batch(&mut out);
+        queue.drain_batch(&mut out, 0);
         assert_eq!(out, [1, 2]);
     }
 
@@ -184,15 +223,16 @@ mod tests {
         assert_eq!(queue.push(7, 1, 3), Ok(true));
         assert_eq!(queue.count(Counter::BatchFlushed), 1);
         let mut out = Vec::new();
-        queue.shutdown_drain(&mut out);
+        queue.shutdown_drain(&mut out, 3);
         assert_eq!(out, [7]);
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
 
         let mut kept = BatchingQueue::new(5, 100, 100);
         assert_eq!(kept.push(4, 1, 0), Ok(false));
         assert_eq!(kept.push(5, 1, 0), Ok(false));
         assert_eq!(kept.shutdown_discard(), 2);
         let mut out = Vec::new();
-        kept.drain_batch(&mut out);
+        kept.drain_batch(&mut out, 0);
         assert!(out.is_empty());
     }
 }
