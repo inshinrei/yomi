@@ -131,14 +131,14 @@ fn one_sample(body: &mut dyn FnMut(u64) -> u64) -> Result<u64, i32> {
 fn report(name: &str, samples: &[u64; SAMPLES]) -> Result<(), i32> {
     let mut per_item = *samples;
     for sample in &mut per_item {
-        *sample = sample.div_ceil(ITEMS);
+        *sample = sample.saturating_mul(1_000).div_ceil(ITEMS.max(1));
     }
     let Some(spread) = yomi_bench::honesty::spread(&per_item, SEED, DRAWS) else {
         eprintln!("{name} spread none");
         return Err(1);
     };
     println!(
-        "{name} median {} p99 {} ci95 {} {}",
+        "{name} median_ps {} p99_ps {} ci95_ps {} {}",
         spread.median_ns, spread.p99_ns, spread.ci95_low_ns, spread.ci95_high_ns
     );
     Ok(())
@@ -147,6 +147,37 @@ fn report(name: &str, samples: &[u64; SAMPLES]) -> Result<(), i32> {
 #[cfg(not(target_arch = "wasm32"))]
 fn push_rtrb(producer: &mut rtrb::Producer<u64>, ctrl: &Ctrl, batch: u64) -> u64 {
     begin(ctrl, batch);
+    if batch <= 1 {
+        return push_rtrb_one(producer, ctrl);
+    }
+    let width = usize::try_from(batch).unwrap_or(64).min(64);
+    let mut sent = 0u64;
+    let mut retries = 0u64;
+    let mut buf = [0u64; 64];
+    while sent < ITEMS {
+        let n = ((ITEMS - sent) as usize).min(width);
+        let mut i = 0usize;
+        while i < n {
+            buf[i] = sent + i as u64;
+            i += 1;
+        }
+        let (pushed, _) = producer.push_partial_slice(&buf[..n]);
+        if pushed.is_empty() {
+            retries += 1;
+            if retries > LIMIT {
+                ctrl.abort.store(true, Ordering::Release);
+                return finish(ctrl, retries);
+            }
+            std::hint::spin_loop();
+        } else {
+            sent += pushed.len() as u64;
+        }
+    }
+    finish(ctrl, retries)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn push_rtrb_one(producer: &mut rtrb::Producer<u64>, ctrl: &Ctrl) -> u64 {
     let mut sent = 0u64;
     let mut retries = 0u64;
     while sent < ITEMS {
@@ -241,6 +272,18 @@ fn consume_rtrb(mut consumer: rtrb::Consumer<u64>, ctrl: Arc<Ctrl>) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn rtrb_sample(consumer: &mut rtrb::Consumer<u64>, ctrl: &Ctrl, batch: usize) -> (u64, bool, u64) {
+    if batch > 1 {
+        return rtrb_sample_slice(consumer, ctrl, batch.min(64));
+    }
+    rtrb_sample_one(consumer, ctrl, batch)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn rtrb_sample_one(
+    consumer: &mut rtrb::Consumer<u64>,
+    ctrl: &Ctrl,
+    batch: usize,
+) -> (u64, bool, u64) {
     let mut expect = 0u64;
     let mut sum = 0u64;
     let mut retries = 0u64;
@@ -274,6 +317,44 @@ fn rtrb_sample(consumer: &mut rtrb::Consumer<u64>, ctrl: &Ctrl, batch: usize) ->
                 break;
             }
             std::hint::spin_loop();
+        }
+    }
+    (sum, bad, retries)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn rtrb_sample_slice(
+    consumer: &mut rtrb::Consumer<u64>,
+    ctrl: &Ctrl,
+    width: usize,
+) -> (u64, bool, u64) {
+    let mut expect = 0u64;
+    let mut sum = 0u64;
+    let mut retries = 0u64;
+    let mut bad = false;
+    let mut buf = [0u64; 64];
+    while expect < ITEMS {
+        if ctrl.abort.load(Ordering::Acquire) {
+            bad = true;
+            break;
+        }
+        let room = ((ITEMS - expect) as usize).min(width);
+        let (filled, _) = consumer.pop_partial_slice(&mut buf[..room]);
+        if filled.is_empty() {
+            retries += 1;
+            if retries > LIMIT {
+                bad = true;
+                break;
+            }
+            std::hint::spin_loop();
+            continue;
+        }
+        for value in filled.iter().copied() {
+            if value != expect {
+                bad = true;
+            }
+            sum = sum.wrapping_add(value);
+            expect += 1;
         }
     }
     (sum, bad, retries)

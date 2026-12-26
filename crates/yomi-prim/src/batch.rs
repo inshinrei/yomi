@@ -1,7 +1,7 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use crate::policy::Full;
+use crate::policy::{Counter, Full};
 
 pub struct BatchingQueue<T> {
     items: VecDeque<T>,
@@ -10,6 +10,7 @@ pub struct BatchingQueue<T> {
     max_bytes: usize,
     window_ms: u64,
     opened_at: Option<u64>,
+    batch_flushed: u64,
 }
 
 impl<T> BatchingQueue<T> {
@@ -21,6 +22,15 @@ impl<T> BatchingQueue<T> {
             max_bytes,
             window_ms,
             opened_at: None,
+            batch_flushed: 0,
+        }
+    }
+
+    #[inline]
+    pub fn count(&self, counter: Counter) -> u64 {
+        match counter {
+            Counter::BatchFlushed => self.batch_flushed,
+            _ => 0,
         }
     }
 
@@ -33,7 +43,11 @@ impl<T> BatchingQueue<T> {
         }
         self.items.push_back(item);
         self.bytes = self.bytes.saturating_add(approx_bytes);
-        Ok(self.should_flush(now_ms))
+        let flush = self.should_flush(now_ms);
+        if flush {
+            self.batch_flushed = self.batch_flushed.saturating_add(1);
+        }
+        Ok(flush)
     }
 
     pub fn should_flush(&self, now_ms: u64) -> bool {
@@ -49,10 +63,12 @@ impl<T> BatchingQueue<T> {
         )
     }
 
+    /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`.
     pub fn drain_batch(&mut self, out: &mut Vec<T>) {
         self.take(out);
     }
 
+    /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`.
     pub fn shutdown_drain(&mut self, out: &mut Vec<T>) {
         self.take(out);
     }
@@ -75,7 +91,7 @@ impl<T> BatchingQueue<T> {
 #[cfg(test)]
 mod tests {
     use super::BatchingQueue;
-    use crate::policy::Full;
+    use crate::policy::{Counter, Full};
     use alloc::vec::Vec;
 
     #[test]
@@ -103,7 +119,9 @@ mod tests {
         let mut queue = BatchingQueue::new(10, 30, 1000);
         assert_eq!(queue.push(b'a', 20, 0), Ok(false));
         assert_eq!(queue.push(b'b', 10, 0), Ok(true));
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
         assert_eq!(queue.push(b'c', 1, 0), Err(Full(b'c')));
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
         let mut out = Vec::new();
         queue.drain_batch(&mut out);
         assert_eq!(out, [b'a', b'b']);

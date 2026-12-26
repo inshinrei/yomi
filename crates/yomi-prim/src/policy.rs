@@ -7,4 +7,14 @@ pub enum OverflowPolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counter {
+    QueueFull,
+    Coalesced,
+    BatchFlushed,
+    LowPrioDropped,
+    RingFull,
+    InFlightDeduped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full<T>(pub T);

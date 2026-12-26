@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::policy::Full;
+use crate::policy::{Counter, Full};
 
 pub struct LocalSpsc<T> {
     buf: Box<[Option<T>]>,
@@ -9,6 +9,7 @@ pub struct LocalSpsc<T> {
     tail: usize,
     len: usize,
     mask: usize,
+    ring_full: u64,
 }
 
 impl<T> LocalSpsc<T> {
@@ -22,12 +23,22 @@ impl<T> LocalSpsc<T> {
             tail: 0,
             len: 0,
             mask: cap - 1,
+            ring_full: 0,
+        }
+    }
+
+    #[inline]
+    pub fn count(&self, counter: Counter) -> u64 {
+        match counter {
+            Counter::RingFull => self.ring_full,
+            _ => 0,
         }
     }
 
     #[inline]
     pub fn push(&mut self, item: T) -> Result<(), Full<T>> {
         if self.len == self.buf.len() {
+            self.ring_full = self.ring_full.saturating_add(1);
             return Err(Full(item));
         }
         self.buf[self.tail] = Some(item);
@@ -63,13 +74,14 @@ fn rounded(cap: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::LocalSpsc;
-    use crate::policy::Full;
+    use crate::policy::{Counter, Full};
 
     #[test]
     fn one_slot_ring_reuses_the_only_cell() {
         let mut ring = LocalSpsc::with_capacity_pow2(0);
         assert_eq!(ring.push(1), Ok(()));
         assert_eq!(ring.push(2), Err(Full(2)));
+        assert_eq!(ring.count(Counter::RingFull), 1);
         assert_eq!(ring.pop(), Some(1));
         assert_eq!(ring.pop(), None);
         assert_eq!(ring.push(2), Ok(()));

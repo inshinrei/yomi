@@ -6,21 +6,19 @@ use yomi_prim::{
 use crate::alloc::{AllocTag, NoAllocGuard};
 
 #[test]
-fn idle_spares_cover_1024_new_keys() {
-    let mut queue = CoalescingQueue::with_capacity(1025);
-    for key in 0..1025 {
+fn drain_then_refill_allocates_nothing() {
+    let mut queue = CoalescingQueue::with_capacity(4096);
+    for key in 0..4096u32 {
         assert_eq!(queue.put(key, key), Ok(false));
     }
-    for _ in 0..1025 {
+    for _ in 0..4096 {
         assert!(queue.pop().is_some());
     }
     let before = AllocTag::Ours.count();
-    for key in 0..1024 {
+    for key in 0..4096u32 {
         assert_eq!(queue.put(key + 10_000, key), Ok(false));
     }
     assert_eq!(AllocTag::Ours.count(), before);
-    assert_eq!(queue.put(99_999, 1), Ok(false));
-    assert!(AllocTag::Ours.count() > before);
 }
 
 #[test]

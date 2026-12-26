@@ -8,7 +8,7 @@ const WARMUP: u16 = 4;
 const SAMPLES: usize = 32;
 const SEED: u64 = 0xF005;
 const DRAWS: u16 = 256;
-const P99_LIMIT_NS: u64 = 50;
+const P99_LIMIT_PS: u64 = 50_000;
 const MARK_SUM: u64 = 255 * 256 / 2;
 
 fn main() {
@@ -190,14 +190,14 @@ fn time_arm(
         1
     })?;
     for sample in &mut samples {
-        *sample = sample.div_ceil(ops);
+        *sample = sample.saturating_mul(1_000).div_ceil(ops.max(1));
     }
     let Some(spread) = honesty::spread(&samples, SEED, DRAWS) else {
         eprintln!("{name} spread none");
         return Err(1);
     };
     println!(
-        "{name} median {} p99 {} ci95 {} {}",
+        "{name} median_ps {} p99_ps {} ci95_ps {} {}",
         spread.median_ns, spread.p99_ns, spread.ci95_low_ns, spread.ci95_high_ns
     );
     if bad {
@@ -214,8 +214,8 @@ fn time_arm(
         );
         return Err(1);
     }
-    if spread.p99_ns > P99_LIMIT_NS {
-        eprintln!("{name} p99 {} over 50", spread.p99_ns);
+    if spread.p99_ns > P99_LIMIT_PS {
+        eprintln!("{name} p99_ps {} over 50000", spread.p99_ns);
         return Err(1);
     }
     Ok(())

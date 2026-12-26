@@ -34,6 +34,8 @@ pub struct CoalescingQueue<K, V> {
     tail: Option<u32>,
     live: u32,
     max_keys: u32,
+    queue_full: u64,
+    coalesced: u64,
 }
 
 impl<K, V> CoalescingQueue<K, V>
@@ -51,6 +53,17 @@ where
             tail: None,
             live: 0,
             max_keys,
+            queue_full: 0,
+            coalesced: 0,
+        }
+    }
+
+    #[inline]
+    pub fn count(&self, counter: crate::policy::Counter) -> u64 {
+        match counter {
+            crate::policy::Counter::QueueFull => self.queue_full,
+            crate::policy::Counter::Coalesced => self.coalesced,
+            _ => 0,
         }
     }
 
@@ -59,6 +72,7 @@ where
         let hash = hash_one(&key);
         if let Some(index) = find(&self.table, &self.nodes, hash, &key) {
             self.write(index, val);
+            self.coalesced = self.coalesced.saturating_add(1);
             return Ok(true);
         }
         self.insert_new(hash, key, val)
@@ -83,12 +97,6 @@ where
         } else {
             self.destroy(index);
         }
-        if self.live == 0 {
-            let spare = self.free_len as usize;
-            if self.nodes.capacity() > spare {
-                self.nodes.shrink_to(spare);
-            }
-        }
         Some((key, val))
     }
 
@@ -98,18 +106,23 @@ where
         self.live as usize
     }
 
+    fn reject(&mut self, key: K, val: V) -> Result<bool, Full<(K, V)>> {
+        self.queue_full = self.queue_full.saturating_add(1);
+        Err(Full((key, val)))
+    }
+
     fn insert_new(&mut self, hash: u64, key: K, val: V) -> Result<bool, Full<(K, V)>> {
         if self.live >= self.max_keys {
-            return Err(Full((key, val)));
+            return self.reject(key, val);
         }
         if self.table.try_reserve(1, loc_hash).is_err() {
-            return Err(Full((key, val)));
+            return self.reject(key, val);
         }
         if self.free_head.is_none() && self.nodes.try_reserve(1).is_err() {
-            return Err(Full((key, val)));
+            return self.reject(key, val);
         }
         let Some(index) = self.claim() else {
-            return Err(Full((key, val)));
+            return self.reject(key, val);
         };
         self.nodes[index as usize] = Slot::Live {
             key,
@@ -330,7 +343,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::CoalescingQueue;
-    use crate::policy::Full;
+    use crate::policy::{Counter, Full};
     use core::hash::{Hash, Hasher};
 
     #[test]
@@ -344,10 +357,12 @@ mod tests {
         assert_eq!(queue.put(1, 10), Ok(false));
         assert_eq!(queue.len(), 1);
         assert_eq!(queue.put(1, 11), Ok(true));
+        assert_eq!(queue.count(Counter::Coalesced), 1);
         assert_eq!(queue.len(), 1);
         assert_eq!(queue.put(2, 20), Ok(false));
         assert_eq!(queue.len(), 2);
         assert_eq!(queue.put(3, 30), Err(Full((3, 30))));
+        assert_eq!(queue.count(Counter::QueueFull), 1);
         assert_eq!(queue.len(), 2);
         assert_eq!(queue.put(1, 12), Ok(true));
         assert_eq!(queue.pop(), Some((1, 12)));

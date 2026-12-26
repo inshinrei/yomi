@@ -1,6 +1,6 @@
 use alloc::collections::VecDeque;
 
-use crate::policy::Full;
+use crate::policy::{Counter, Full};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -18,6 +18,7 @@ pub struct FairScheduler<T> {
     left: [u8; 4],
     occupied: u8,
     turn: u8,
+    low_prio_dropped: u64,
 }
 
 impl<T> FairScheduler<T> {
@@ -35,6 +36,15 @@ impl<T> FairScheduler<T> {
             left: [0; 4],
             occupied: 0,
             turn: 0,
+            low_prio_dropped: 0,
+        }
+    }
+
+    #[inline]
+    pub fn count(&self, counter: Counter) -> u64 {
+        match counter {
+            Counter::LowPrioDropped => self.low_prio_dropped,
+            _ => 0,
         }
     }
 
@@ -57,6 +67,7 @@ impl<T> FairScheduler<T> {
             Lane::P0Interactive | Lane::P1ActiveView => Err(Full(item)),
             Lane::P2Background | Lane::P3Maintenance => {
                 drop(item);
+                self.low_prio_dropped = self.low_prio_dropped.saturating_add(1);
                 Ok(())
             }
         }
@@ -120,7 +131,7 @@ fn lane_from(bit: u32) -> Option<Lane> {
 #[cfg(test)]
 mod tests {
     use super::{FairScheduler, Lane};
-    use crate::policy::Full;
+    use crate::policy::{Counter, Full};
     use alloc::rc::Rc;
     use core::cell::Cell;
 
@@ -162,6 +173,7 @@ mod tests {
         assert_eq!(sched.pop(), Some((Lane::P2Background, b'a')));
         assert_eq!(sched.push(Lane::P2Background, b'a'), Ok(()));
         assert_eq!(sched.push_or_drop(Lane::P2Background, b'c'), Ok(()));
+        assert_eq!(sched.count(Counter::LowPrioDropped), 1);
         assert_eq!(sched.pop(), Some((Lane::P2Background, b'a')));
         assert_eq!(sched.pop(), None);
         assert_eq!(sched.push(Lane::P0Interactive, b'a'), Ok(()));
@@ -175,6 +187,8 @@ mod tests {
 
         let mut sched = FairScheduler::new([0, 0, 0, 0], [1, 1, 1, 1]);
         assert_eq!(sched.push(Lane::P3Maintenance, 1), Err(Full(1)));
+        assert_eq!(sched.push_or_drop(Lane::P3Maintenance, 2), Ok(()));
+        assert_eq!(sched.count(Counter::LowPrioDropped), 1);
         assert_eq!(sched.pop(), None);
     }
 
