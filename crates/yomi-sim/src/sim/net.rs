@@ -39,7 +39,7 @@ impl NetPort for Sim {
         let body = self.inflight[index].body;
         match fault {
             NetFault::Drop => {
-                self.push_fault(Fault::Drop { req })?;
+                self.note(Fault::Drop { req });
                 self.inflight.remove(index);
             }
             NetFault::Delay(ticks) => {
@@ -84,31 +84,27 @@ impl NetPort for Sim {
         });
         let event_room = MAX_EVENTS.saturating_sub(self.events.len());
         let mut used = 0;
-        let mut keep = 0;
+        let mut taken: Vec<Flight> = Vec::new();
         for flight in &batch {
             let count = copies(flight.kind);
             if used + count > MAX_QUEUE || used + count > event_room {
-                break;
+                continue;
             }
-            keep += 1;
+            taken.push(*flight);
             used += count;
         }
-        if keep == 0 {
+        if taken.is_empty() {
             if batch.is_empty() {
                 return Ok(Vec::new());
             }
-            if copies(batch[0].kind) > event_room {
-                return Err(Fail::Full(Cap::Events));
-            }
-            return Err(Fail::Full(Cap::Queue));
+            return Err(Fail::Full(Cap::Events));
         }
-        batch.truncate(keep);
         let mut out = Vec::with_capacity(used);
-        for flight in &batch {
+        for flight in &taken {
             emit(flight, &mut self.events, &mut out);
         }
         self.inflight
-            .retain(|flight| batch.iter().all(|done| done.req != flight.req));
+            .retain(|flight| taken.iter().all(|done| done.req != flight.req));
         Ok(out)
     }
 }

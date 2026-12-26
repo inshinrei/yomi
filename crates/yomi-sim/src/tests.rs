@@ -340,14 +340,22 @@ fn full_fault_log_keeps_the_domain_error() {
     assert_eq!(sim.get(3), None);
     assert_eq!(sim.faults().len(), MAX_FAULTS);
     let req = sim.submit(1).unwrap();
+    let before = sim.hash();
+    sim.inject(req, NetFault::Drop).unwrap();
+    assert_eq!(sim.faults().len(), MAX_FAULTS);
+    assert_ne!(sim.hash(), before);
+    assert!(sim.drain().unwrap().is_empty());
+    let kept = sim.submit(2).unwrap();
+    let before = sim.hash();
     assert_eq!(
-        sim.inject(req, NetFault::Drop),
+        sim.inject(kept, NetFault::Delay(1)),
         Err(Fail::Full(Cap::Faults))
     );
+    assert_eq!(sim.hash(), before);
     let got = sim.drain().unwrap();
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].req, req);
-    assert_eq!(got[0].answer, Answer::Body(1));
+    assert_eq!(got[0].req, kept);
+    assert_eq!(got[0].answer, Answer::Body(2));
 
     let mut sim = Sim::new(1);
     let a = hold(&mut sim);
@@ -412,4 +420,70 @@ fn commit_without_a_lock_writes_when_nobody_holds_it() {
             value: 9
         }]
     );
+}
+
+#[test]
+fn a_duplicate_does_not_block_a_later_single() {
+    let mut sim = Sim::new(1);
+    let duplicated = sim.submit(4).unwrap();
+    sim.inject(duplicated, NetFault::Duplicate).unwrap();
+    let single = sim.submit(5).unwrap();
+    for _ in 2..(MAX_EVENTS - 1) {
+        sim.draw().unwrap();
+    }
+    let got = sim.drain().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].req, single);
+    assert_eq!(got[0].answer, Answer::Body(5));
+    assert_eq!(sim.drain(), Err(Fail::Full(Cap::Events)));
+    sim.inject(duplicated, NetFault::Drop).unwrap();
+    assert!(sim.drain().unwrap().is_empty());
+}
+
+#[test]
+fn a_duplicate_does_not_block_a_later_single_in_the_queue() {
+    let mut sim = Sim::new(1);
+    for body in 0..15 {
+        let req = sim.submit(body).unwrap();
+        sim.inject(req, NetFault::Duplicate).unwrap();
+    }
+    let single = sim.submit(100).unwrap();
+    let blocked = sim.submit(200).unwrap();
+    sim.inject(blocked, NetFault::Duplicate).unwrap();
+    let trailing = sim.submit(300).unwrap();
+    let got = sim.drain().unwrap();
+    assert_eq!(got.len(), MAX_QUEUE);
+    assert_eq!(got[30].req, single);
+    assert_eq!(got[31].req, trailing);
+    assert!(got.iter().all(|delivery| delivery.req != blocked));
+    let rest = sim.drain().unwrap();
+    assert_eq!(rest.len(), 2);
+    assert_eq!(rest[0].req, blocked);
+    assert_eq!(rest[1].req, blocked);
+}
+
+#[test]
+fn drop_frees_a_delayed_request_when_both_logs_are_full() {
+    let mut sim = Sim::new(1);
+    let _leader = hold(&mut sim);
+    let other = sim.open_tab().unwrap();
+    let req = sim.submit(5).unwrap();
+    sim.inject(req, NetFault::Delay(10)).unwrap();
+    for _ in 4..MAX_EVENTS {
+        sim.draw().unwrap();
+    }
+    for _ in 1..MAX_FAULTS {
+        assert_eq!(sim.take_lock(other), Err(Fail::LockRefusal));
+    }
+    assert_eq!(sim.faults().len(), MAX_FAULTS);
+    let before = sim.hash();
+    assert_eq!(sim.advance(10), Err(Fail::Full(Cap::Events)));
+    assert_eq!(sim.clock(), 0);
+    assert!(sim.drain().unwrap().is_empty());
+    assert_eq!(sim.hash(), before);
+    sim.inject(req, NetFault::Drop).unwrap();
+    assert_eq!(sim.faults().len(), MAX_FAULTS);
+    assert!(sim.drain().unwrap().is_empty());
+    assert_ne!(sim.hash(), before);
+    assert_eq!(sim.inject(req, NetFault::Drop), Err(Fail::UnknownReq));
 }
