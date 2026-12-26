@@ -56,7 +56,11 @@ impl Sim {
     }
 
     pub fn hash(&self) -> u64 {
-        replay_hash(&self.store, &self.events)
+        replay_hash(
+            &self.store,
+            &self.events,
+            self.inflight.iter().map(Self::flight_words),
+        )
     }
 
     pub fn faults(&self) -> &[Fault] {
@@ -88,6 +92,23 @@ impl Sim {
         self.has_room(self.faults.len(), 1, MAX_FAULTS, Cap::Faults)?;
         self.faults.push(fault);
         Ok(())
+    }
+
+    fn note(&mut self, fault: Fault) {
+        if self.faults.len() < MAX_FAULTS {
+            self.faults.push(fault);
+        }
+    }
+
+    fn flight_words(flight: &Flight) -> (u64, u8, u64) {
+        let (kind, extra) = match flight.kind {
+            FlightKind::Ready => (1, 0),
+            FlightKind::Delay { ready } => (2, ready),
+            FlightKind::Reorder => (3, 0),
+            FlightKind::Duplicate => (4, 0),
+            FlightKind::RetryAfter { ticks } => (5, ticks),
+        };
+        (flight.req.raw(), kind, extra)
     }
 
     fn known(&self, tab: TabId) -> Result<(), Fail> {

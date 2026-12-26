@@ -119,7 +119,7 @@ pub trait NetPort {
     fn drain(&mut self) -> Result<Vec<Delivery>, Fail>;
 }
 
-pub trait StorePort {
+pub trait StoragePort {
     fn open_tab(&mut self) -> Result<TabId, Fail>;
     fn take_lock(&mut self, tab: TabId) -> Result<(), Fail>;
     fn release(&mut self, tab: TabId, opfs_delay: u64) -> Result<(), Fail>;

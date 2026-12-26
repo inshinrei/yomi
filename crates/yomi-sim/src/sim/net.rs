@@ -32,7 +32,8 @@ impl NetPort for Sim {
 
     fn inject(&mut self, req: ReqId, fault: NetFault) -> Result<(), Fail> {
         let index = self.pos(req)?;
-        if !matches!(self.inflight[index].kind, FlightKind::Ready) {
+        let is_ready = matches!(self.inflight[index].kind, FlightKind::Ready);
+        if !is_ready && !matches!(fault, NetFault::Drop) {
             return Err(Fail::Faulted);
         }
         let body = self.inflight[index].body;
@@ -81,15 +82,28 @@ impl NetPort for Sim {
                 .cmp(&rank(right.kind))
                 .then(left.seq.cmp(&right.seq))
         });
-        let mut deliveries = 0;
+        let event_room = MAX_EVENTS.saturating_sub(self.events.len());
+        let mut used = 0;
+        let mut keep = 0;
         for flight in &batch {
-            deliveries += copies(flight.kind);
+            let count = copies(flight.kind);
+            if used + count > MAX_QUEUE || used + count > event_room {
+                break;
+            }
+            keep += 1;
+            used += count;
         }
-        if deliveries > MAX_QUEUE {
+        if keep == 0 {
+            if batch.is_empty() {
+                return Ok(Vec::new());
+            }
+            if copies(batch[0].kind) > event_room {
+                return Err(Fail::Full(Cap::Events));
+            }
             return Err(Fail::Full(Cap::Queue));
         }
-        self.has_room(self.events.len(), deliveries, MAX_EVENTS, Cap::Events)?;
-        let mut out = Vec::with_capacity(deliveries);
+        batch.truncate(keep);
+        let mut out = Vec::with_capacity(used);
         for flight in &batch {
             emit(flight, &mut self.events, &mut out);
         }

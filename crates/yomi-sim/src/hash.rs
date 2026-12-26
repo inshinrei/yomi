@@ -3,7 +3,11 @@ use crate::types::Event;
 const OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
 const PRIME: u64 = 0x100_0000_01B3;
 
-pub(crate) fn replay_hash(store: &[(u64, u64)], events: &[Event]) -> u64 {
+pub(crate) fn replay_hash(
+    store: &[(u64, u64)],
+    events: &[Event],
+    inflight: impl Iterator<Item = (u64, u8, u64)> + Clone,
+) -> u64 {
     let mut hash = OFFSET;
     hash = mix(hash, 1);
     hash = mix(hash, store.len() as u64);
@@ -15,6 +19,13 @@ pub(crate) fn replay_hash(store: &[(u64, u64)], events: &[Event]) -> u64 {
     hash = mix(hash, events.len() as u64);
     for event in events {
         hash = mix_event(hash, event);
+    }
+    hash = mix(hash, 3);
+    hash = mix(hash, inflight.clone().count() as u64);
+    for (req, kind, extra) in inflight {
+        hash = mix(hash, req);
+        hash = mix(hash, u64::from(kind));
+        hash = mix(hash, extra);
     }
     hash
 }
