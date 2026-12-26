@@ -5,11 +5,15 @@ pub enum EncodeWait {
     PendingRemote(EntityKey),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodecError {
+    Decode,
+}
+
 /// L2 wire encode and decode.
 pub trait CodecBoundary {
     type DomainPayload;
     type WireBytes;
-    type Error;
 
     fn encode_outbound(
         cap: &CodecCap,
@@ -21,12 +25,12 @@ pub trait CodecBoundary {
         cap: &CodecCap,
         ids: &mut IdMap,
         raw: &[u8],
-    ) -> Result<Self::DomainPayload, Self::Error>;
+    ) -> Result<Self::DomainPayload, CodecError>;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CodecBoundary, EncodeWait};
+    use super::{CodecBoundary, CodecError, EncodeWait};
     use crate::{CodecCap, EntityKey, EntityKind, IdMap};
 
     struct Wait;
@@ -34,7 +38,6 @@ mod tests {
     impl CodecBoundary for Wait {
         type DomainPayload = ();
         type WireBytes = ();
-        type Error = ();
 
         fn encode_outbound(
             _cap: &CodecCap,
@@ -51,7 +54,7 @@ mod tests {
             _cap: &CodecCap,
             _ids: &mut IdMap,
             _raw: &[u8],
-        ) -> Result<Self::DomainPayload, Self::Error> {
+        ) -> Result<Self::DomainPayload, CodecError> {
             Ok(())
         }
     }

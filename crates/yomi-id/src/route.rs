@@ -3,6 +3,11 @@ use crate::{EntityKind, IdMap, LocalId};
 
 pub struct RouteParamProjection;
 
+const _: () = {
+    assert!(core::mem::size_of::<RouteParamProjection>() == 0);
+    assert!(core::mem::align_of::<RouteParamProjection>() == 1);
+};
+
 impl RouteParamProjection {
     pub fn to_route_param<T>(
         ids: &IdMap,
@@ -11,50 +16,63 @@ impl RouteParamProjection {
     ) -> compact_str::CompactString {
         let canonical = ids.canonical_raw(kind.0, local.raw());
         let Some(remote) = ids.remote_at(kind.0, canonical) else {
-            return render_u64(canonical);
+            return tagged(b'L', &render_u64(canonical));
         };
         match remote {
-            RemoteRaw::Int64(value) => render_i64(*value),
-            RemoteRaw::Text(text) => text.clone(),
+            RemoteRaw::Int64(value) => tagged(b'I', &render_i64(*value)),
+            RemoteRaw::Text(text) => tagged(b'T', text),
             RemoteRaw::ScopedInt64 { parent_local, id } => {
-                let mut out = render_u64(*parent_local);
-                out.push('/');
-                push_i64(&mut out, *id);
-                out
+                let mut body = render_u64(*parent_local);
+                body.push('/');
+                push_i64(&mut body, *id);
+                tagged(b'S', &body)
             }
         }
     }
 
     pub fn from_route_param<T>(ids: &IdMap, kind: EntityKind, param: &str) -> Option<LocalId<T>> {
+        let (tag, rest) = param.split_at_checked(1)?;
         let kind = kind.0;
-        if let Some((parent, id)) = split_scoped(param) {
-            let probe = RemoteRaw::ScopedInt64 {
-                parent_local: parent,
-                id,
-            };
-            if let Some(local) = ids.local_for(kind, &probe) {
-                return Some(LocalId::from_raw(local));
+        match tag.as_bytes()[0] {
+            b'L' => {
+                let raw = parse_u64(rest)?;
+                if raw == 0 || raw >= ids.next_raw() {
+                    return None;
+                }
+                Some(LocalId::from_raw(ids.canonical_raw(kind, raw)))
             }
-        }
-        if let Ok(text) = compact_str::CompactString::try_new(param) {
-            let probe = RemoteRaw::Text(text);
-            if let Some(local) = ids.local_for(kind, &probe) {
-                return Some(LocalId::from_raw(local));
+            b'I' => {
+                let value = parse_i64(rest)?;
+                let local = ids.local_for(kind, &RemoteRaw::Int64(value))?;
+                Some(LocalId::from_raw(local))
             }
+            b'S' => {
+                let (parent, id) = split_scoped(rest)?;
+                let parent = ids.canonical_parent(parent);
+                let local = ids.local_for(
+                    kind,
+                    &RemoteRaw::ScopedInt64 {
+                        parent_local: parent,
+                        id,
+                    },
+                )?;
+                Some(LocalId::from_raw(local))
+            }
+            b'T' => {
+                let text = compact_str::CompactString::try_new(rest).ok()?;
+                let local = ids.local_for(kind, &RemoteRaw::Text(text))?;
+                Some(LocalId::from_raw(local))
+            }
+            _ => None,
         }
-        if let Some(value) = parse_i64(param)
-            && let Some(local) = ids.local_for(kind, &RemoteRaw::Int64(value))
-        {
-            return Some(LocalId::from_raw(local));
-        }
-        if let Some(raw) = parse_u64(param)
-            && raw != 0
-            && raw < ids.next_raw()
-        {
-            return Some(LocalId::from_raw(ids.canonical_raw(kind, raw)));
-        }
-        None
     }
+}
+
+fn tagged(tag: u8, body: &str) -> compact_str::CompactString {
+    let mut out = compact_str::CompactString::default();
+    out.push(char::from(tag));
+    out.push_str(body);
+    out
 }
 
 fn split_scoped(param: &str) -> Option<(u64, i64)> {

@@ -10,6 +10,11 @@ pub enum BindOutcome<T> {
     },
 }
 
+const _: () = {
+    assert!(core::mem::size_of::<BindOutcome<()>>() == 24);
+    assert!(core::mem::align_of::<BindOutcome<()>>() == 8);
+};
+
 impl<T> core::fmt::Debug for BindOutcome<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {

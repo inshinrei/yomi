@@ -1,4 +1,7 @@
-use crate::{BindOutcome, CodecCap, EncodeWait, EntityKey, EntityKind, IdMap, LocalId, PAIR_CAP};
+use crate::{
+    BindOutcome, CodecCap, EncodeWait, EntityKey, EntityKind, IdMap, LocalId, PAIR_CAP,
+    RouteParamProjection,
+};
 
 fn cap() -> CodecCap {
     CodecCap::new()
@@ -225,6 +228,20 @@ fn alias_ring_forgets_the_oldest_collapse() {
     assert_eq!(map.canonical(kind, dropped[0]), dropped[0]);
     assert_eq!(map.canonical(kind, *dropped.last().unwrap()), winner);
     assert_eq!(map.len(), 1);
+    assert!(matches!(
+        map.require_remote(&codec, kind, dropped[0]),
+        Err(EncodeWait::PendingRemote(_))
+    ));
+    let expired = std::format!("L{}", dropped[0].raw());
+    assert_eq!(
+        RouteParamProjection::from_route_param::<()>(&map, kind, &expired),
+        Some(dropped[0])
+    );
+    let live = std::format!("L{}", dropped.last().unwrap().raw());
+    assert_eq!(
+        RouteParamProjection::from_route_param::<()>(&map, kind, &live),
+        Some(winner)
+    );
 }
 
 #[test]
@@ -258,12 +275,12 @@ fn small_cap_evicts_then_mints_again() {
     assert_eq!(map.len(), 8);
     assert!(map.evictions() >= 1);
     assert!(map.require_remote(&codec, kind, newest).is_ok());
-    let missing = ids
-        .iter()
-        .find(|(_, id)| map.require_remote(&codec, kind, *id).is_err())
-        .map(|(raw, _)| *raw);
-    let missing = missing.expect("an earlier remote was evicted");
-    minted(map.resolve_or_mint(&codec, kind, codec.remote_i64::<()>(missing)));
+    for (raw, id) in &ids {
+        assert_eq!(
+            map.resolve_or_mint(&codec, kind, codec.remote_i64::<()>(*raw)),
+            BindOutcome::Existing(*id)
+        );
+    }
 }
 
 #[test]
@@ -292,6 +309,10 @@ fn full_cap_evicts_one_pair() {
     assert!(map.require_remote(&codec, kind, newest).is_ok());
     assert!(
         ids.iter()
-            .any(|id| map.require_remote(&codec, kind, *id).is_err())
+            .all(|id| map.require_remote(&codec, kind, *id).is_ok())
+    );
+    assert_eq!(
+        map.resolve_or_mint(&codec, kind, codec.remote_i64::<()>(0)),
+        BindOutcome::Existing(ids[0])
     );
 }

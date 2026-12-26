@@ -1,56 +1,62 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hashbrown::HashTable;
 
 use crate::alias::{self, AliasMap, AliasRing};
+use crate::evict::{scoped_key, text_len};
 use crate::hash::hash_one;
 pub use crate::outcome::BindOutcome;
-use crate::remote::{RemoteId, RemoteRaw};
+use crate::remote::{BorrowedRemote, RemoteId, RemoteRaw};
 use crate::{CodecCap, EncodeWait, EntityKey, EntityKind, LocalId};
 
 pub const PAIR_CAP: usize = 16_384;
 pub const ALIAS_CAP: usize = 1_024;
+pub const COLD_CAP: usize = 1_024;
+pub const TEXT_BYTE_CAP: usize = 1024 * 1024;
 
-struct Loc {
-    hash: u64,
-    index: u32,
+pub(crate) struct Loc {
+    pub(crate) hash: u64,
+    pub(crate) index: u32,
 }
 
-struct Slot {
-    kind: u16,
-    local: u64,
-    remote: RemoteRaw,
-    queue: u8,
-    visited: Cell<bool>,
-    live: bool,
+pub(crate) struct Slot {
+    pub(crate) kind: u16,
+    pub(crate) local: u64,
+    pub(crate) remote: RemoteRaw,
+    pub(crate) queue: u8,
+    pub(crate) visited: AtomicBool,
+    pub(crate) live: bool,
 }
 
-enum Step {
-    Freed,
-    Requeued,
-    Empty,
+pub(crate) struct Cold {
+    pub(crate) kind: u16,
+    pub(crate) local: u64,
+    pub(crate) remote: RemoteRaw,
 }
 
 pub struct IdMap {
-    slots: Vec<Slot>,
-    free: Vec<u32>,
-    by_local: HashTable<Loc>,
-    by_remote: HashTable<Loc>,
-    small: VecDeque<u32>,
-    main: VecDeque<u32>,
-    ghost: VecDeque<u64>,
+    pub(crate) slots: Vec<Slot>,
+    pub(crate) free: Vec<u32>,
+    pub(crate) by_local: HashTable<Loc>,
+    pub(crate) by_remote: HashTable<Loc>,
+    pub(crate) small: VecDeque<u32>,
+    pub(crate) main: VecDeque<u32>,
+    pub(crate) ghost: VecDeque<u64>,
+    pub(crate) cold: VecDeque<Cold>,
     pub(crate) alias: AliasMap,
     pub(crate) ring: AliasRing,
-    next_local: u64,
-    live: usize,
-    small_live: usize,
-    main_live: usize,
-    evictions: u64,
-    pair_cap: usize,
-    small_cap: usize,
-    ghost_cap: usize,
+    pub(crate) next_local: u64,
+    pub(crate) live: usize,
+    pub(crate) small_live: usize,
+    pub(crate) main_live: usize,
+    pub(crate) evictions: u64,
+    pub(crate) text_bytes: usize,
+    pub(crate) pair_cap: usize,
+    pub(crate) small_cap: usize,
+    pub(crate) ghost_cap: usize,
+    pub(crate) cold_cap: usize,
 }
 
 impl Default for IdMap {
@@ -61,15 +67,20 @@ impl Default for IdMap {
 
 impl IdMap {
     pub fn new() -> Self {
-        Self::make(PAIR_CAP, PAIR_CAP / 10, PAIR_CAP)
+        Self::make(PAIR_CAP, PAIR_CAP / 10, PAIR_CAP, COLD_CAP)
     }
 
     #[cfg(test)]
     pub(crate) fn with_pair_cap(pairs: usize) -> Self {
-        Self::make(pairs, (pairs / 10).max(1), pairs)
+        Self::with_caps(pairs, COLD_CAP)
     }
 
-    fn make(pair_cap: usize, small_cap: usize, ghost_cap: usize) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_caps(pairs: usize, cold: usize) -> Self {
+        Self::make(pairs, (pairs / 10).max(1), pairs, cold.max(1))
+    }
+
+    fn make(pair_cap: usize, small_cap: usize, ghost_cap: usize, cold_cap: usize) -> Self {
         Self {
             slots: Vec::new(),
             free: Vec::new(),
@@ -78,6 +89,7 @@ impl IdMap {
             small: VecDeque::new(),
             main: VecDeque::new(),
             ghost: VecDeque::new(),
+            cold: VecDeque::new(),
             alias: AliasMap::with_hasher(crate::hash::IdBuildHasher),
             ring: AliasRing::new(),
             next_local: 1,
@@ -85,9 +97,11 @@ impl IdMap {
             small_live: 0,
             main_live: 0,
             evictions: 0,
+            text_bytes: 0,
             pair_cap,
             small_cap: small_cap.max(1),
             ghost_cap,
+            cold_cap,
         }
     }
 
@@ -103,6 +117,10 @@ impl IdMap {
         self.evictions
     }
 
+    pub fn text_bytes(&self) -> usize {
+        self.text_bytes
+    }
+
     pub fn mint_local<T>(&mut self, kind: EntityKind) -> LocalId<T> {
         let _ = kind;
         LocalId::from_raw(self.mint_raw())
@@ -115,18 +133,25 @@ impl IdMap {
         remote: RemoteId<T>,
     ) -> BindOutcome<T> {
         let kind = kind.0;
-        if let Some(index) = self.find_remote(kind, remote.raw()) {
+        if let Some(index) = self.lookup_remote(kind, remote.raw()) {
             self.mark(index);
             let local = self.canonical_raw(kind, self.slots[index as usize].local);
             return BindOutcome::Existing(LocalId::from_raw(local));
         }
+        if let Some(local) = self.promote_cold(kind, remote.raw()) {
+            let local = self.canonical_raw(kind, local);
+            return BindOutcome::Existing(LocalId::from_raw(local));
+        }
         let local = self.mint_raw();
-        self.insert_pair(kind, local, remote.raw().clone());
+        self.insert_pair(kind, local, self.store_remote(remote.raw().clone()));
         BindOutcome::Minted(LocalId::from_raw(local))
     }
 
-    /// `prefer_visible` receives `(optimistic, current_holder)`.
+    /// `prefer_visible` receives `(optimistic, current_holder)` after alias canonicalization.
     /// A return value that is neither id keeps `current_holder`.
+    /// A local that was never minted stays unbound.
+    /// A new remote on a bound local replaces the previous remote.
+    /// After the alias ring drops a collapse, that dropped id resolves as itself.
     pub fn bind_or_collapse<T>(
         &mut self,
         _cap: &CodecCap,
@@ -136,45 +161,59 @@ impl IdMap {
         prefer_visible: impl Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
     ) -> BindOutcome<T> {
         let kind = kind.0;
-        let optimistic_raw = optimistic.raw();
-        if let Some(index) = self.find_remote(kind, remote.raw()) {
-            let holder_raw = self.slots[index as usize].local;
-            if holder_raw == optimistic_raw {
-                self.mark(index);
-                return BindOutcome::Existing(optimistic);
-            }
-            let holder = LocalId::from_raw(holder_raw);
-            let choice = prefer_visible(optimistic, holder);
-            let winner = if choice == optimistic || choice == holder {
-                choice
-            } else {
-                holder
-            };
-            let dropped = if winner == optimistic {
-                holder
-            } else {
-                optimistic
-            };
-            self.finish_collapse(kind, winner, dropped, remote);
-            return BindOutcome::Collapsed { winner, dropped };
+        let optimistic_raw = self.canonical_raw(kind, optimistic.raw());
+        if !self.issued(optimistic_raw) {
+            return BindOutcome::Existing(LocalId::from_raw(optimistic_raw));
         }
-        self.rebind(kind, optimistic_raw, remote.raw().clone());
-        BindOutcome::Existing(optimistic)
+        let owned = self.store_remote(remote.raw().clone());
+        let holder_slot = self
+            .lookup_remote(kind, &owned)
+            .map(|index| self.canonical_raw(kind, self.slots[index as usize].local));
+        let holder_raw = if let Some(holder_raw) = holder_slot {
+            holder_raw
+        } else if let Some(local) = self.promote_cold(kind, &owned) {
+            self.canonical_raw(kind, local)
+        } else {
+            self.rebind(kind, optimistic_raw, owned);
+            return BindOutcome::Existing(LocalId::from_raw(optimistic_raw));
+        };
+        if holder_raw == optimistic_raw {
+            if let Some(index) = self.lookup_remote(kind, &owned) {
+                self.mark(index);
+            }
+            return BindOutcome::Existing(LocalId::from_raw(holder_raw));
+        }
+        let optimistic_id = LocalId::from_raw(optimistic_raw);
+        let holder = LocalId::from_raw(holder_raw);
+        let choice = prefer_visible(optimistic_id, holder);
+        let winner = if choice == optimistic_id || choice == holder {
+            choice
+        } else {
+            holder
+        };
+        let dropped = if winner == optimistic_id {
+            holder
+        } else {
+            optimistic_id
+        };
+        self.finish_collapse(kind, winner, dropped, &owned);
+        BindOutcome::Collapsed { winner, dropped }
     }
 
-    pub fn require_remote<T>(
-        &self,
+    pub fn require_remote<'a, T>(
+        &'a self,
         _cap: &CodecCap,
         kind: EntityKind,
         local: LocalId<T>,
-    ) -> Result<RemoteId<T>, EncodeWait> {
+    ) -> Result<BorrowedRemote<'a, T>, EncodeWait> {
         let kind_raw = kind.0;
         let canonical = self.canonical_raw(kind_raw, local.raw());
         if let Some(index) = self.find_local(kind_raw, canonical) {
             self.mark(index);
-            return Ok(RemoteId::from_raw(
-                self.slots[index as usize].remote.clone(),
-            ));
+            return Ok(BorrowedRemote::from_raw(&self.slots[index as usize].remote));
+        }
+        if let Some(remote) = self.cold_remote(kind_raw, canonical) {
+            return Ok(BorrowedRemote::from_raw(remote));
         }
         Err(EncodeWait::PendingRemote(EntityKey {
             kind,
@@ -188,15 +227,19 @@ impl IdMap {
 
     pub(crate) fn remote_at(&self, kind: u16, local: u64) -> Option<&RemoteRaw> {
         let canonical = self.canonical_raw(kind, local);
-        self.find_local(kind, canonical)
-            .map(|index| &self.slots[index as usize].remote)
+        if let Some(index) = self.find_local(kind, canonical) {
+            return Some(&self.slots[index as usize].remote);
+        }
+        self.cold_remote(kind, canonical)
     }
 
     pub(crate) fn local_for(&self, kind: u16, remote: &RemoteRaw) -> Option<u64> {
-        self.find_remote(kind, remote).map(|index| {
+        if let Some(index) = self.lookup_remote(kind, remote) {
             let local = self.slots[index as usize].local;
-            self.canonical_raw(kind, local)
-        })
+            return Some(self.canonical_raw(kind, local));
+        }
+        self.cold_local(kind, remote)
+            .map(|local| self.canonical_raw(kind, local))
     }
 
     pub(crate) fn next_raw(&self) -> u64 {
@@ -219,6 +262,28 @@ impl IdMap {
         local
     }
 
+    pub(crate) fn canonical_parent(&self, mut local: u64) -> u64 {
+        let start = local;
+        for _ in 0..ALIAS_CAP {
+            let next = self
+                .alias
+                .iter()
+                .find_map(|((_, dropped), winner)| (*dropped == local).then_some(*winner));
+            let Some(next) = next else {
+                return local;
+            };
+            if next == local || next == start {
+                return local;
+            }
+            local = next;
+        }
+        local
+    }
+
+    fn issued(&self, raw: u64) -> bool {
+        raw > 0 && raw < self.next_local
+    }
+
     fn mint_raw(&mut self) -> u64 {
         let issued = self.next_local;
         self.next_local = self.next_local.checked_add(1).unwrap_or(issued);
@@ -226,10 +291,13 @@ impl IdMap {
     }
 
     fn mark(&self, index: u32) {
-        self.slots[index as usize].visited.set(true);
+        self.slots[index as usize]
+            .visited
+            .store(true, Ordering::Relaxed);
     }
 
     fn rebind(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
+        self.forget_cold(kind, local, &remote);
         if let Some(index) = self.find_local(kind, local) {
             self.detach(index);
         }
@@ -241,33 +309,37 @@ impl IdMap {
         kind: u16,
         winner: LocalId<T>,
         dropped: LocalId<T>,
-        remote: RemoteId<T>,
+        remote: &RemoteRaw,
     ) {
         let winner_raw = winner.raw();
         let dropped_raw = dropped.raw();
-        let remote_raw = remote.raw().clone();
+        self.forget_cold(kind, winner_raw, remote);
+        self.forget_cold(kind, dropped_raw, remote);
         if let Some(index) = self.find_local(kind, winner_raw)
-            && self.slots[index as usize].remote != remote_raw
+            && &self.slots[index as usize].remote != remote
         {
             self.detach(index);
         }
         if let Some(index) = self.find_local(kind, dropped_raw) {
             self.detach(index);
         }
-        if let Some(index) = self.find_remote(kind, &remote_raw) {
+        if let Some(index) = self.lookup_remote(kind, remote) {
             self.mark(index);
         } else {
-            self.insert_pair(kind, winner_raw, remote_raw);
+            self.insert_pair(kind, winner_raw, remote.clone());
         }
         alias::remember(self, kind, dropped_raw, winner_raw);
+        self.retarget_scoped(dropped_raw, winner_raw);
     }
 
-    fn insert_pair(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
-        let remote_hash = remote_hash(kind, &remote);
-        let to_main = self.take_ghost(remote_hash);
+    pub(crate) fn insert_pair(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
+        let remote = self.store_remote(remote);
+        let admitted = remote_hash(kind, &remote);
+        let to_main = self.take_ghost(admitted);
         let queue = if to_main { 1 } else { 0 };
         let index = self.alloc_slot(kind, local, remote, queue);
         let local_hash = local_hash(kind, local);
+        let stored_hash = remote_hash(kind, &self.slots[index as usize].remote);
         self.by_local.insert_unique(
             local_hash,
             Loc {
@@ -277,13 +349,14 @@ impl IdMap {
             |loc| loc.hash,
         );
         self.by_remote.insert_unique(
-            remote_hash,
+            stored_hash,
             Loc {
-                hash: remote_hash,
+                hash: stored_hash,
                 index,
             },
             |loc| loc.hash,
         );
+        self.text_bytes += text_len(&self.slots[index as usize].remote);
         if to_main {
             self.main.push_back(index);
             self.main_live += 1;
@@ -308,122 +381,28 @@ impl IdMap {
         slot.local = local;
         slot.remote = remote;
         slot.queue = queue;
-        slot.visited.set(false);
+        slot.visited.store(false, Ordering::Relaxed);
         slot.live = true;
         index
     }
 
-    fn make_room(&mut self) {
-        let bound = self.pair_cap.saturating_mul(2).saturating_add(2);
-        let mut steps = 0usize;
-        while self.live > self.pair_cap {
-            let force = steps >= bound;
-            match self.evict_one(force) {
-                Step::Empty => break,
-                Step::Freed | Step::Requeued => {}
-            }
-            steps = steps.saturating_add(1);
-            if steps > bound.saturating_add(self.pair_cap) {
-                break;
-            }
+    fn store_remote(&self, remote: RemoteRaw) -> RemoteRaw {
+        match remote {
+            RemoteRaw::ScopedInt64 { parent_local, id } => RemoteRaw::ScopedInt64 {
+                parent_local: self.canonical_parent(parent_local),
+                id,
+            },
+            other => other,
         }
     }
 
-    fn evict_one(&mut self, force: bool) -> Step {
-        let from_small = self.small_live > self.small_cap || self.main_live == 0;
-        let from_small = if from_small && self.small_live > 0 {
-            true
-        } else if self.main_live > 0 {
-            false
-        } else {
-            return Step::Empty;
-        };
-        let Some(index) = self.pop_live(from_small) else {
-            return Step::Empty;
-        };
-        if self.slots[index as usize].visited.get() && !force {
-            self.slots[index as usize].visited.set(false);
-            self.slots[index as usize].queue = 1;
-            if from_small {
-                self.small_live -= 1;
-                self.main_live += 1;
-            }
-            self.main.push_back(index);
-            return Step::Requeued;
-        }
-        let hash = {
-            let slot = &self.slots[index as usize];
-            remote_hash(slot.kind, &slot.remote)
-        };
-        self.free_popped(index);
-        self.push_ghost(hash);
-        self.evictions = self.evictions.saturating_add(1);
-        Step::Freed
+    fn lookup_remote(&self, kind: u16, remote: &RemoteRaw) -> Option<u32> {
+        let scoped = scoped_key(self, remote);
+        let remote = scoped.as_ref().unwrap_or(remote);
+        self.find_remote(kind, remote)
     }
 
-    fn pop_live(&mut self, small: bool) -> Option<u32> {
-        loop {
-            let index = if small {
-                self.small.pop_front()
-            } else {
-                self.main.pop_front()
-            }?;
-            if self.slots[index as usize].live {
-                return Some(index);
-            }
-        }
-    }
-
-    fn free_popped(&mut self, index: u32) {
-        let queue = self.slots[index as usize].queue;
-        let kind = self.slots[index as usize].kind;
-        let local = self.slots[index as usize].local;
-        let remote_hash = remote_hash(kind, &self.slots[index as usize].remote);
-        let local_hash = local_hash(kind, local);
-        erase_at(&mut self.by_local, local_hash, index);
-        erase_at(&mut self.by_remote, remote_hash, index);
-        self.slots[index as usize].live = false;
-        self.live -= 1;
-        if queue == 0 {
-            self.small_live -= 1;
-        } else {
-            self.main_live -= 1;
-        }
-        self.free.push(index);
-    }
-
-    fn detach(&mut self, index: u32) {
-        if !self.slots[index as usize].live {
-            return;
-        }
-        let queue = self.slots[index as usize].queue;
-        self.free_popped(index);
-        if queue == 0 {
-            remove_index(&mut self.small, index);
-        } else {
-            remove_index(&mut self.main, index);
-        }
-    }
-
-    fn push_ghost(&mut self, hash: u64) {
-        if self.ghost_cap == 0 {
-            return;
-        }
-        while self.ghost.len() >= self.ghost_cap {
-            self.ghost.pop_front();
-        }
-        self.ghost.push_back(hash);
-    }
-
-    fn take_ghost(&mut self, hash: u64) -> bool {
-        let Some(pos) = self.ghost.iter().position(|item| *item == hash) else {
-            return false;
-        };
-        self.ghost.remove(pos);
-        true
-    }
-
-    fn find_local(&self, kind: u16, local: u64) -> Option<u32> {
+    pub(crate) fn find_local(&self, kind: u16, local: u64) -> Option<u32> {
         let hash = local_hash(kind, local);
         self.by_local
             .find(hash, |loc| {
@@ -432,7 +411,7 @@ impl IdMap {
             .map(|loc| loc.index)
     }
 
-    fn find_remote(&self, kind: u16, remote: &RemoteRaw) -> Option<u32> {
+    pub(crate) fn find_remote(&self, kind: u16, remote: &RemoteRaw) -> Option<u32> {
         let hash = remote_hash(kind, remote);
         self.by_remote
             .find(hash, |loc| {
@@ -459,28 +438,34 @@ impl Slot {
             local: 0,
             remote: RemoteRaw::Int64(0),
             queue: 0,
-            visited: Cell::new(false),
+            visited: AtomicBool::new(false),
             live: false,
         }
     }
 }
 
-fn local_hash(kind: u16, local: u64) -> u64 {
+pub(crate) fn local_hash(kind: u16, local: u64) -> u64 {
     hash_one(&(kind, local))
 }
 
-fn remote_hash(kind: u16, remote: &RemoteRaw) -> u64 {
+pub(crate) fn remote_hash(kind: u16, remote: &RemoteRaw) -> u64 {
     hash_one(&(kind, remote))
 }
 
-fn erase_at(table: &mut HashTable<Loc>, hash: u64, index: u32) {
+#[cfg(not(target_arch = "wasm32"))]
+const _: () = {
+    assert!(core::mem::size_of::<IdMap>() == 384);
+    assert!(core::mem::align_of::<IdMap>() == 8);
+};
+
+#[cfg(target_arch = "wasm32")]
+const _: () = {
+    assert!(core::mem::size_of::<IdMap>() == 200);
+    assert!(core::mem::align_of::<IdMap>() == 8);
+};
+
+pub(crate) fn erase_at(table: &mut HashTable<Loc>, hash: u64, index: u32) {
     if let Ok(entry) = table.find_entry(hash, |loc| loc.hash == hash && loc.index == index) {
         let _ = entry.remove();
-    }
-}
-
-fn remove_index(queue: &mut VecDeque<u32>, index: u32) {
-    if let Some(pos) = queue.iter().position(|item| *item == index) {
-        queue.remove(pos);
     }
 }
