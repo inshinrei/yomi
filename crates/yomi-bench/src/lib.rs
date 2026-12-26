@@ -8,6 +8,9 @@ mod size_asserts;
 #[allow(clippy::disallowed_methods)]
 mod layout_probes;
 
+#[cfg(test)]
+mod prim_tests;
+
 use size_asserts::layout::{
     BudgetAuthState, BudgetBlobId, BudgetCancelGen, BudgetDeltaHeader, BudgetDirtyBitset4,
     BudgetEntityKey, BudgetFrameHeader, BudgetLocalId, BudgetOutboxEntryMeta, BudgetRemoteId,

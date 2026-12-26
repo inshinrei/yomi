@@ -148,7 +148,26 @@ fn flush(table: &mut Option<BTreeMap<String, Dep>>, one: &mut Option<Dep>, deps:
 }
 
 fn is_header(line: &str) -> bool {
-    line.starts_with('[') && line.ends_with(']') && !line.contains('=')
+    if !line.starts_with('[') || !line.ends_with(']') {
+        return false;
+    }
+    let mut quote = 0u8;
+    for byte in line.bytes() {
+        if quote != 0 {
+            if byte == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = byte;
+            continue;
+        }
+        if byte == b'=' {
+            return false;
+        }
+    }
+    quote == 0
 }
 
 fn open_header(header: &str) -> (Option<BTreeMap<String, Dep>>, Option<Dep>, bool) {
