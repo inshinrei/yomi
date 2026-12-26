@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
 #![no_std]
 
-#[allow(unused_extern_crates)]
-extern crate alloc;
-
 mod codec;
 mod local;
 mod remote;
