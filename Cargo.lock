@@ -127,6 +127,7 @@ name = "yomi-id"
 version = "0.0.0"
 dependencies = [
  "compact_str",
+ "hashbrown",
 ]
 
 [[package]]

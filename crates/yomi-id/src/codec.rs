@@ -1,4 +1,4 @@
-use crate::{CodecCap, EntityKey};
+use crate::{CodecCap, EntityKey, IdMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeWait {
@@ -6,8 +6,6 @@ pub enum EncodeWait {
 }
 
 /// L2 wire encode and decode.
-///
-/// These methods take `CodecCap` only. F-010 adds `&IdMap` / `&mut IdMap` and replaces `Error` with `CodecError`.
 pub trait CodecBoundary {
     type DomainPayload;
     type WireBytes;
@@ -15,16 +13,21 @@ pub trait CodecBoundary {
 
     fn encode_outbound(
         cap: &CodecCap,
+        ids: &IdMap,
         payload: &Self::DomainPayload,
     ) -> Result<Self::WireBytes, EncodeWait>;
 
-    fn decode_inbound(cap: &CodecCap, raw: &[u8]) -> Result<Self::DomainPayload, Self::Error>;
+    fn decode_inbound(
+        cap: &CodecCap,
+        ids: &mut IdMap,
+        raw: &[u8],
+    ) -> Result<Self::DomainPayload, Self::Error>;
 }
 
 #[cfg(test)]
 mod tests {
     use super::{CodecBoundary, EncodeWait};
-    use crate::{CodecCap, EntityKey, EntityKind};
+    use crate::{CodecCap, EntityKey, EntityKind, IdMap};
 
     struct Wait;
 
@@ -35,6 +38,7 @@ mod tests {
 
         fn encode_outbound(
             _cap: &CodecCap,
+            _ids: &IdMap,
             _payload: &Self::DomainPayload,
         ) -> Result<Self::WireBytes, EncodeWait> {
             Err(EncodeWait::PendingRemote(EntityKey {
@@ -45,6 +49,7 @@ mod tests {
 
         fn decode_inbound(
             _cap: &CodecCap,
+            _ids: &mut IdMap,
             _raw: &[u8],
         ) -> Result<Self::DomainPayload, Self::Error> {
             Ok(())
@@ -54,7 +59,8 @@ mod tests {
     #[test]
     fn encode_reports_the_pending_key() {
         let cap = CodecCap::new();
-        let wait = Wait::encode_outbound(&cap, &());
+        let mut ids = IdMap::new();
+        let wait = Wait::encode_outbound(&cap, &ids, &());
         assert_eq!(
             wait,
             Err(EncodeWait::PendingRemote(EntityKey {
@@ -62,6 +68,6 @@ mod tests {
                 local_raw: 9,
             }))
         );
-        assert_eq!(Wait::decode_inbound(&cap, b""), Ok(()));
+        assert_eq!(Wait::decode_inbound(&cap, &mut ids, b""), Ok(()));
     }
 }

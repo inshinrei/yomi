@@ -35,6 +35,19 @@ impl<T> core::hash::Hash for RemoteId<T> {
     }
 }
 
+impl<T> RemoteId<T> {
+    pub(crate) fn from_raw(raw: RemoteRaw) -> Self {
+        Self {
+            raw,
+            _marker: PhantomData,
+        }
+    }
+
+    pub(crate) fn raw(&self) -> &RemoteRaw {
+        &self.raw
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteTextError {
     TooLong,
