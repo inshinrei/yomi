@@ -36,11 +36,14 @@ impl<T> core::hash::Hash for RemoteId<T> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RemoteTextError;
+pub enum RemoteTextError {
+    TooLong,
+    Reserve,
+}
 
 impl From<compact_str::ReserveError> for RemoteTextError {
     fn from(_error: compact_str::ReserveError) -> Self {
-        Self
+        Self::Reserve
     }
 }
 
@@ -66,7 +69,7 @@ impl CodecCap {
 
     pub fn remote_text<T>(&self, text: &str) -> Result<RemoteId<T>, RemoteTextError> {
         if text.len() > REMOTE_TEXT_MAX_BYTES {
-            return Err(RemoteTextError);
+            return Err(RemoteTextError::TooLong);
         }
         let text = compact_str::CompactString::try_new(text)?;
         Ok(RemoteId {
@@ -112,7 +115,7 @@ const _: () = {
 
 #[cfg(test)]
 mod tests {
-    use super::{CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId};
+    use super::{CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId, RemoteTextError};
 
     #[test]
     fn i64_extremes_round_trip_without_f64() {
@@ -194,6 +197,9 @@ mod tests {
         let mut over = ok;
         over.push(b'a');
         let over_text = core::str::from_utf8(&over).unwrap();
-        assert!(cap.remote_text::<()>(over_text).is_err());
+        assert!(matches!(
+            cap.remote_text::<()>(over_text),
+            Err(RemoteTextError::TooLong)
+        ));
     }
 }
