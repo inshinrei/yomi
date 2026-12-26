@@ -145,9 +145,14 @@ fn twiggy_absent_name_fails_and_a_name_that_leaves_holds() {
         twiggy_gate(&base, &parsed(&[("kept", 100), ("fresh", 1)])),
         TwiggyVerdict::Absent("fresh".to_owned())
     );
-    let empty = parse_twiggy("").unwrap();
-    assert_eq!(twiggy_gate(&empty, &empty), TwiggyVerdict::Hold);
-    assert_eq!(twiggy_gate(&base, &empty), TwiggyVerdict::Hold);
+    assert_eq!(parse_twiggy("").unwrap_err(), ParseFail::Empty);
+    assert_eq!(
+        parse_twiggy(" Shallow Bytes │ Shallow % │ Item\n").unwrap_err(),
+        ParseFail::Empty
+    );
+    let empty = super::TwiggyTop { rows: Vec::new() };
+    assert_eq!(twiggy_gate(&base, &empty), TwiggyVerdict::Empty);
+    assert_eq!(twiggy_gate(&empty, &empty), TwiggyVerdict::Empty);
 }
 
 #[test]

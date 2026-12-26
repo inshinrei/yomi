@@ -10,6 +10,15 @@ for tool in wasm-opt twiggy node gzip cargo; do
     exit 2
   fi
 done
+opt_version=$(wasm-opt --version 2>&1)
+opt_line=${opt_version%%$'\n'*}
+case $opt_line in
+  "wasm-opt version 134" | "wasm-opt version 134 "*) ;;
+  *)
+    echo "wasm-opt 134 required, got: $opt_line" >&2
+    exit 2
+    ;;
+esac
 
 host=target/debug/yomi-bench-wasm
 plateau_dir=target/wasm-gate/plateau
@@ -44,11 +53,13 @@ gate() {
 }
 
 bytes=$(gzip -cn "$plateau_opt" | wc -c | tr -d '[:space:]')
-gate size core "$bytes"
-echo "size $gate_out $bytes"
-if [[ "$gate_out" != hold || "$gate_code" -ne 0 ]]; then
-  exit 1
-fi
+for budget in core total; do
+  gate size "$budget" "$bytes"
+  echo "size $budget $gate_out $bytes"
+  if [[ "$gate_out" != hold || "$gate_code" -ne 0 ]]; then
+    exit 1
+  fi
+done
 
 top=target/wasm-gate/twiggy-top.txt
 twiggy top -n 20 "$plateau_opt" >"$top"
@@ -85,23 +96,39 @@ soak leak "$leak_opt" memory 1
 
 list=crates/yomi-bench/wasm-gate/bindings.list
 if [[ -f $list ]]; then
-  paths=()
+  diff_file=target/wasm-gate/bindings.diff
+  : >"$diff_file"
+  saw=0
   while IFS= read -r line || [[ -n $line ]]; do
     if [[ -z $line || $line == \#* ]]; then
       continue
     fi
-    paths+=("$line")
-  done <"$list"
-  diff_file=target/wasm-gate/bindings.diff
-  : >"$diff_file"
-  if [[ ${#paths[@]} -gt 0 ]]; then
+    saw=1
+    if [[ ! -e $line ]]; then
+      printf 'missing %s\n' "$line" >>"$diff_file"
+      continue
+    fi
     set +e
-    git diff --exit-code -- "${paths[@]}" >"$diff_file"
+    git ls-files --error-unmatch -- "$line" >/dev/null 2>&1
+    listed=$?
+    set -e
+    if [[ "$listed" -gt 1 ]]; then
+      exit "$listed"
+    fi
+    if [[ "$listed" -ne 0 ]]; then
+      printf 'untracked %s\n' "$line" >>"$diff_file"
+      continue
+    fi
+    set +e
+    git diff --exit-code HEAD -- "$line" >>"$diff_file"
     diff_code=$?
     set -e
     if [[ "$diff_code" -gt 1 ]]; then
       exit "$diff_code"
     fi
+  done <"$list"
+  if [[ "$saw" -eq 0 ]]; then
+    printf 'empty bindings.list\n' >>"$diff_file"
   fi
   gate drift "$diff_file"
   echo "drift $gate_out"

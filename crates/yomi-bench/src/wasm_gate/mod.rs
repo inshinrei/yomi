@@ -69,6 +69,7 @@ pub enum ParseFail {
     Row,
     Duplicate,
     Retained,
+    Empty,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +77,7 @@ pub enum TwiggyVerdict {
     Hold,
     Absent(String),
     Over(String),
+    Empty,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +115,9 @@ pub fn soak_gate(sample: Soak) -> SoakVerdict {
 }
 
 pub fn twiggy_gate(baseline: &TwiggyTop, candidate: &TwiggyTop) -> TwiggyVerdict {
+    if candidate.rows.is_empty() {
+        return TwiggyVerdict::Empty;
+    }
     for row in &candidate.rows {
         let Some(base) = baseline.rows.iter().find(|item| item.name == row.name) else {
             return TwiggyVerdict::Absent(row.name.clone());

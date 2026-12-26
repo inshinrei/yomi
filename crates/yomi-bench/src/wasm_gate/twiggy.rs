@@ -13,6 +13,9 @@ pub fn parse_twiggy(text: &str) -> Result<TwiggyTop, ParseFail> {
     if has_duplicate(&rows) {
         return Err(ParseFail::Duplicate);
     }
+    if rows.is_empty() {
+        return Err(ParseFail::Empty);
+    }
     Ok(TwiggyTop { rows })
 }
 

@@ -62,6 +62,7 @@ fn twiggy_cmd(baseline: &str, candidate: &str) -> Result<i32, i32> {
         TwiggyVerdict::Hold => ("hold".to_string(), 0),
         TwiggyVerdict::Absent(name) => (format!("absent {name}"), 1),
         TwiggyVerdict::Over(name) => (format!("over {name}"), 1),
+        TwiggyVerdict::Empty => ("empty".to_string(), 1),
     };
     finish(&word, code)
 }
