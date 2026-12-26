@@ -50,7 +50,6 @@ pub enum Fail {
     Faulted,
     LockRefusal,
     NotHolder,
-    NeedLock,
     OpfsBusy { until: u64 },
     CrashAtCommit,
 }
@@ -79,16 +78,15 @@ pub enum Fault {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeliverKind {
-    Body,
+pub enum Answer {
+    Body(u64),
     Retry429(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delivery {
     pub req: ReqId,
-    pub body: u64,
-    pub kind: DeliverKind,
+    pub answer: Answer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

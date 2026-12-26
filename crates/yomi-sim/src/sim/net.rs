@@ -1,7 +1,7 @@
 use super::{Flight, FlightKind, Sim};
 use crate::types::{
-    Cap, DeliverKind, Delivery, Event, Fail, Fault, MAX_EVENTS, MAX_FAULTS, MAX_INFLIGHT,
-    MAX_QUEUE, NetFault, NetPort, ReqId,
+    Answer, Cap, Delivery, Event, Fail, Fault, MAX_EVENTS, MAX_FAULTS, MAX_INFLIGHT, MAX_QUEUE,
+    NetFault, NetPort, ReqId,
 };
 
 impl NetPort for Sim {
@@ -137,8 +137,7 @@ fn emit(flight: &Flight, events: &mut Vec<Event>, out: &mut Vec<Delivery>) {
         FlightKind::RetryAfter { ticks } => {
             out.push(Delivery {
                 req: flight.req,
-                body: flight.body,
-                kind: DeliverKind::Retry429(ticks),
+                answer: Answer::Retry429(ticks),
             });
             events.push(Event::Retry {
                 req: flight.req,
@@ -159,8 +158,7 @@ fn emit(flight: &Flight, events: &mut Vec<Event>, out: &mut Vec<Delivery>) {
 fn push_body(flight: &Flight, events: &mut Vec<Event>, out: &mut Vec<Delivery>) {
     out.push(Delivery {
         req: flight.req,
-        body: flight.body,
-        kind: DeliverKind::Body,
+        answer: Answer::Body(flight.body),
     });
     events.push(Event::Deliver {
         req: flight.req,

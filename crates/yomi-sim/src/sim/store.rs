@@ -67,8 +67,9 @@ impl StorePort for Sim {
 impl Sim {
     fn gate(&mut self, tab: TabId) -> Result<(), Fail> {
         self.known(tab)?;
-        if self.holder != Some(tab) {
-            return Err(Fail::NeedLock);
+        if self.holder.is_some() && self.holder != Some(tab) {
+            self.push_fault(Fault::LockRefusal { tab })?;
+            return Err(Fail::LockRefusal);
         }
         if self.now < self.busy_until {
             let until = self.busy_until;

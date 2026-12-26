@@ -63,6 +63,13 @@ impl Sim {
         &self.faults
     }
 
+    pub fn ack(&self, req: ReqId) -> Option<u64> {
+        self.events.iter().rev().find_map(|event| match event {
+            Event::Ack { req: id, body } if *id == req => Some(*body),
+            _ => None,
+        })
+    }
+
     fn has_room(&self, len: usize, extra: usize, cap: usize, which: Cap) -> Result<(), Fail> {
         if extra <= cap && len <= cap - extra {
             Ok(())

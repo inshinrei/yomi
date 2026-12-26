@@ -1,5 +1,5 @@
 use crate::{
-    Cap, ClockPort, DeliverKind, Fail, Fault, MAX_INFLIGHT, MAX_STORE, MAX_TABS, NetFault, NetPort,
+    Answer, Cap, ClockPort, Fail, Fault, MAX_INFLIGHT, MAX_STORE, MAX_TABS, NetFault, NetPort,
     RngPort, Sim, StorePort,
 };
 
@@ -14,8 +14,7 @@ fn script(seed: u64) -> u64 {
     let got = sim.drain().unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].req, req);
-    assert_eq!(got[0].body, value);
-    assert_eq!(got[0].kind, DeliverKind::Body);
+    assert_eq!(got[0].answer, Answer::Body(value));
     assert_eq!(sim.get(1), Some(value));
     sim.hash()
 }
@@ -50,10 +49,14 @@ fn hundred_seed_smoke() {
 #[test]
 fn drop_never_delivers() {
     let mut sim = Sim::new(1);
+    let kept = sim.submit(4).unwrap();
     let req = sim.submit(9).unwrap();
     sim.inject(req, NetFault::Drop).unwrap();
     sim.advance(50).unwrap();
-    assert!(sim.drain().unwrap().is_empty());
+    let got = sim.drain().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].req, kept);
+    assert_eq!(got[0].answer, Answer::Body(4));
     assert_eq!(sim.faults(), &[Fault::Drop { req }]);
 }
 
@@ -69,7 +72,7 @@ fn delay_waits_for_the_clock() {
     let got = sim.drain().unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].req, req);
-    assert_eq!(got[0].body, 9);
+    assert_eq!(got[0].answer, Answer::Body(9));
     assert_eq!(sim.faults(), &[Fault::Delay { req, ticks: 5 }]);
 }
 
@@ -82,9 +85,9 @@ fn reorder_delivers_the_later_submit_first() {
     let got = sim.drain().unwrap();
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].req, later);
-    assert_eq!(got[0].body, 2);
+    assert_eq!(got[0].answer, Answer::Body(2));
     assert_eq!(got[1].req, first);
-    assert_eq!(got[1].body, 1);
+    assert_eq!(got[1].answer, Answer::Body(1));
     assert_eq!(sim.faults(), &[Fault::Reorder { req: later }]);
 }
 
@@ -97,8 +100,8 @@ fn duplicate_delivers_twice() {
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].req, req);
     assert_eq!(got[1].req, req);
-    assert_eq!(got[0].body, 4);
-    assert_eq!(got[1].body, 4);
+    assert_eq!(got[0].answer, Answer::Body(4));
+    assert_eq!(got[1].answer, Answer::Body(4));
     assert_eq!(sim.faults(), &[Fault::Duplicate { req }]);
 }
 
@@ -110,16 +113,22 @@ fn retry_429_carries_the_asked_after() {
     let got = sim.drain().unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].req, req);
-    assert_eq!(got[0].kind, DeliverKind::Retry429(7));
+    assert_eq!(got[0].answer, Answer::Retry429(7));
     assert_eq!(sim.faults(), &[Fault::Retry429 { req, after: 7 }]);
 }
 
 #[test]
 fn crash_after_200_records_the_ack_and_skips_the_body() {
     let mut sim = Sim::new(1);
+    let kept = sim.submit(4).unwrap();
     let req = sim.submit(9).unwrap();
     sim.inject(req, NetFault::CrashAfter200).unwrap();
-    assert!(sim.drain().unwrap().is_empty());
+    let got = sim.drain().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].req, kept);
+    assert_eq!(got[0].answer, Answer::Body(4));
+    assert_eq!(sim.ack(req), Some(9));
+    assert_eq!(sim.ack(kept), None);
     assert_eq!(sim.faults(), &[Fault::CrashAfter200 { req, body: 9 }]);
 }
 
@@ -156,8 +165,9 @@ fn lock_refusal_and_opfs_busy_are_distinct() {
     let b = sim.open_tab().unwrap();
     sim.take_lock(a).unwrap();
     assert_eq!(sim.take_lock(b), Err(Fail::LockRefusal));
+    assert_eq!(sim.commit(b, 4, 8), Err(Fail::LockRefusal));
+    assert_eq!(sim.get(4), None);
     sim.release(a, 5).unwrap();
-    sim.take_lock(b).unwrap();
     assert_eq!(sim.commit(b, 4, 8), Err(Fail::OpfsBusy { until: 5 }));
     assert_eq!(sim.get(4), None);
     sim.advance(4).unwrap();
@@ -168,6 +178,7 @@ fn lock_refusal_and_opfs_busy_are_distinct() {
     assert_eq!(
         sim.faults(),
         &[
+            Fault::LockRefusal { tab: b },
             Fault::LockRefusal { tab: b },
             Fault::OpfsBusy { tab: b, until: 5 },
             Fault::OpfsBusy { tab: b, until: 5 },
