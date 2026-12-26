@@ -117,28 +117,93 @@ fn mints_named(bytes: &[u8], name: &[u8]) -> bool {
     calls_ctor(bytes, name) || qualified_default(bytes, name)
 }
 
-fn aliases_of_cap(bytes: &[u8]) -> Vec<Vec<u8>> {
-    let name = b"CodecCap";
+fn rewind_ws(bytes: &[u8], mut index: usize) -> usize {
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    index
+}
+
+fn ident_ending_at(bytes: &[u8], end: usize) -> Option<&[u8]> {
+    let mut start = end;
+    while start > 0 && ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start == end || !ident_start(bytes[start]) || !boundary_before(bytes, start) {
+        None
+    } else {
+        Some(&bytes[start..end])
+    }
+}
+
+fn path_tail(bytes: &[u8], mut index: usize) -> Option<&[u8]> {
+    let mut tail = read_ident(bytes, index)?;
+    index += tail.len();
+    loop {
+        let sep = skip_ws(bytes, index);
+        if !bytes[sep..].starts_with(b"::") {
+            return Some(tail);
+        }
+        let next = skip_ws(bytes, sep + 2);
+        let Some(seg) = read_ident(bytes, next) else {
+            return Some(tail);
+        };
+        tail = seg;
+        index = next + seg.len();
+    }
+}
+
+fn alias_defs(bytes: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut found = Vec::new();
-    for (index, window) in bytes.windows(name.len()).enumerate() {
-        if window != name || !boundary_before(bytes, index) {
-            continue;
+    let mut index = 0;
+    while index < bytes.len() {
+        if boundary_before(bytes, index) && at_word(bytes, index, b"as") {
+            let cursor = skip_ws(bytes, index + 2);
+            if let (Some(tail), Some(name)) = (
+                ident_ending_at(bytes, rewind_ws(bytes, index)),
+                read_ident(bytes, cursor),
+            ) {
+                // `<CodecCap as Default>` is UFCS. The trait name is not a cap.
+                if bytes.get(skip_ws(bytes, cursor + name.len())) != Some(&b'>') {
+                    found.push((name.to_vec(), tail.to_vec()));
+                }
+            }
+        } else if boundary_before(bytes, index) && at_word(bytes, index, b"type") {
+            let mut cursor = skip_ws(bytes, index + 4);
+            if let Some(name) = read_ident(bytes, cursor) {
+                cursor = skip_ws(bytes, cursor + name.len());
+                if bytes.get(cursor) == Some(&b'=')
+                    && let Some(tail) = path_tail(bytes, skip_ws(bytes, cursor + 1))
+                {
+                    found.push((name.to_vec(), tail.to_vec()));
+                }
+            }
         }
-        let mut cursor = skip_ws(bytes, index + name.len());
-        if !at_word(bytes, cursor, b"as") {
-            continue;
-        }
-        cursor = skip_ws(bytes, cursor + 2);
-        if let Some(alias) = read_ident(bytes, cursor) {
-            found.push(alias.to_vec());
-        }
+        index += 1;
     }
     found
 }
 
+fn cap_names(defs: &[(Vec<u8>, Vec<u8>)]) -> Vec<Vec<u8>> {
+    let mut known = vec![b"CodecCap".to_vec()];
+    loop {
+        let start = known.len();
+        for (name, tail) in defs {
+            if known.iter().any(|item| item == tail) && known.iter().all(|item| item != name) {
+                known.push(name.clone());
+            }
+        }
+        if known.len() == start {
+            break;
+        }
+    }
+    known
+}
+
 fn mints_cap(bytes: &[u8]) -> bool {
-    let aliases = aliases_of_cap(bytes);
-    mints_named(bytes, b"CodecCap") || aliases.iter().any(|alias| mints_named(bytes, alias))
+    cap_names(&alias_defs(bytes))
+        .iter()
+        .any(|name| mints_named(bytes, name))
 }
 
 fn rust_source(path: &str) -> bool {
@@ -173,6 +238,7 @@ fn type_hit(path: &str, bytes: &[u8]) -> Option<&'static str> {
 
 fn hits_in(files: &[(&str, &[u8])]) -> Vec<String> {
     let mut crates: BTreeMap<String, Vec<(&str, &[u8])>> = BTreeMap::new();
+    let mut defs = Vec::new();
     for (rel, bytes) in files {
         if !rust_source(rel) {
             continue;
@@ -180,27 +246,18 @@ fn hits_in(files: &[(&str, &[u8])]) -> Vec<String> {
         let Some(prefix) = crate_prefix(rel) else {
             continue;
         };
+        defs.extend(alias_defs(bytes));
         crates.entry(prefix).or_default().push((*rel, *bytes));
     }
+    let names = cap_names(&defs);
     let mut hits = Vec::new();
     for (prefix, group) in crates {
         let allow_mint = MINT_ALLOW.iter().any(|item| prefix == *item);
-        let mut aliases = Vec::new();
-        if !allow_mint {
-            for (_, bytes) in &group {
-                aliases.extend(aliases_of_cap(bytes));
-            }
-        }
         for (rel, bytes) in group {
             if let Some(name) = type_hit(rel, bytes) {
                 hits.push(format!("{rel}: {name}"));
             }
-            if allow_mint {
-                continue;
-            }
-            let minted = mints_named(bytes, b"CodecCap")
-                || aliases.iter().any(|alias| mints_named(bytes, alias));
-            if minted {
+            if !allow_mint && names.iter().any(|name| mints_named(bytes, name)) {
                 hits.push(format!("{rel}: CodecCap::new"));
             }
         }
@@ -356,6 +413,28 @@ fn an_alias_mint_in_another_file_is_a_hit() {
             .any(|hit| hit == "crates/yomi-sim/src/b.rs: CodecCap::new"),
         "{hits:?}"
     );
+}
+
+#[test]
+fn a_reexported_alias_mints_across_crates() {
+    let net = b"pub type Cap2 = yomi_id::CodecCap;\npub use yomi_id::CodecCap as Cap3;\npub type Cap4 = Cap2;\n";
+    let sim = b"let _ = yomi_net::Cap2::new();\nlet _ = yomi_net::Cap3::default();\nlet _ = <yomi_net::Cap4 as Default>::default();\n";
+    let files = [
+        ("crates/yomi-net/src/lib.rs", net.as_slice()),
+        ("crates/yomi-sim/src/lib.rs", sim.as_slice()),
+        (
+            "crates/yomi-core/src/lib.rs",
+            b"let _ = Default::default();\n" as &[u8],
+        ),
+    ];
+    assert_eq!(
+        hits_in(&files),
+        ["crates/yomi-sim/src/lib.rs: CodecCap::new"]
+    );
+    assert!(mints_cap(
+        b"type Cap2 = yomi_id::CodecCap;\ntype Cap4 = Cap2;\nlet _ = Cap4::new();\n"
+    ));
+    assert!(!mints_cap(b"type Cap2 = u32;\nlet _ = Cap2::new();\n"));
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<(), String> {
