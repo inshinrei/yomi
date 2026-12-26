@@ -127,7 +127,10 @@ fn allow_hits_with(
     workspace: &BTreeSet<String>,
     aliases: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let table = parse::allowlist(agents);
+    let table = parse::allowlist(agents)
+        .into_iter()
+        .map(|(name, features)| (norm_crate(&name), features))
+        .collect::<BTreeMap<_, _>>();
     let mut hits = Vec::new();
     for dep in parse::direct_deps_with(manifest, aliases) {
         let name = norm_crate(&dep.name);
@@ -234,6 +237,14 @@ fn absent_wasm_bindgen_skips_the_cli() {
     let lock = "[[package]]\nname = \"yomi-prim\"\nversion = \"0.0.0\"\n";
     assert!(wasm_versions(lock).is_empty());
     assert!(live_bindgen(lock).is_empty());
+}
+
+#[test]
+fn underscored_allowlist_name_matches_the_dep() {
+    let agents = "| compact_str | L0+ | no_std | D8 |\n";
+    let manifest =
+        "[dependencies]\ncompact_str = { version = \"=0.9.0\", default-features = false }\n";
+    assert!(allow_hits(agents, manifest, &BTreeSet::new()).is_empty());
 }
 
 #[test]

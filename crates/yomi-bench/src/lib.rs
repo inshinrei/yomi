@@ -5,8 +5,14 @@ pub mod wasm_gate;
 mod size_asserts;
 
 #[cfg(test)]
+mod id_seal;
+
+#[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 mod layout_probes;
+
+#[cfg(test)]
+mod b1;
 
 #[cfg(test)]
 mod prim_tests;
