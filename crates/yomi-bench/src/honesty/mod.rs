@@ -13,6 +13,16 @@ pub struct TagSnap {
     live: u64,
 }
 
+impl TagSnap {
+    pub const fn count(self) -> u64 {
+        self.count
+    }
+
+    pub const fn live(self) -> u64 {
+        self.live
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Arm {
     samples: Vec<u64>,

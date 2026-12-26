@@ -11,6 +11,13 @@ autobenches = false
 default = ["count-alloc"]
 count-alloc = []
 
+[dependencies]
+yomi-prim = { path = "../yomi-prim" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rtrb = "=0.4.1"
+yring = "=0.3.25"
+
 [lints]
 workspace = true
 
@@ -22,6 +29,16 @@ required-features = ["count-alloc"]
 [[bin]]
 name = "yomi-bench-wasm"
 path = "src/bin/wasm_gate.rs"
+
+[[bin]]
+name = "yomi-prim-hot"
+path = "src/bin/prim_hot.rs"
+required-features = ["count-alloc"]
+
+[[bin]]
+name = "yomi-b3"
+path = "src/bin/b3.rs"
+required-features = ["count-alloc"]
 
 [[bench]]
 name = "sample"

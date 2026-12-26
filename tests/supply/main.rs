@@ -267,6 +267,13 @@ fn no_std_row_requires_default_features_off() {
 }
 
 #[test]
+fn target_cfg_table_names_the_crate() {
+    let agents = "| rtrb | native | bench B3 | D6 |\n| yring | native | bench B3 | D6 |\n";
+    let manifest = "[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\nrtrb = \"=0.4.1\"\nyring = \"=0.3.25\"\n";
+    assert!(allow_hits(agents, manifest, &BTreeSet::new()).is_empty());
+}
+
+#[test]
 fn slash_separated_cell_lists_each_crate() {
     let agents = "| `left` / `right` | L1 | no_std | D1 |\n";
     let manifest = "[dependencies]\nright = { version = \"1\", default-features = false }\n";
