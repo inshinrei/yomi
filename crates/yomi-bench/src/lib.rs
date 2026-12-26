@@ -13,6 +13,9 @@ mod id_seal;
 mod layout_probes;
 
 #[cfg(test)]
+mod b1;
+
+#[cfg(test)]
 mod prim_tests;
 
 use size_asserts::layout::{

@@ -13,6 +13,7 @@ count-alloc = ["dep:rtrb", "dep:yring"]
 
 [dependencies]
 yomi-prim = { path = "../yomi-prim" }
+yomi-id = { path = "../yomi-id" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rtrb = { version = "=0.4.1", optional = true }
@@ -39,6 +40,10 @@ required-features = ["count-alloc"]
 name = "yomi-b3"
 path = "src/bin/b3.rs"
 required-features = ["count-alloc"]
+
+[[bin]]
+name = "yomi-b1"
+path = "src/bin/b1.rs"
 
 [[bench]]
 name = "sample"

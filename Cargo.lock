@@ -105,6 +105,7 @@ name = "yomi-bench"
 version = "0.0.0"
 dependencies = [
  "rtrb",
+ "yomi-id",
  "yomi-prim",
  "yring",
 ]
