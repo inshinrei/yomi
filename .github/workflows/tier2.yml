@@ -69,3 +69,5 @@ jobs:
           toolchain: 1.101.0
       - name: b3 sample
         run: cargo run --release --locked -p yomi-bench --bin yomi-b3 --features count-alloc
+      - name: id hit
+        run: cargo run --release --locked -p yomi-bench --bin yomi-id-hit --features count-alloc

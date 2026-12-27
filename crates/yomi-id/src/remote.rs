@@ -1,10 +1,16 @@
 use core::marker::PhantomData;
 
+use crate::EntityKind;
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum RemoteRaw {
     Int64(i64),
     Text(compact_str::CompactString),
-    ScopedInt64 { parent_local: u64, id: i64 },
+    ScopedInt64 {
+        parent_kind: u16,
+        parent_local: u64,
+        id: i64,
+    },
 }
 
 pub struct RemoteId<T> {
@@ -32,6 +38,102 @@ impl<T> Eq for RemoteId<T> {}
 impl<T> core::hash::Hash for RemoteId<T> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.raw.hash(state);
+    }
+}
+
+impl<T> RemoteId<T> {
+    pub(crate) fn raw(&self) -> &RemoteRaw {
+        &self.raw
+    }
+}
+
+pub struct BorrowedRemote<'a, T> {
+    raw: &'a RemoteRaw,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Copy for BorrowedRemote<'_, T> {}
+
+impl<T> Clone for BorrowedRemote<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, T> BorrowedRemote<'a, T> {
+    pub(crate) fn from_raw(raw: &'a RemoteRaw) -> Self {
+        Self {
+            raw,
+            _marker: PhantomData,
+        }
+    }
+}
+
+mod seal {
+    pub trait Sealed {}
+}
+
+pub trait RemoteRead: seal::Sealed {
+    fn read_i64(&self) -> Option<i64>;
+    fn read_text(&self) -> Option<&str>;
+    fn read_scoped(&self) -> Option<(EntityKind, u64, i64)>;
+}
+
+impl<T> seal::Sealed for RemoteId<T> {}
+
+impl<T> RemoteRead for RemoteId<T> {
+    fn read_i64(&self) -> Option<i64> {
+        match &self.raw {
+            RemoteRaw::Int64(value) => Some(*value),
+            RemoteRaw::Text(_) | RemoteRaw::ScopedInt64 { .. } => None,
+        }
+    }
+
+    fn read_text(&self) -> Option<&str> {
+        match &self.raw {
+            RemoteRaw::Text(text) => Some(text.as_str()),
+            RemoteRaw::Int64(_) | RemoteRaw::ScopedInt64 { .. } => None,
+        }
+    }
+
+    fn read_scoped(&self) -> Option<(EntityKind, u64, i64)> {
+        match &self.raw {
+            RemoteRaw::ScopedInt64 {
+                parent_kind,
+                parent_local,
+                id,
+            } => Some((EntityKind(*parent_kind), *parent_local, *id)),
+            RemoteRaw::Int64(_) | RemoteRaw::Text(_) => None,
+        }
+    }
+}
+
+impl<T> seal::Sealed for BorrowedRemote<'_, T> {}
+
+impl<T> RemoteRead for BorrowedRemote<'_, T> {
+    fn read_i64(&self) -> Option<i64> {
+        match self.raw {
+            RemoteRaw::Int64(value) => Some(*value),
+            RemoteRaw::Text(_) | RemoteRaw::ScopedInt64 { .. } => None,
+        }
+    }
+
+    fn read_text(&self) -> Option<&str> {
+        match self.raw {
+            RemoteRaw::Text(text) => Some(text.as_str()),
+            RemoteRaw::Int64(_) | RemoteRaw::ScopedInt64 { .. } => None,
+        }
+    }
+
+    fn read_scoped(&self) -> Option<(EntityKind, u64, i64)> {
+        match self.raw {
+            RemoteRaw::ScopedInt64 {
+                parent_kind,
+                parent_local,
+                id,
+            } => Some((EntityKind(*parent_kind), *parent_local, *id)),
+            RemoteRaw::Int64(_) | RemoteRaw::Text(_) => None,
+        }
     }
 }
 
@@ -78,44 +180,52 @@ impl CodecCap {
         })
     }
 
-    pub fn remote_scoped<T>(&self, parent_local: u64, id: i64) -> RemoteId<T> {
+    /// `parent_kind` selects which alias chain the parent local follows.
+    pub fn remote_scoped<T>(
+        &self,
+        parent_kind: EntityKind,
+        parent_local: u64,
+        id: i64,
+    ) -> RemoteId<T> {
         RemoteId {
-            raw: RemoteRaw::ScopedInt64 { parent_local, id },
+            raw: RemoteRaw::ScopedInt64 {
+                parent_kind: parent_kind.0,
+                parent_local,
+                id,
+            },
             _marker: PhantomData,
         }
     }
 
-    pub fn i64<T>(&self, id: &RemoteId<T>) -> Option<i64> {
-        match &id.raw {
-            RemoteRaw::Int64(value) => Some(*value),
-            RemoteRaw::Text(_) | RemoteRaw::ScopedInt64 { .. } => None,
-        }
+    pub fn i64<R: RemoteRead + ?Sized>(&self, id: &R) -> Option<i64> {
+        id.read_i64()
     }
 
-    pub fn text<'a, T>(&self, id: &'a RemoteId<T>) -> Option<&'a str> {
-        match &id.raw {
-            RemoteRaw::Text(text) => Some(text.as_str()),
-            RemoteRaw::Int64(_) | RemoteRaw::ScopedInt64 { .. } => None,
-        }
+    pub fn text<'a, R: RemoteRead + ?Sized>(&self, id: &'a R) -> Option<&'a str> {
+        id.read_text()
     }
 
-    pub fn scoped<T>(&self, id: &RemoteId<T>) -> Option<(u64, i64)> {
-        match &id.raw {
-            RemoteRaw::ScopedInt64 { parent_local, id } => Some((*parent_local, *id)),
-            RemoteRaw::Int64(_) | RemoteRaw::Text(_) => None,
-        }
+    pub fn scoped<R: RemoteRead + ?Sized>(&self, id: &R) -> Option<(EntityKind, u64, i64)> {
+        id.read_scoped()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const _: () = {
-    use core::mem::{align_of, size_of};
-    assert!(size_of::<RemoteId<()>>() == 24);
-    assert!(align_of::<RemoteId<()>>() == 8);
+    assert!(core::mem::size_of::<RemoteId<()>>() == 32);
+    assert!(core::mem::align_of::<RemoteId<()>>() == 8);
+};
+
+#[cfg(target_arch = "wasm32")]
+const _: () = {
+    assert!(core::mem::size_of::<RemoteId<()>>() == 24);
+    assert!(core::mem::align_of::<RemoteId<()>>() == 8);
 };
 
 #[cfg(test)]
 mod tests {
     use super::{CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId, RemoteTextError};
+    use crate::EntityKind;
 
     #[test]
     fn i64_extremes_round_trip_without_f64() {
@@ -148,7 +258,7 @@ mod tests {
         let cap = CodecCap::new();
         let int = cap.remote_i64::<()>(1);
         let text = cap.remote_text::<()>("1").unwrap();
-        let scoped = cap.remote_scoped::<()>(7, 1);
+        let scoped = cap.remote_scoped::<()>(EntityKind(7), 7, 1);
         assert!(int != text);
         assert!(int != scoped);
         assert!(text != scoped);
@@ -157,10 +267,12 @@ mod tests {
     #[test]
     fn scoped_eq_needs_both_fields() {
         let cap = CodecCap::new();
-        let id = cap.remote_scoped::<()>(7, 1);
-        assert!(id == cap.remote_scoped::<()>(7, 1));
-        assert!(id != cap.remote_scoped::<()>(8, 1));
-        assert!(id != cap.remote_scoped::<()>(7, 2));
+        let kind = EntityKind(1);
+        let id = cap.remote_scoped::<()>(kind, 7, 1);
+        assert!(id == cap.remote_scoped::<()>(kind, 7, 1));
+        assert!(id != cap.remote_scoped::<()>(EntityKind(2), 7, 1));
+        assert!(id != cap.remote_scoped::<()>(kind, 8, 1));
+        assert!(id != cap.remote_scoped::<()>(kind, 7, 2));
     }
 
     #[test]

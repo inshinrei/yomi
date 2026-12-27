@@ -127,6 +127,7 @@ name = "yomi-id"
 version = "0.0.0"
 dependencies = [
  "compact_str",
+ "hashbrown",
 ]
 
 [[package]]
@@ -153,6 +154,9 @@ version = "0.0.0"
 [[package]]
 name = "yomi-sim"
 version = "0.0.0"
+dependencies = [
+ "yomi-id",
+]
 
 [[package]]
 name = "yomi-storage"

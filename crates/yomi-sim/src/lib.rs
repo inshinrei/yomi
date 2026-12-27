@@ -12,4 +12,7 @@ pub use types::{
 mod layout;
 
 #[cfg(test)]
+mod id_race;
+
+#[cfg(test)]
 mod tests;
