@@ -1,6 +1,10 @@
 mod lex;
+mod manifest;
 mod mint;
 mod parse;
+mod walk;
+
+pub(crate) use manifest::harness_hits;
 
 use lex::{boundary_after, boundary_before};
 use std::collections::BTreeMap;

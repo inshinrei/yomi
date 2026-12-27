@@ -51,6 +51,10 @@ fn rust_source(path: &str) -> bool {
         })
 }
 
+fn cargo_manifest(path: &str) -> bool {
+    path == "Cargo.toml" || path.ends_with("/Cargo.toml")
+}
+
 #[allow(clippy::disallowed_methods)]
 fn repo_hits(root: &Path) -> Result<Vec<String>, String> {
     let paths = source_paths(root)?;
@@ -67,6 +71,21 @@ fn repo_hits(root: &Path) -> Result<Vec<String>, String> {
         .map(|(rel, bytes)| (rel.as_str(), bytes.as_slice()))
         .collect();
     Ok(hits_in(&view))
+}
+
+#[allow(clippy::disallowed_methods)]
+fn repo_manifest_hits(root: &Path) -> Result<Vec<String>, String> {
+    let paths = source_paths(root)?;
+    let mut hits = Vec::new();
+    for rel in paths {
+        if !cargo_manifest(&rel) {
+            continue;
+        }
+        let bytes = fs::read(root.join(&rel)).map_err(|err| format!("{rel}: {err}"))?;
+        let text = String::from_utf8(bytes).map_err(|err| format!("{rel}: {err}"))?;
+        hits.extend(scan::harness_hits(&rel, &text));
+    }
+    Ok(hits)
 }
 
 #[test]
@@ -346,6 +365,42 @@ fn untracked_rust_file_is_scanned() -> Result<(), String> {
 fn this_repo_holds_remote_id_at_the_wire_crates() -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let hits = repo_hits(&root)?;
+    if hits.is_empty() {
+        Ok(())
+    } else {
+        Err(hits.join("\n"))
+    }
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn untracked_manifest_is_scanned() -> Result<(), String> {
+    let root =
+        std::env::temp_dir().join(format!("yomi-remote-hold-manifest-{}", std::process::id()));
+    let _wipe = Wipe(&root);
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("crates/yomi-core")).map_err(|err| err.to_string())?;
+    git(&root, &["init"])?;
+    fs::write(
+        root.join("crates/yomi-core/Cargo.toml"),
+        "[dependencies]\nyomi-id = { features = [\"race-harness\"] }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let hits = repo_manifest_hits(&root)?;
+    if hits
+        .iter()
+        .any(|hit| hit == "crates/yomi-core/Cargo.toml: race-harness on yomi-id")
+    {
+        Ok(())
+    } else {
+        Err(format!("untracked manifest should fail: {hits:?}"))
+    }
+}
+
+#[test]
+fn this_repo_keeps_race_harness_on_dev_deps() -> Result<(), String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let hits = repo_manifest_hits(&root)?;
     if hits.is_empty() {
         Ok(())
     } else {
