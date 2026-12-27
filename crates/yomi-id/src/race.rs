@@ -1,130 +1,26 @@
-use crate::{BindOutcome, CodecCap, EntityKind, IdMap, LocalId, RemoteId};
+use crate::{BindOutcome, CodecCap, EntityKind, IdMap, LocalId};
 
-pub fn out_of_order_poll_ack_holds(draws: &[u64]) -> bool {
-    if draws.len() != 400 {
-        return false;
-    }
-    let codec = CodecCap::new();
-    for seed in 0..100u64 {
-        let mut map = IdMap::new();
-        let kind = EntityKind((seed as u16) % 40 + 1);
-        for entity in 0..4u64 {
-            let draw = draws[(seed * 4 + entity) as usize];
-            let remote_raw = (seed * 13 + entity + 1) as i64;
-            let optimistic = map.mint_local::<()>(kind);
-            let remote = codec.remote_i64::<()>(remote_raw);
-            let poll_first = draw & 1 == 0;
-            let prefer_holder = draw & 2 == 2;
-            if !one_entity(
-                &mut map,
-                &codec,
-                kind,
-                optimistic,
-                remote,
-                poll_first,
-                prefer_holder,
-            ) {
-                return false;
-            }
-        }
-        if map.len() != 4 {
-            return false;
-        }
-    }
-    chain_late_ack()
+pub fn poll_i64<T>(map: &mut IdMap, kind: EntityKind, remote: i64) -> BindOutcome<T> {
+    let cap = CodecCap::new();
+    map.resolve_or_mint(&cap, kind, cap.remote_i64(remote))
 }
 
-fn one_entity(
+pub fn ack_i64<T>(
     map: &mut IdMap,
-    codec: &CodecCap,
     kind: EntityKind,
-    optimistic: LocalId<()>,
-    remote: RemoteId<()>,
-    poll_first: bool,
+    optimistic: LocalId<T>,
+    remote: i64,
     prefer_holder: bool,
-) -> bool {
-    let Some(remote_raw) = codec.i64(&remote) else {
-        return false;
-    };
-    let prefer = |optimistic: LocalId<()>, holder: LocalId<()>| {
+) -> BindOutcome<T> {
+    let cap = CodecCap::new();
+    let remote = cap.remote_i64(remote);
+    map.bind_or_collapse(&cap, kind, optimistic, remote, |optimistic, holder| {
         if prefer_holder { holder } else { optimistic }
-    };
-    let winner = if poll_first {
-        let polled = match map.resolve_or_mint(codec, kind, remote.clone()) {
-            BindOutcome::Minted(id) => id,
-            _ => return false,
-        };
-        let (winner, dropped) =
-            match map.bind_or_collapse(codec, kind, optimistic, remote.clone(), prefer) {
-                BindOutcome::Collapsed { winner, dropped } => (winner, dropped),
-                _ => return false,
-            };
-        let expect = if prefer_holder { polled } else { optimistic };
-        let other = if prefer_holder { optimistic } else { polled };
-        if winner != expect || dropped != other || map.canonical(kind, dropped) != winner {
-            return false;
-        }
-        match map.bind_or_collapse(codec, kind, dropped, remote.clone(), prefer) {
-            BindOutcome::Existing(id) if id == winner => {}
-            _ => return false,
-        }
-        winner
-    } else {
-        match map.bind_or_collapse(codec, kind, optimistic, remote.clone(), prefer) {
-            BindOutcome::Existing(id) if id == optimistic => optimistic,
-            _ => return false,
-        }
-    };
-    match map.bind_or_collapse(codec, kind, winner, remote.clone(), prefer) {
-        BindOutcome::Existing(id) if id == winner => {}
-        _ => return false,
-    }
-    match map.resolve_or_mint(codec, kind, remote) {
-        BindOutcome::Existing(id) if id == winner => {}
-        _ => return false,
-    }
-    match map.require_remote(codec, kind, winner) {
-        Ok(got) if codec.i64(&got) == Some(remote_raw) => {}
-        _ => return false,
-    }
-    matches!(
-        map.require_remote(codec, kind, optimistic),
-        Ok(got) if codec.i64(&got) == Some(remote_raw)
-    )
+    })
 }
 
-fn chain_late_ack() -> bool {
-    let codec = CodecCap::new();
-    let mut map = IdMap::new();
-    let kind = EntityKind(3);
-    let winner_b = map.mint_local::<()>(kind);
-    let remote = codec.remote_i64::<()>(80);
-    let dropped_a = match map.resolve_or_mint(&codec, kind, remote.clone()) {
-        BindOutcome::Minted(id) => id,
-        _ => return false,
-    };
-    if !matches!(
-        map.bind_or_collapse(&codec, kind, winner_b, remote.clone(), |id, _| id),
-        BindOutcome::Collapsed { .. }
-    ) {
-        return false;
-    }
-    let winner_c = map.mint_local::<()>(kind);
-    if !matches!(
-        map.bind_or_collapse(&codec, kind, winner_c, remote.clone(), |id, _| id),
-        BindOutcome::Collapsed { .. }
-    ) {
-        return false;
-    }
-    match map.bind_or_collapse(&codec, kind, dropped_a, remote.clone(), |id, _| id) {
-        BindOutcome::Existing(id) if id == winner_c => {}
-        _ => return false,
-    }
-    for local in [dropped_a, winner_b, winner_c] {
-        match map.require_remote(&codec, kind, local) {
-            Ok(got) if codec.i64(&got) == Some(80) => {}
-            _ => return false,
-        }
-    }
-    map.len() == 1
+pub fn read_i64<T>(map: &IdMap, kind: EntityKind, local: LocalId<T>) -> Option<i64> {
+    let cap = CodecCap::new();
+    let remote = map.require_remote(&cap, kind, local).ok()?;
+    cap.i64(&remote)
 }

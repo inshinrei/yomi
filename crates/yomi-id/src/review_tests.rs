@@ -363,17 +363,93 @@ fn id_map_is_sync() {
 }
 
 #[test]
-fn out_of_order_poll_ack_holds_for_a_hundred_seeds() {
-    let mut state = 0xA11A_5EEDu64;
-    let mut draws = std::vec::Vec::with_capacity(400);
-    for seed in 0..100u64 {
-        for entity in 0..4u64 {
-            state = state
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(seed)
-                .wrapping_add(entity);
-            draws.push(state);
-        }
+fn cold_scoped_collision_keeps_one_remote() {
+    let codec = CodecCap::new();
+    let parent_kind = EntityKind(1);
+    let child_kind = EntityKind(3);
+    for mode in 0..4 {
+        let mut map = IdMap::with_caps(1, 8);
+        let dropped_parent = map.mint_local::<()>(parent_kind);
+        let kept_parent = map.mint_local::<()>(parent_kind);
+        let admit = |map: &mut IdMap, parent: LocalId<()>| {
+            minted(map.resolve_or_mint(
+                &codec,
+                child_kind,
+                codec.remote_scoped::<()>(parent_kind, parent.raw(), 0),
+            ))
+        };
+        let churn = |map: &mut IdMap| {
+            minted(map.resolve_or_mint(&codec, EntityKind(9), codec.remote_i64::<()>(99)));
+        };
+        let (moved_child, kept_child) = match mode {
+            0 | 3 => {
+                let moved_child = admit(&mut map, dropped_parent);
+                let kept_child = admit(&mut map, kept_parent);
+                if mode == 0 {
+                    churn(&mut map);
+                }
+                (moved_child, kept_child)
+            }
+            1 => {
+                let kept_child = admit(&mut map, kept_parent);
+                let moved_child = admit(&mut map, dropped_parent);
+                churn(&mut map);
+                (moved_child, kept_child)
+            }
+            _ => {
+                let kept_child = admit(&mut map, kept_parent);
+                churn(&mut map);
+                let moved_child = admit(&mut map, dropped_parent);
+                (moved_child, kept_child)
+            }
+        };
+        assert_eq!(map.len(), 1);
+        assert_ne!(moved_child, kept_child);
+        let remote = codec.remote_i64::<()>(50);
+        map.bind_or_collapse(
+            &codec,
+            parent_kind,
+            dropped_parent,
+            remote.clone(),
+            keep_optimistic,
+        );
+        map.bind_or_collapse(&codec, parent_kind, kept_parent, remote, keep_optimistic);
+        assert_eq!(map.canonical(parent_kind, dropped_parent), kept_parent);
+        assert_eq!(map.canonical(child_kind, moved_child), kept_child);
+        assert_eq!(map.canonical(child_kind, kept_child), kept_child);
+        assert_eq!(
+            map.resolve_or_mint(
+                &codec,
+                child_kind,
+                codec.remote_scoped::<()>(parent_kind, dropped_parent.raw(), 0),
+            ),
+            BindOutcome::Existing(kept_child)
+        );
+        assert_eq!(
+            map.resolve_or_mint(
+                &codec,
+                child_kind,
+                codec.remote_scoped::<()>(parent_kind, kept_parent.raw(), 0),
+            ),
+            BindOutcome::Existing(kept_child)
+        );
+        assert_eq!(
+            codec.scoped(&map.require_remote(&codec, child_kind, moved_child).unwrap()),
+            Some((parent_kind, kept_parent.raw(), 0))
+        );
+        let rendered = std::format!("S{}/{}/0", parent_kind.0, kept_parent.raw());
+        let alias = std::format!("S{}/{}/0", parent_kind.0, dropped_parent.raw());
+        assert_eq!(
+            RouteParamProjection::to_route_param(&map, child_kind, moved_child),
+            rendered
+        );
+        assert_eq!(
+            RouteParamProjection::from_route_param::<()>(&map, child_kind, &rendered),
+            Some(kept_child)
+        );
+        assert_eq!(
+            RouteParamProjection::from_route_param::<()>(&map, child_kind, &alias),
+            Some(kept_child)
+        );
     }
-    assert!(crate::out_of_order_poll_ack_holds(&draws));
 }

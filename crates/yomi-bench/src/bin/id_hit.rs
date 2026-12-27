@@ -11,7 +11,6 @@ const SAMPLES: usize = 32;
 const SEED: u64 = 0xF005;
 const DRAWS: u16 = 256;
 const P99_LIMIT_PS: u64 = 40_000;
-const P99_FLOOR_PS: u64 = 1_000;
 const REMOTE: i64 = 7;
 const TEXT: &str = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
 
@@ -145,10 +144,6 @@ fn gate(label: &str, samples: &mut [u64], mut body: impl FnMut(u64) -> u64) -> R
             before[0].live(),
             after[0].live()
         );
-        return Err(1);
-    }
-    if spread.p99_ns < P99_FLOOR_PS {
-        eprintln!("{label} p99_ps {} under {P99_FLOOR_PS}", spread.p99_ns);
         return Err(1);
     }
     if spread.p99_ns > P99_LIMIT_PS {

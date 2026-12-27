@@ -152,6 +152,7 @@ impl IdMap {
     /// A local that was never minted stays unbound.
     /// A new remote on a bound local replaces the previous remote.
     /// After the alias ring drops a collapse, that dropped id resolves as itself.
+    /// A pair that has left the cold ring is a miss, and the next resolve mints a new local.
     pub fn bind_or_collapse<T>(
         &mut self,
         _cap: &CodecCap,

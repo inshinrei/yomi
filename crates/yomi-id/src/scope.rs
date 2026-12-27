@@ -59,10 +59,7 @@ impl IdMap {
                 parent_local: winner,
                 id,
             };
-            if let Some(existing) = self.find_remote(child_kind, &new_remote)
-                && existing != index
-            {
-                let winner_local = self.slots[existing as usize].local;
+            if let Some(winner_local) = colliding_local(self, child_kind, &new_remote, None) {
                 self.detach(index);
                 alias::remember(self, child_kind, dropped_local, winner_local);
                 queue.push((child_kind, dropped_local, winner_local));
@@ -105,15 +102,7 @@ impl IdMap {
                 parent_local: winner,
                 id,
             };
-            let winner_local = if let Some(existing) = self.find_remote(child_kind, &new_remote) {
-                Some(self.slots[existing as usize].local)
-            } else {
-                self.cold
-                    .iter()
-                    .take(index)
-                    .find(|item| item.kind == child_kind && item.remote == new_remote)
-                    .map(|item| item.local)
-            };
+            let winner_local = colliding_local(self, child_kind, &new_remote, Some(index));
             if let Some(winner_local) = winner_local {
                 let Some(item) = self.cold.remove(index) else {
                     break;
@@ -127,6 +116,24 @@ impl IdMap {
             index += 1;
         }
     }
+}
+
+fn colliding_local(
+    map: &IdMap,
+    child_kind: u16,
+    remote: &RemoteRaw,
+    skip_cold: Option<usize>,
+) -> Option<u64> {
+    if let Some(index) = map.find_remote(child_kind, remote) {
+        return Some(map.slots[index as usize].local);
+    }
+    map.cold.iter().enumerate().find_map(|(index, item)| {
+        if Some(index) != skip_cold && item.kind == child_kind && &item.remote == remote {
+            Some(item.local)
+        } else {
+            None
+        }
+    })
 }
 
 fn scoped_parent_id(item: &Cold, kind: u16, dropped: u64) -> Option<i64> {
