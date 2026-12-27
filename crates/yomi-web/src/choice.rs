@@ -225,6 +225,9 @@ pub(crate) fn install_probe(fail: InstallFail) -> Result<Probe, StorageError> {
         | InstallFail::FilesInUse
         | InstallFail::DirectoryInUse
         | InstallFail::Paused => Ok(Probe::Failed(ProbeFail::Busy)),
+        // NotSupported means the caller is not a dedicated worker, or the
+        // sync access handle API is missing. Safari Private is a different
+        // error: NotAllowedError or SecurityError, classified as Other.
         InstallFail::ConfigurationMismatch | InstallFail::NotSupported => Err(StorageError::Io),
         InstallFail::Other => Ok(Probe::Failed(ProbeFail::Unavailable)),
     }

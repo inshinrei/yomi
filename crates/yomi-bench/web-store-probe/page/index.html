@@ -48,6 +48,12 @@ function client(worker) {
 
 try {
   const lines = ["isolated " + crossOriginIsolated];
+  if (new URLSearchParams(location.search).get("restart") === "1") {
+    const reader = await connect();
+    lines.push(await reader.ask("restart", ""));
+    reader.worker.terminate();
+    out.textContent = lines.join("\n");
+  } else {
   const scenario = await connect();
   lines.push(await scenario.ask("scenario", ""));
   scenario.worker.terminate();
@@ -56,6 +62,7 @@ try {
   lines.push(await holder.ask("hold", "shared"));
   const contender = await connect();
   lines.push(await contender.ask("contend", "shared"));
+  lines.push(await contender.ask("contend-only", "shared"));
   contender.worker.terminate();
   lines.push(await holder.ask("release", ""));
   holder.worker.terminate();
@@ -64,6 +71,7 @@ try {
   lines.push(await reader.ask("read", "shared"));
   reader.worker.terminate();
   out.textContent = lines.join("\n");
+  }
 } catch (err) {
   out.textContent = "fail page " + (err && err.message ? err.message : err);
 }

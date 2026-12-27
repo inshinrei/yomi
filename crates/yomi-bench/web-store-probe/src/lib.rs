@@ -31,7 +31,9 @@ async fn dispatch(cmd: &str, profile: &str) -> String {
         "hold" => hold(profile).await,
         "release" => release(),
         "contend" => contend(profile).await,
+        "contend-only" => contend_only(profile).await,
         "read" => read_back(profile).await,
+        "restart" => restart().await,
         _ => format!("fail command {cmd}"),
     }
 }
@@ -116,8 +118,8 @@ async fn scenario() -> String {
     if let Err(err) = prepare(&mut bench) {
         return format!("fail migrate bench {err:?}");
     }
-    let mut max_ms = 0.0;
-    for batch in 0..7u64 {
+    let mut samples = Vec::with_capacity(100);
+    for batch in 0..100u64 {
         let start = js_sys::Date::now();
         let wrote = bench.write_tx(|tx| {
             for offset in 1..=500u64 {
@@ -130,12 +132,13 @@ async fn scenario() -> String {
         if let Err(err) = wrote {
             return format!("fail bench write {err:?}");
         }
-        if elapsed > max_ms {
-            max_ms = elapsed;
-        }
+        samples.push(elapsed);
     }
+    let Some(p99) = percentile_ms(&samples, 99) else {
+        return "fail bench p99".to_string();
+    };
     let _ = bench.quiesce(5_000);
-    format!("ok persistent max_ms {max_ms:.3}")
+    format!("ok persistent p99_ms {p99:.3} n {}", samples.len())
 }
 
 async fn hold(profile: &str) -> String {
@@ -179,6 +182,51 @@ async fn contend(profile: &str) -> String {
     }
 }
 
+async fn contend_only(profile: &str) -> String {
+    match open_intent(profile, Intent::SahpoolOnly).await {
+        Err(StorageError::BusyTimeout) => "busy only".to_string(),
+        Ok(mut store) => {
+            let mode = store.durability_mode();
+            let _ = store.quiesce(1_000);
+            format!("fail contend only opened {mode:?}")
+        }
+        Err(err) => format!("fail contend only {err:?}"),
+    }
+}
+
+async fn restart() -> String {
+    let first = match persisted("accta", 111).await {
+        Ok(mode) => mode,
+        Err(err) => return format!("fail restart accta {err}"),
+    };
+    let second = match persisted("acctb", 222).await {
+        Ok(mode) => mode,
+        Err(err) => return format!("fail restart acctb {err}"),
+    };
+    format!("restart 111 {first:?} 222 {second:?}")
+}
+
+async fn persisted(profile: &str, remote: i64) -> Result<DurabilityMode, String> {
+    let mut store = open_profile(profile)
+        .await
+        .map_err(|err| format!("{err:?}"))?;
+    let mode = store.durability_mode();
+    if mode != DurabilityMode::Persistent {
+        let _ = store.quiesce(1_000);
+        return Err(format!("{mode:?}"));
+    }
+    if let Err(err) = prepare(&mut store) {
+        let _ = store.quiesce(1_000);
+        return Err(format!("migrate {err:?}"));
+    }
+    let row = read_remote(&store, 1);
+    let _ = store.quiesce(5_000);
+    match row {
+        Ok(Some(found)) if found == remote => Ok(mode),
+        other => Err(format!("{other:?}")),
+    }
+}
+
 async fn read_back(profile: &str) -> String {
     let mut store = match open_profile(profile).await {
         Ok(store) => store,
@@ -197,9 +245,39 @@ async fn read_back(profile: &str) -> String {
 }
 
 async fn open_profile(profile: &str) -> Result<WebStore, StorageError> {
+    open_intent(profile, Intent::SahpoolOrEphemeral).await
+}
+
+async fn open_intent(profile: &str, intent: Intent) -> Result<WebStore, StorageError> {
     let profile = ProfileId::new(profile)?;
-    let request = OpenRequest::try_new(profile, SCHEMA_VERSION, Intent::SahpoolOrEphemeral)?;
+    let request = OpenRequest::try_new(profile, SCHEMA_VERSION, intent)?;
     WebStore::open(&request).await
+}
+
+fn percentile_ms(samples: &[f64], pct: u128) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut ordered = samples.to_vec();
+    ordered.sort_by(f64::total_cmp);
+    let index = order_index(ordered.len(), pct, 100)?;
+    ordered.get(index).copied()
+}
+
+fn order_index(n: usize, numer: u128, denom: u128) -> Option<usize> {
+    if denom == 0 {
+        return None;
+    }
+    let width = u128::try_from(n).ok()?;
+    if width == 0 {
+        return None;
+    }
+    let product = numer.checked_mul(width)?;
+    let span = denom.checked_sub(1)?;
+    let ceil_div = product.checked_add(span)?.checked_div(denom)?;
+    let raw = ceil_div.saturating_sub(1);
+    let last = width - 1;
+    usize::try_from(raw.min(last)).ok()
 }
 
 fn prepare(store: &mut WebStore) -> Result<(), StorageError> {
