@@ -1,8 +1,8 @@
 use yomi_storage::{DurabilityMode, StorageError, USER_VERSION_LIMIT};
 
 use super::choice::{
-    Backend, InstallFail, Intent, OpenRequest, Probe, ProbeFail, ProfileId, Refusal, install_probe,
-    map_sqlite_code, select,
+    Backend, InstallFail, Intent, OpenRequest, Probe, ProbeFail, ProfileId, Refusal, classify_opfs,
+    install_probe, map_sqlite_code, select,
 };
 
 fn request(intent: Intent) -> OpenRequest {
@@ -102,7 +102,8 @@ fn backend_owns_durability_and_journal() {
     assert_eq!(Backend::Sahpool.durability(), DurabilityMode::Persistent);
     assert_eq!(
         Backend::Memory.durability(),
-        DurabilityMode::EphemeralFallback
+        DurabilityMode::EphemeralFallback,
+        "ephemeral fallback is the sqlite memory vfs"
     );
     assert_eq!(Backend::Sahpool.journal_mode(), "DELETE");
     assert_eq!(Backend::Sahpool.synchronous(), "NORMAL");
@@ -263,7 +264,69 @@ fn opfs_wl_feature_does_not_publish_a_backend() {
 }
 
 #[test]
-fn names_stay_on_the_published_pool() {
-    assert_eq!(super::choice::VFS_NAME, "opfs-sahpool");
+fn each_profile_names_its_own_pool() {
+    let profile = ProfileId::new("accta").unwrap();
+    assert_eq!(profile.directory(), "yomi-accta");
+    assert_eq!(profile.vfs_name(), profile.directory());
     assert_eq!(super::choice::DB_NAME, "yomi.db");
+}
+
+#[test]
+fn configuration_and_unsupported_stop_before_memory() {
+    for fail in [
+        InstallFail::ConfigurationMismatch,
+        InstallFail::NotSupported,
+    ] {
+        assert_eq!(
+            boot(Intent::SahpoolOrEphemeral, fail),
+            Err(StorageError::Io),
+            "{fail:?}"
+        );
+        assert_eq!(
+            boot(Intent::SahpoolOnly, fail),
+            Err(StorageError::Io),
+            "{fail:?}"
+        );
+    }
+}
+
+#[test]
+fn access_handle_contention_is_busy_and_quota_is_not() {
+    let held = "NoModificationAllowedError: Access Handles cannot be created if there is another open Access Handle";
+    assert_eq!(classify_opfs(held), InstallFail::Busy);
+    assert_eq!(
+        boot(Intent::SahpoolOrEphemeral, classify_opfs(held)),
+        Err(StorageError::BusyTimeout)
+    );
+    assert_eq!(
+        boot(Intent::SahpoolOnly, classify_opfs(held)),
+        Err(StorageError::BusyTimeout)
+    );
+    assert_eq!(
+        classify_opfs("Access Handles cannot be created"),
+        InstallFail::Busy
+    );
+    assert_eq!(
+        classify_opfs("NotAllowedError: Access Handle blocked"),
+        InstallFail::Other
+    );
+    assert_eq!(
+        classify_opfs("SecurityError: The operation is insecure"),
+        InstallFail::Other
+    );
+    assert_eq!(
+        classify_opfs("QuotaExceededError: quota"),
+        InstallFail::OutOfMemory
+    );
+    assert_eq!(
+        boot(
+            Intent::SahpoolOrEphemeral,
+            classify_opfs("QuotaExceededError: quota")
+        ),
+        Err(StorageError::QuotaExceeded)
+    );
+    assert_eq!(
+        boot(Intent::SahpoolOrEphemeral, InstallFail::Other),
+        Ok(Backend::Memory)
+    );
 }

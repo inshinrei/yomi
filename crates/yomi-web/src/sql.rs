@@ -1,31 +1,12 @@
 use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
-use yomi_storage::{IdRead, IdRow, IdWrite, RemoteKey, RemoteShape, StorageError};
+use yomi_storage::{
+    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, RemoteKey, SELECT_BY_LOCAL,
+    SELECT_BY_REMOTE, StorageError, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+};
 
 use crate::choice::map_sqlite_code;
-
-const SELECT_BY_LOCAL: &str = "\
-SELECT shape, parent_kind, parent_local, remote_int, remote_text
-FROM id_map
-WHERE kind = ?1 AND local = ?2";
-
-const SELECT_BY_REMOTE: &str = "\
-SELECT local
-FROM id_map
-WHERE kind = ?1
-    AND shape = ?2
-    AND parent_kind = ?3
-    AND parent_local = ?4
-    AND remote_int = ?5
-    AND remote_text = ?6";
-
-const INSERT_SQL: &str = "\
-INSERT INTO id_map (
-    kind, local, shape, parent_kind, parent_local, remote_int, remote_text
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-
-const DELETE_SQL: &str = "DELETE FROM id_map WHERE kind = ?1 AND local = ?2";
 
 pub(crate) fn map_err(err: rusqlite::Error) -> StorageError {
     match err {
@@ -44,41 +25,8 @@ fn map_row_err(err: rusqlite::Error) -> StorageError {
 }
 
 pub(crate) fn read_user_version(conn: &Connection) -> Result<i64, StorageError> {
-    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+    conn.query_row(USER_VERSION_PRAGMA, [], |row| row.get(0))
         .map_err(map_err)
-}
-
-pub(crate) fn put_u64(value: u64) -> i64 {
-    value as i64
-}
-
-pub(crate) fn take_u64(value: i64) -> u64 {
-    value as u64
-}
-
-pub(crate) fn pragma_assign(name: &str, value: u64) -> String {
-    let mut sql = String::from("PRAGMA ");
-    sql.push_str(name);
-    sql.push_str(" = ");
-    push_digits(&mut sql, value);
-    sql
-}
-
-fn push_digits(out: &mut String, mut value: u64) {
-    let mut digits = [0u8; 20];
-    let mut index = digits.len();
-    loop {
-        index -= 1;
-        digits[index] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    while index < digits.len() {
-        out.push(char::from(digits[index]));
-        index += 1;
-    }
 }
 
 struct RawRow {
@@ -133,12 +81,7 @@ fn fetch_remote(stmt: &mut Statement<'_>, key: &RemoteKey) -> Result<Option<u64>
 
 impl RawRow {
     fn into_row(self, kind: u16, local: u64) -> Result<IdRow, StorageError> {
-        let shape = match self.shape {
-            1 => RemoteShape::Int64,
-            2 => RemoteShape::Text,
-            3 => RemoteShape::Scoped,
-            _ => return Err(StorageError::Corrupt),
-        };
+        let shape = remote_shape(self.shape)?;
         let parent_kind = u16::try_from(self.parent_kind).map_err(|_| StorageError::Corrupt)?;
         let row = IdRow {
             kind,
@@ -192,8 +135,8 @@ impl<'conn> Writer<'conn> {
         Ok(Self {
             local: conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?,
             remote: conn.prepare_cached(SELECT_BY_REMOTE).map_err(map_err)?,
-            insert: conn.prepare_cached(INSERT_SQL).map_err(map_err)?,
-            delete: conn.prepare_cached(DELETE_SQL).map_err(map_err)?,
+            insert: conn.prepare_cached(INSERT_ID_SQL).map_err(map_err)?,
+            delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
         })
     }
 }

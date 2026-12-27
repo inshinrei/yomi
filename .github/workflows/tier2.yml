@@ -43,6 +43,16 @@ jobs:
         run: bash scripts/wasm-gate.sh
       - name: sqlite wasm size
         run: bash scripts/wasm-sqlite-gate.sh
+      - name: install chromium
+        run: |
+          set -euo pipefail
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v google-chrome-stable >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+            sudo apt-get update
+            sudo apt-get install -y /tmp/chrome.deb
+          fi
+      - name: web store probe
+        run: bash scripts/web-store-probe.sh
 
   miri:
     runs-on: ubuntu-latest

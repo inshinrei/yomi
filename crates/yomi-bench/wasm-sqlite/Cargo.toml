@@ -24,4 +24,5 @@ sqlite-wasm-rs = { version = "=0.7.1", default-features = false, features = [
 sqlite-wasm-vfs = { version = "=0.3.1", default-features = false, features = [
     "sahpool",
 ] }
+yomi-storage = { path = "../../yomi-storage" }
 yomi-web = { path = "../../yomi-web" }

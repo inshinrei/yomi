@@ -1,18 +1,22 @@
 use rusqlite::{Connection, OpenFlags};
 use yomi_storage::{StorageError, USER_VERSION_LIMIT};
 
-use crate::choice::{Backend, DB_NAME, VFS_NAME};
+use crate::choice::{Backend, DB_NAME};
 use crate::sql::{map_err, read_user_version};
 
 fn open_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
 }
 
-pub(crate) fn open_connection(backend: Backend, current: u32) -> Result<Connection, StorageError> {
+pub(crate) fn open_connection(
+    backend: Backend,
+    vfs: &str,
+    current: u32,
+) -> Result<Connection, StorageError> {
     let flags = open_flags();
     let conn = match backend {
         Backend::Sahpool => {
-            Connection::open_with_flags_and_vfs(DB_NAME, flags, VFS_NAME).map_err(map_err)?
+            Connection::open_with_flags_and_vfs(DB_NAME, flags, vfs).map_err(map_err)?
         }
         Backend::Memory => Connection::open_in_memory_with_flags(flags).map_err(map_err)?,
     };

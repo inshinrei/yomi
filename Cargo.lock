@@ -388,12 +388,23 @@ dependencies = [
  "rusqlite",
  "sqlite-wasm-rs",
  "sqlite-wasm-vfs",
+ "yomi-storage",
  "yomi-web",
 ]
 
 [[package]]
 name = "wasm-stub"
 version = "0.0.0"
+
+[[package]]
+name = "web-store-probe"
+version = "0.0.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "yomi-storage",
+ "yomi-web",
+]
 
 [[package]]
 name = "web-sys"

@@ -2,8 +2,6 @@ use yomi_storage::{DurabilityMode, StorageError, USER_VERSION_LIMIT};
 
 pub const PROFILE_MAX_BYTES: usize = 64;
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) const VFS_NAME: &str = "opfs-sahpool";
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const DB_NAME: &str = "yomi.db";
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -68,6 +66,8 @@ pub(crate) enum InstallFail {
     FilesInUse,
     DirectoryInUse,
     Paused,
+    ConfigurationMismatch,
+    NotSupported,
     Other,
 }
 
@@ -114,6 +114,10 @@ impl ProfileId {
         let mut out = String::from("yomi-");
         out.push_str(&self.value);
         out
+    }
+
+    pub fn vfs_name(&self) -> String {
+        self.directory()
     }
 }
 
@@ -221,7 +225,23 @@ pub(crate) fn install_probe(fail: InstallFail) -> Result<Probe, StorageError> {
         | InstallFail::FilesInUse
         | InstallFail::DirectoryInUse
         | InstallFail::Paused => Ok(Probe::Failed(ProbeFail::Busy)),
+        InstallFail::ConfigurationMismatch | InstallFail::NotSupported => Err(StorageError::Io),
         InstallFail::Other => Ok(Probe::Failed(ProbeFail::Unavailable)),
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn classify_opfs(message: &str) -> InstallFail {
+    let name = match message.split_once(':') {
+        Some((name, _)) => name.trim(),
+        None => message.trim(),
+    };
+    match name {
+        "NoModificationAllowedError" => InstallFail::Busy,
+        "QuotaExceededError" => InstallFail::OutOfMemory,
+        "NotAllowedError" | "SecurityError" => InstallFail::Other,
+        _ if message.contains("Access Handle") => InstallFail::Busy,
+        _ => InstallFail::Other,
     }
 }
 

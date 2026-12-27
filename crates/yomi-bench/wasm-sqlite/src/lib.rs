@@ -13,5 +13,25 @@ fn keep_sqlite() {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn keep_web() {
+    let Ok(profile) = yomi_web::ProfileId::new("acct") else {
+        return;
+    };
+    let Ok(request) =
+        yomi_web::OpenRequest::try_new(profile, 1, yomi_web::Intent::SahpoolOrEphemeral)
+    else {
+        return;
+    };
+    std::mem::forget(yomi_web::WebStore::open(&request));
+    std::hint::black_box(yomi_storage::ID_MIGRATIONS[0].sql);
+    std::hint::black_box(yomi_storage::SELECT_BY_LOCAL);
+    std::hint::black_box(yomi_storage::INSERT_ID_SQL);
+    std::hint::black_box(yomi_storage::BEGIN_IMMEDIATE);
+    std::hint::black_box(yomi_storage::BEGIN_DEFERRED);
+    std::hint::black_box(yomi_storage::USER_VERSION_PRAGMA);
+}
+
+#[cfg(target_arch = "wasm32")]
 #[used]
-static KEEP_SQLITE: fn() = keep_sqlite;
+static KEEP_SQLITE: [fn(); 2] = [keep_sqlite, keep_web];
