@@ -12,8 +12,12 @@ mod schema;
 pub use error::{DurabilityMode, StorageError};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{IdRead, IdWrite, StoragePort};
-pub use row::{IdRow, RemoteKey, RemoteShape};
-pub use schema::{ID_MIGRATIONS, ID_TEXT_MAX_BYTES, SCHEMA_VERSION};
+pub use row::{IdRow, RemoteKey, RemoteShape, put_u64, remote_shape, take_u64};
+pub use schema::{
+    BEGIN_DEFERRED, BEGIN_IMMEDIATE, DELETE_ID_SQL, ID_MIGRATIONS, ID_TEXT_MAX_BYTES,
+    INSERT_ID_SQL, SCHEMA_VERSION, SELECT_BY_LOCAL, SELECT_BY_REMOTE, USER_VERSION_PRAGMA,
+    pragma_assign,
+};
 
 #[cfg(test)]
 mod plan_tests;

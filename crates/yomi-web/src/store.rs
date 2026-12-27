@@ -1,0 +1,271 @@
+use std::cell::Cell;
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+use rusqlite::Connection;
+use yomi_storage::{
+    BEGIN_DEFERRED, BEGIN_IMMEDIATE, DurabilityMode, Migration, MigrationPlan, PlanError,
+    StorageError, StoragePort, USER_VERSION_LIMIT, plan, pragma_assign,
+};
+
+use crate::choice::{Backend, Intent, OpenRequest, Probe, select};
+use crate::open_db::open_connection;
+use crate::probe::{Pool, PoolOpen, probe_pool};
+use crate::sql::{Reader, Writer, map_err, read_user_version};
+
+thread_local! {
+    static LIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+struct LiveGuard;
+
+impl LiveGuard {
+    fn acquire() -> Result<Self, StorageError> {
+        LIVE.with(|live| {
+            if live.replace(true) {
+                Err(StorageError::BusyTimeout)
+            } else {
+                Ok(Self)
+            }
+        })
+    }
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        LIVE.with(|live| live.set(false));
+    }
+}
+
+pub struct WebStore {
+    guard: Option<LiveGuard>,
+    pool: Option<Pool>,
+    conn: Option<Connection>,
+    backend: Backend,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl WebStore {
+    pub async fn open(request: &OpenRequest) -> Result<Self, StorageError> {
+        Self::open_probed(request, None).await
+    }
+
+    pub(crate) async fn open_probed(
+        request: &OpenRequest,
+        injected: Option<Probe>,
+    ) -> Result<Self, StorageError> {
+        let guard = LiveGuard::acquire()?;
+        let (backend, pool) = choose(request, injected).await?;
+        let vfs = request.profile().vfs_name();
+        let conn = match open_connection(backend, &vfs, request.current()) {
+            Ok(conn) => conn,
+            Err(err) => {
+                drop(pool);
+                return Err(err);
+            }
+        };
+        Ok(Self {
+            guard: Some(guard),
+            pool,
+            conn: Some(conn),
+            backend,
+            _thread: PhantomData,
+        })
+    }
+
+    fn shutdown(&mut self, deadline_ms: u64) -> Result<(), StorageError> {
+        let timed = self.apply_timeout(deadline_ms);
+        let closed = self.close_conn();
+        let paused = self.pause_pool();
+        self.guard.take();
+        timed.and(closed).and(paused)
+    }
+
+    fn apply_timeout(&self, deadline_ms: u64) -> Result<(), StorageError> {
+        let Some(conn) = self.conn.as_ref() else {
+            return Ok(());
+        };
+        let cap = u64::min(deadline_ms, u64::from(USER_VERSION_LIMIT));
+        let sql = pragma_assign("busy_timeout", cap);
+        conn.execute_batch(&sql).map_err(map_err)
+    }
+
+    fn close_conn(&mut self) -> Result<(), StorageError> {
+        let Some(conn) = self.conn.take() else {
+            return Ok(());
+        };
+        match conn.close() {
+            Ok(()) => Ok(()),
+            Err((conn, _)) => {
+                drop(conn);
+                Err(StorageError::Io)
+            }
+        }
+    }
+
+    fn pause_pool(&mut self) -> Result<(), StorageError> {
+        let Some(pool) = self.pool.take() else {
+            return Ok(());
+        };
+        let paused = pool.pause();
+        drop(pool);
+        paused
+    }
+}
+
+impl Drop for WebStore {
+    fn drop(&mut self) {
+        let _ = self.shutdown(0);
+    }
+}
+
+async fn choose(
+    request: &OpenRequest,
+    injected: Option<Probe>,
+) -> Result<(Backend, Option<Pool>), StorageError> {
+    let (probe, pool) = match request.intent() {
+        Intent::Ephemeral | Intent::OpfsWl => (Probe::NotRequired, None),
+        Intent::SahpoolOrEphemeral | Intent::SahpoolOnly => match injected {
+            Some(Probe::Failed(fail)) => (Probe::Failed(fail), None),
+            Some(Probe::Ready | Probe::NotRequired) => return Err(StorageError::Io),
+            None => match probe_pool(request.profile()).await? {
+                PoolOpen::Ready(pool) => (Probe::Ready, Some(pool)),
+                PoolOpen::Failed(fail) => (Probe::Failed(fail), None),
+            },
+        },
+    };
+    match select(request, probe) {
+        Ok(Backend::Sahpool) => Ok((Backend::Sahpool, pool)),
+        Ok(backend) => {
+            drop(pool);
+            Ok((backend, None))
+        }
+        Err(refusal) => {
+            drop(pool);
+            Err(refusal.storage_error())
+        }
+    }
+}
+
+impl StoragePort for WebStore {
+    fn durability_mode(&self) -> DurabilityMode {
+        self.backend.durability()
+    }
+
+    fn run_migrations(&mut self, current: u32, steps: &[Migration]) -> Result<(), StorageError> {
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StorageError::Closed);
+        };
+        let version = read_user_version(conn)?;
+        let disk = match u32::try_from(version) {
+            Ok(disk) if (0..=i64::from(USER_VERSION_LIMIT)).contains(&version) => disk,
+            _ => return Err(StorageError::Corrupt),
+        };
+        match plan(disk, current, steps).map_err(map_plan)? {
+            MigrationPlan::Current => Ok(()),
+            MigrationPlan::Apply(apply) => {
+                for step in apply {
+                    apply_step(conn, step)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn write_tx<R>(
+        &mut self,
+        body: impl FnOnce(&mut dyn yomi_storage::IdWrite) -> Result<R, StorageError>,
+    ) -> Result<R, StorageError> {
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StorageError::Closed);
+        };
+        in_tx(conn, BEGIN_IMMEDIATE, || {
+            let mut writer = Writer::prepare(conn)?;
+            body(&mut writer)
+        })
+    }
+
+    fn read_tx<R>(
+        &self,
+        body: impl FnOnce(&dyn yomi_storage::IdRead) -> Result<R, StorageError>,
+    ) -> Result<R, StorageError> {
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StorageError::Closed);
+        };
+        in_tx(conn, BEGIN_DEFERRED, || {
+            let reader = Reader::prepare(conn)?;
+            body(&reader)
+        })
+    }
+
+    fn quiesce(&mut self, deadline_ms: u64) -> Result<(), StorageError> {
+        self.shutdown(deadline_ms)
+    }
+}
+
+fn map_plan(err: PlanError) -> StorageError {
+    match err {
+        PlanError::TooNew { disk, supported } => StorageError::SchemaTooNew { disk, supported },
+        PlanError::Invalid => StorageError::Io,
+    }
+}
+
+fn apply_step(conn: &Connection, step: &Migration) -> Result<(), StorageError> {
+    let version = pragma_assign("user_version", u64::from(step.version));
+    in_tx(conn, BEGIN_IMMEDIATE, || {
+        conn.execute_batch(step.sql).map_err(map_err)?;
+        conn.execute_batch(&version).map_err(map_err)?;
+        Ok(())
+    })
+}
+
+fn in_tx<R>(
+    conn: &Connection,
+    begin: &str,
+    body: impl FnOnce() -> Result<R, StorageError>,
+) -> Result<R, StorageError> {
+    conn.execute_batch(begin).map_err(map_err)?;
+    let mut guard = TxGuard { conn, open: true };
+    let result = body();
+    finish(conn, &mut guard, result)
+}
+
+fn finish<R>(
+    conn: &Connection,
+    guard: &mut TxGuard<'_>,
+    result: Result<R, StorageError>,
+) -> Result<R, StorageError> {
+    match result {
+        Ok(value) => match conn.execute_batch("COMMIT") {
+            Ok(()) => {
+                guard.open = false;
+                Ok(value)
+            }
+            Err(err) => {
+                if conn.execute_batch("ROLLBACK").is_ok() {
+                    guard.open = false;
+                }
+                Err(map_err(err))
+            }
+        },
+        Err(err) => {
+            if conn.execute_batch("ROLLBACK").is_ok() {
+                guard.open = false;
+            }
+            Err(err)
+        }
+    }
+}
+
+struct TxGuard<'a> {
+    conn: &'a Connection,
+    open: bool,
+}
+
+impl Drop for TxGuard<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+}

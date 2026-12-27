@@ -56,6 +56,23 @@ impl RemoteKey {
     }
 }
 
+pub fn remote_shape(shape: i64) -> Result<RemoteShape, StorageError> {
+    match shape {
+        1 => Ok(RemoteShape::Int64),
+        2 => Ok(RemoteShape::Text),
+        3 => Ok(RemoteShape::Scoped),
+        _ => Err(StorageError::Corrupt),
+    }
+}
+
+pub fn put_u64(value: u64) -> i64 {
+    value as i64
+}
+
+pub fn take_u64(value: i64) -> u64 {
+    value as u64
+}
+
 fn canonical(
     shape: RemoteShape,
     parent_kind: u16,

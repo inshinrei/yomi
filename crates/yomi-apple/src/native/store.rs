@@ -2,12 +2,12 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use yomi_storage::{
-    DurabilityMode, Migration, MigrationPlan, PlanError, StorageError, StoragePort,
-    USER_VERSION_LIMIT, plan,
+    BEGIN_DEFERRED, BEGIN_IMMEDIATE, DurabilityMode, Migration, MigrationPlan, PlanError,
+    StorageError, StoragePort, USER_VERSION_LIMIT, plan, pragma_assign,
 };
 
 use super::open;
-use super::sql::{Reader, Writer, map_err, pragma_assign, read_user_version};
+use super::sql::{Reader, Writer, map_err, read_user_version};
 
 pub struct NativeStore {
     conn: Option<Connection>,
@@ -63,7 +63,7 @@ impl StoragePort for NativeStore {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);
         };
-        in_tx(conn, "BEGIN IMMEDIATE", || {
+        in_tx(conn, BEGIN_IMMEDIATE, || {
             let mut writer = Writer::prepare(conn)?;
             body(&mut writer)
         })
@@ -76,7 +76,7 @@ impl StoragePort for NativeStore {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);
         };
-        in_tx(conn, "BEGIN DEFERRED", || {
+        in_tx(conn, BEGIN_DEFERRED, || {
             let reader = Reader::prepare(conn)?;
             body(&reader)
         })
@@ -126,7 +126,7 @@ fn map_plan(err: PlanError) -> StorageError {
 
 fn apply_step(conn: &Connection, step: &Migration) -> Result<(), StorageError> {
     let version = pragma_assign("user_version", u64::from(step.version));
-    in_tx(conn, "BEGIN IMMEDIATE", || {
+    in_tx(conn, BEGIN_IMMEDIATE, || {
         conn.execute_batch(step.sql).map_err(map_err)?;
         conn.execute_batch(&version).map_err(map_err)?;
         Ok(())

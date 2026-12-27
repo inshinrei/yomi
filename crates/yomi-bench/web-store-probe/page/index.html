@@ -1,0 +1,70 @@
+<!doctype html>
+<pre id="out">running</pre>
+<script type="module">
+const out = document.querySelector("#out");
+
+function connect() {
+  const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("worker start")), 20000);
+    worker.onerror = (event) => {
+      clearTimeout(timer);
+      reject(new Error(event.message || "worker error"));
+    };
+    worker.onmessage = (event) => {
+      if (event.data !== "ready") {
+        return;
+      }
+      clearTimeout(timer);
+      resolve(client(worker));
+    };
+  });
+}
+
+function client(worker) {
+  let pending = null;
+  worker.onmessage = (event) => {
+    if (!pending) {
+      return;
+    }
+    const resolve = pending;
+    pending = null;
+    resolve(event.data);
+  };
+  return {
+    worker,
+    ask(cmd, profile) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("timeout " + cmd)), 120000);
+        pending = (report) => {
+          clearTimeout(timer);
+          resolve(report);
+        };
+        worker.postMessage([cmd, profile]);
+      });
+    },
+  };
+}
+
+try {
+  const lines = ["isolated " + crossOriginIsolated];
+  const scenario = await connect();
+  lines.push(await scenario.ask("scenario", ""));
+  scenario.worker.terminate();
+
+  const holder = await connect();
+  lines.push(await holder.ask("hold", "shared"));
+  const contender = await connect();
+  lines.push(await contender.ask("contend", "shared"));
+  contender.worker.terminate();
+  lines.push(await holder.ask("release", ""));
+  holder.worker.terminate();
+
+  const reader = await connect();
+  lines.push(await reader.ask("read", "shared"));
+  reader.worker.terminate();
+  out.textContent = lines.join("\n");
+} catch (err) {
+  out.textContent = "fail page " + (err && err.message ? err.message : err);
+}
+</script>

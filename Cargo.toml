@@ -10,7 +10,13 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = [".", "crates/*", "crates/yomi-bench/wasm-gate"]
+members = [
+    ".",
+    "crates/*",
+    "crates/yomi-bench/wasm-gate",
+    "crates/yomi-bench/wasm-sqlite",
+    "crates/yomi-bench/web-store-probe",
+]
 
 [workspace.package]
 edition = "2024"
