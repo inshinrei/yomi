@@ -18,6 +18,8 @@ yomi-id = { path = "../yomi-id" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rtrb = { version = "=0.4.1", optional = true }
 yring = { version = "=0.3.25", optional = true }
+yomi-apple = { path = "../yomi-apple" }
+yomi-storage = { path = "../yomi-storage" }
 
 [lints]
 workspace = true
@@ -45,6 +47,10 @@ required-features = ["count-alloc"]
 name = "yomi-id-hit"
 path = "src/bin/id_hit.rs"
 required-features = ["count-alloc"]
+
+[[bin]]
+name = "yomi-write-tx"
+path = "src/bin/write_tx.rs"
 
 [[bin]]
 name = "yomi-b1"
