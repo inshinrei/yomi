@@ -95,15 +95,15 @@ fn route_round_trips_local_remote_and_scoped() {
         &codec,
         kind,
         scoped,
-        codec.remote_scoped::<()>(7, 1),
+        codec.remote_scoped::<()>(kind, 7, 1),
         keep_optimistic,
     );
     assert_eq!(
         RouteParamProjection::to_route_param(&map, kind, scoped),
-        "S7/1"
+        "S1/7/1"
     );
     assert_eq!(
-        RouteParamProjection::from_route_param::<()>(&map, kind, "S7/1"),
+        RouteParamProjection::from_route_param::<()>(&map, kind, "S1/7/1"),
         Some(scoped)
     );
 
@@ -137,6 +137,10 @@ fn route_round_trips_local_remote_and_scoped() {
     );
     assert_eq!(
         RouteParamProjection::from_route_param::<()>(&map, kind, "I+1"),
+        None
+    );
+    assert_eq!(
+        RouteParamProjection::from_route_param::<()>(&map, kind, "S7/1"),
         None
     );
 }
@@ -265,11 +269,15 @@ fn text_and_scoped_route_tags_do_not_collide() {
         Some(text_local)
     );
     assert_eq!(
-        RouteParamProjection::from_route_param::<()>(&map, kind, "S7/1"),
+        RouteParamProjection::from_route_param::<()>(&map, kind, "S1/7/1"),
         None
     );
     assert_eq!(
         RouteParamProjection::from_route_param::<()>(&map, kind, "7/1"),
+        None
+    );
+    assert_eq!(
+        RouteParamProjection::from_route_param::<()>(&map, kind, "S7/1"),
         None
     );
     let scoped = map.mint_local::<()>(kind);
@@ -277,15 +285,15 @@ fn text_and_scoped_route_tags_do_not_collide() {
         &codec,
         kind,
         scoped,
-        codec.remote_scoped::<()>(7, 1),
+        codec.remote_scoped::<()>(kind, 7, 1),
         keep_optimistic,
     );
     assert_eq!(
         RouteParamProjection::to_route_param(&map, kind, scoped),
-        "S7/1"
+        "S1/7/1"
     );
     assert_eq!(
-        RouteParamProjection::from_route_param::<()>(&map, kind, "S7/1"),
+        RouteParamProjection::from_route_param::<()>(&map, kind, "S1/7/1"),
         Some(scoped)
     );
     assert_eq!(

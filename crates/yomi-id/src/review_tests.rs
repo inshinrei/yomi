@@ -221,7 +221,7 @@ fn scoped_child(child_first: bool) {
         Some(minted(map.resolve_or_mint(
             &codec,
             kind,
-            codec.remote_scoped::<()>(dropped.raw(), 7),
+            codec.remote_scoped::<()>(kind, dropped.raw(), 7),
         )))
     } else {
         None
@@ -231,18 +231,30 @@ fn scoped_child(child_first: bool) {
     map.bind_or_collapse(&codec, kind, winner, remote, keep_optimistic);
     assert_eq!(map.canonical(kind, dropped), winner);
     let child = child.unwrap_or_else(|| {
-        minted(map.resolve_or_mint(&codec, kind, codec.remote_scoped::<()>(dropped.raw(), 7)))
+        minted(map.resolve_or_mint(
+            &codec,
+            kind,
+            codec.remote_scoped::<()>(kind, dropped.raw(), 7),
+        ))
     });
     assert_eq!(
-        map.resolve_or_mint(&codec, kind, codec.remote_scoped::<()>(dropped.raw(), 7)),
+        map.resolve_or_mint(
+            &codec,
+            kind,
+            codec.remote_scoped::<()>(kind, dropped.raw(), 7)
+        ),
         BindOutcome::Existing(child)
     );
     assert_eq!(
-        map.resolve_or_mint(&codec, kind, codec.remote_scoped::<()>(winner.raw(), 7)),
+        map.resolve_or_mint(
+            &codec,
+            kind,
+            codec.remote_scoped::<()>(kind, winner.raw(), 7)
+        ),
         BindOutcome::Existing(child)
     );
-    let rendered = std::format!("S{}/7", winner.raw());
-    let alias = std::format!("S{}/7", dropped.raw());
+    let rendered = std::format!("S{}/{}/7", kind.0, winner.raw());
+    let alias = std::format!("S{}/{}/7", kind.0, dropped.raw());
     assert_eq!(
         RouteParamProjection::to_route_param(&map, kind, child),
         rendered
@@ -259,6 +271,92 @@ fn scoped_child(child_first: bool) {
 }
 
 #[test]
+fn scoped_parent_follows_only_its_own_kind() {
+    let codec = CodecCap::new();
+    let mut map = IdMap::new();
+    let parent_kind = EntityKind(1);
+    let other_kind = EntityKind(2);
+    let child_kind = EntityKind(3);
+    let parent = map.mint_local::<()>(parent_kind);
+    let child = minted(map.resolve_or_mint(
+        &codec,
+        child_kind,
+        codec.remote_scoped::<()>(parent_kind, parent.raw(), 0),
+    ));
+    let other = map.mint_local::<()>(other_kind);
+    let child_of_other = minted(map.resolve_or_mint(
+        &codec,
+        child_kind,
+        codec.remote_scoped::<()>(other_kind, other.raw(), 0),
+    ));
+    let remote = codec.remote_i64::<()>(9);
+    map.bind_or_collapse(&codec, other_kind, parent, remote.clone(), keep_optimistic);
+    map.bind_or_collapse(&codec, other_kind, other, remote, keep_optimistic);
+    assert_eq!(map.canonical(other_kind, parent), other);
+    assert_eq!(map.canonical(parent_kind, parent), parent);
+    assert_eq!(
+        map.resolve_or_mint(
+            &codec,
+            child_kind,
+            codec.remote_scoped::<()>(parent_kind, parent.raw(), 0),
+        ),
+        BindOutcome::Existing(child)
+    );
+    assert_eq!(
+        map.resolve_or_mint(
+            &codec,
+            child_kind,
+            codec.remote_scoped::<()>(other_kind, other.raw(), 0),
+        ),
+        BindOutcome::Existing(child_of_other)
+    );
+    assert_ne!(child, child_of_other);
+    assert_eq!(
+        codec.scoped(&map.require_remote(&codec, child_kind, child).unwrap()),
+        Some((parent_kind, parent.raw(), 0))
+    );
+    assert_eq!(
+        RouteParamProjection::to_route_param(&map, child_kind, child),
+        std::format!("S{}/{}/0", parent_kind.0, parent.raw())
+    );
+    assert_eq!(
+        RouteParamProjection::to_route_param(&map, child_kind, child_of_other),
+        std::format!("S{}/{}/0", other_kind.0, other.raw())
+    );
+    let winner = map.mint_local::<()>(parent_kind);
+    let parent_remote = codec.remote_i64::<()>(11);
+    map.bind_or_collapse(
+        &codec,
+        parent_kind,
+        parent,
+        parent_remote.clone(),
+        keep_optimistic,
+    );
+    map.bind_or_collapse(&codec, parent_kind, winner, parent_remote, keep_optimistic);
+    assert_eq!(map.canonical(parent_kind, parent), winner);
+    assert_eq!(
+        map.resolve_or_mint(
+            &codec,
+            child_kind,
+            codec.remote_scoped::<()>(parent_kind, parent.raw(), 0),
+        ),
+        BindOutcome::Existing(child)
+    );
+    assert_eq!(
+        codec.scoped(&map.require_remote(&codec, child_kind, child).unwrap()),
+        Some((parent_kind, winner.raw(), 0))
+    );
+    assert_eq!(
+        map.resolve_or_mint(
+            &codec,
+            child_kind,
+            codec.remote_scoped::<()>(other_kind, other.raw(), 0),
+        ),
+        BindOutcome::Existing(child_of_other)
+    );
+}
+
+#[test]
 fn id_map_is_sync() {
     fn assert_sync<T: Sync>() {}
     assert_sync::<IdMap>();
@@ -266,5 +364,16 @@ fn id_map_is_sync() {
 
 #[test]
 fn out_of_order_poll_ack_holds_for_a_hundred_seeds() {
-    assert!(crate::out_of_order_poll_ack_holds());
+    let mut state = 0xA11A_5EEDu64;
+    let mut draws = std::vec::Vec::with_capacity(400);
+    for seed in 0..100u64 {
+        for entity in 0..4u64 {
+            state = state
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(seed)
+                .wrapping_add(entity);
+            draws.push(state);
+        }
+    }
+    assert!(crate::out_of_order_poll_ack_holds(&draws));
 }

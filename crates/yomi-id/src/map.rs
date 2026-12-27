@@ -262,24 +262,6 @@ impl IdMap {
         local
     }
 
-    pub(crate) fn canonical_parent(&self, mut local: u64) -> u64 {
-        let start = local;
-        for _ in 0..ALIAS_CAP {
-            let next = self
-                .alias
-                .iter()
-                .find_map(|((_, dropped), winner)| (*dropped == local).then_some(*winner));
-            let Some(next) = next else {
-                return local;
-            };
-            if next == local || next == start {
-                return local;
-            }
-            local = next;
-        }
-        local
-    }
-
     fn issued(&self, raw: u64) -> bool {
         raw > 0 && raw < self.next_local
     }
@@ -329,7 +311,7 @@ impl IdMap {
             self.insert_pair(kind, winner_raw, remote.clone());
         }
         alias::remember(self, kind, dropped_raw, winner_raw);
-        self.retarget_scoped(dropped_raw, winner_raw);
+        self.retarget_scoped(kind, dropped_raw, winner_raw);
     }
 
     pub(crate) fn insert_pair(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
@@ -388,8 +370,13 @@ impl IdMap {
 
     fn store_remote(&self, remote: RemoteRaw) -> RemoteRaw {
         match remote {
-            RemoteRaw::ScopedInt64 { parent_local, id } => RemoteRaw::ScopedInt64 {
-                parent_local: self.canonical_parent(parent_local),
+            RemoteRaw::ScopedInt64 {
+                parent_kind,
+                parent_local,
+                id,
+            } => RemoteRaw::ScopedInt64 {
+                parent_kind,
+                parent_local: self.canonical_raw(parent_kind, parent_local),
                 id,
             },
             other => other,

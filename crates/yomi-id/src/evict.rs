@@ -215,8 +215,13 @@ pub(crate) fn text_len(remote: &RemoteRaw) -> usize {
 
 pub(crate) fn scoped_key(map: &IdMap, remote: &RemoteRaw) -> Option<RemoteRaw> {
     match remote {
-        RemoteRaw::ScopedInt64 { parent_local, id } => Some(RemoteRaw::ScopedInt64 {
-            parent_local: map.canonical_parent(*parent_local),
+        RemoteRaw::ScopedInt64 {
+            parent_kind,
+            parent_local,
+            id,
+        } => Some(RemoteRaw::ScopedInt64 {
+            parent_kind: *parent_kind,
+            parent_local: map.canonical_raw(*parent_kind, *parent_local),
             id: *id,
         }),
         RemoteRaw::Int64(_) | RemoteRaw::Text(_) => None,

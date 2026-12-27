@@ -37,7 +37,8 @@ fn resolve_mints_each_shape_once() {
     let int_id = minted(map.resolve_or_mint(&codec, kind, codec.remote_i64::<()>(9)));
     let text = codec.remote_text::<()>("sn").unwrap();
     let text_id = minted(map.resolve_or_mint(&codec, kind, text));
-    let scoped_id = minted(map.resolve_or_mint(&codec, kind, codec.remote_scoped::<()>(4, 8)));
+    let scoped_id =
+        minted(map.resolve_or_mint(&codec, kind, codec.remote_scoped::<()>(kind, 4, 8)));
     assert_eq!(
         map.resolve_or_mint(&codec, kind, codec.remote_i64::<()>(9)),
         BindOutcome::Existing(int_id)
@@ -47,7 +48,7 @@ fn resolve_mints_each_shape_once() {
         BindOutcome::Existing(text_id)
     );
     assert_eq!(
-        map.resolve_or_mint(&codec, kind, codec.remote_scoped::<()>(4, 8)),
+        map.resolve_or_mint(&codec, kind, codec.remote_scoped::<()>(kind, 4, 8)),
         BindOutcome::Existing(scoped_id)
     );
     assert_eq!(map.len(), 3);

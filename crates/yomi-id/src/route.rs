@@ -1,6 +1,8 @@
 use crate::remote::RemoteRaw;
 use crate::{EntityKind, IdMap, LocalId};
 
+/// Tagged route param: `L` local, `I` i64, `S` parent kind, parent, and id, `T` text.
+/// A string with no tag is not a route param.
 pub struct RouteParamProjection;
 
 const _: () = {
@@ -21,8 +23,15 @@ impl RouteParamProjection {
         match remote {
             RemoteRaw::Int64(value) => tagged(b'I', &render_i64(*value)),
             RemoteRaw::Text(text) => tagged(b'T', text),
-            RemoteRaw::ScopedInt64 { parent_local, id } => {
-                let mut body = render_u64(*parent_local);
+            RemoteRaw::ScopedInt64 {
+                parent_kind,
+                parent_local,
+                id,
+            } => {
+                let parent = ids.canonical_raw(*parent_kind, *parent_local);
+                let mut body = render_u64(u64::from(*parent_kind));
+                body.push('/');
+                push_u64(&mut body, parent);
                 body.push('/');
                 push_i64(&mut body, *id);
                 tagged(b'S', &body)
@@ -47,11 +56,12 @@ impl RouteParamProjection {
                 Some(LocalId::from_raw(local))
             }
             b'S' => {
-                let (parent, id) = split_scoped(rest)?;
-                let parent = ids.canonical_parent(parent);
+                let (parent_kind, parent, id) = split_scoped(rest)?;
+                let parent = ids.canonical_raw(parent_kind, parent);
                 let local = ids.local_for(
                     kind,
                     &RemoteRaw::ScopedInt64 {
+                        parent_kind,
                         parent_local: parent,
                         id,
                     },
@@ -75,12 +85,14 @@ fn tagged(tag: u8, body: &str) -> compact_str::CompactString {
     out
 }
 
-fn split_scoped(param: &str) -> Option<(u64, i64)> {
-    let (parent, id) = param.split_once('/')?;
-    if param.matches('/').count() != 1 {
+fn split_scoped(param: &str) -> Option<(u16, u64, i64)> {
+    let (parent_kind, rest) = param.split_once('/')?;
+    let (parent, id) = rest.split_once('/')?;
+    if rest.matches('/').count() != 1 {
         return None;
     }
-    Some((parse_u64(parent)?, parse_i64(id)?))
+    let parent_kind = u16::try_from(parse_u64(parent_kind)?).ok()?;
+    Some((parent_kind, parse_u64(parent)?, parse_i64(id)?))
 }
 
 fn parse_u64(text: &str) -> Option<u64> {

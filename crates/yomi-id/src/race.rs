@@ -1,21 +1,20 @@
 use crate::{BindOutcome, CodecCap, EntityKind, IdMap, LocalId, RemoteId};
 
-pub fn out_of_order_poll_ack_holds() -> bool {
+pub fn out_of_order_poll_ack_holds(draws: &[u64]) -> bool {
+    if draws.len() != 400 {
+        return false;
+    }
     let codec = CodecCap::new();
-    let mut state = 0xA11A_5EEDu64;
     for seed in 0..100u64 {
         let mut map = IdMap::new();
         let kind = EntityKind((seed as u16) % 40 + 1);
         for entity in 0..4u64 {
-            state = state
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(seed)
-                .wrapping_add(entity);
+            let draw = draws[(seed * 4 + entity) as usize];
             let remote_raw = (seed * 13 + entity + 1) as i64;
             let optimistic = map.mint_local::<()>(kind);
             let remote = codec.remote_i64::<()>(remote_raw);
-            let poll_first = state & 1 == 0;
-            let prefer_holder = state & 2 == 2;
+            let poll_first = draw & 1 == 0;
+            let prefer_holder = draw & 2 == 2;
             if !one_entity(
                 &mut map,
                 &codec,
