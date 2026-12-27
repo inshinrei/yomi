@@ -5,5 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+yomi-id = { path = "../yomi-id" }
+yomi-storage = { path = "../yomi-storage" }
+
 [lints]
 workspace = true
