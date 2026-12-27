@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
-yomi-id = { path = "../yomi-id" }
+yomi-id = { path = "../yomi-id", features = ["race-harness"] }
 
 [lints]
 workspace = true

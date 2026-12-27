@@ -1,3 +1,4 @@
+//! Sim race harness. Absent from the default identity API.
 use crate::{BindOutcome, CodecCap, EntityKind, IdMap, LocalId};
 
 pub fn poll_i64<T>(map: &mut IdMap, kind: EntityKind, remote: i64) -> BindOutcome<T> {
