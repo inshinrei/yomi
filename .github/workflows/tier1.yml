@@ -31,6 +31,10 @@ jobs:
           toolchain: 1.101.0
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
+      - name: install wasm-bindgen
+        run: |
+          bash scripts/install-wasm-bindgen.sh "$RUNNER_TEMP/wasm-bindgen"
+          echo "$RUNNER_TEMP/wasm-bindgen" >> "$GITHUB_PATH"
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
