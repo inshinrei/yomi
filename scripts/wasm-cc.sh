@@ -3,16 +3,24 @@ set -euo pipefail
 
 # GitHub's macOS image ships an Apple clang with no wasm32 backend. sqlite-wasm-rs
 # compiles C with --target=wasm32-unknown-unknown. Apple ar then drops those objects.
-# Homebrew llvm is keg-only, so the paths are written for the wasm target only.
+# The fallback formula is llvm@21, not the unversioned llvm formula. The chosen
+# compiler's version is printed so the macOS wasm32 build names its toolchain.
 
 if [[ "$(uname -s)" != Darwin ]]; then
   exit 0
 fi
 
+formula=llvm@21
 obj=$(mktemp)
 trap 'rm -f "$obj"' EXIT
 
+record() {
+  echo "wasm cc $1"
+  "$1" --version
+}
+
 if echo 'int yomi_wasm_cc_probe(void) { return 0; }' | clang --target=wasm32-unknown-unknown -c -x c -o "$obj" -; then
+  record "$(command -v clang)"
   exit 0
 fi
 
@@ -21,13 +29,14 @@ if ! command -v brew >/dev/null 2>&1; then
   exit 1
 fi
 
-HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install llvm
-prefix=$(brew --prefix llvm)
+echo "wasm llvm $formula"
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install "$formula"
+prefix=$(brew --prefix "$formula")
 clang=$prefix/bin/clang
 ar=$prefix/bin/llvm-ar
 ranlib=$prefix/bin/llvm-ranlib
 echo 'int yomi_wasm_cc_probe(void) { return 0; }' | "$clang" --target=wasm32-unknown-unknown -c -x c -o "$obj" -
-echo "wasm cc $clang"
+record "$clang"
 
 if [[ -z ${GITHUB_ENV:-} ]]; then
   printf 'CC_wasm32_unknown_unknown=%s\n' "$clang"
