@@ -119,6 +119,76 @@ fn failed_step_does_not_bump_user_version() {
 }
 
 #[test]
+fn duplicate_key_step_is_a_constraint() {
+    let path = scratch("migrate-constraint");
+    let mut store = NativeStore::open(&path, 1).unwrap();
+    let steps = [Migration {
+        version: 1,
+        sql: "\
+CREATE TABLE t(id INTEGER PRIMARY KEY);
+INSERT INTO t(id) VALUES (1);
+INSERT INTO t(id) VALUES (1);",
+    }];
+    assert_eq!(
+        must_err(store.run_migrations(1, &steps)),
+        StorageError::Constraint
+    );
+    let conn = store.connection().unwrap();
+    assert_eq!(pragma_i64(conn, "user_version"), 0);
+    assert_eq!(count_named(conn, "t"), 0);
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn locked_migration_returns_busy_timeout() {
+    use std::time::{Duration, Instant};
+
+    let path = scratch("migrate-busy");
+    let mut store = NativeStore::open(&path, 1).unwrap();
+    let other = Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let steps = [Migration {
+        version: 1,
+        sql: "CREATE TABLE t(id INTEGER);",
+    }];
+    let started = Instant::now();
+    let err = must_err(store.run_migrations(1, &steps));
+    assert_eq!(err, StorageError::BusyTimeout);
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    drop(other);
+    assert_eq!(pragma_i64(store.connection().unwrap(), "user_version"), 0);
+}
+
+#[test]
+fn checkpoint_busy_still_closes() {
+    let path = scratch("checkpoint-busy");
+    let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    store
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO id_map (
+                kind, local, shape, parent_kind, parent_local, remote_int, remote_text
+            ) VALUES (1, 1, 1, 0, 0, 1, '')",
+            [],
+        )
+        .unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    reader
+        .query_row("SELECT count(*) FROM id_map", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(must_err(store.quiesce(0)), StorageError::BusyTimeout);
+    assert_eq!(must_err(store.write_tx(|_| Ok(()))), StorageError::Closed);
+    drop(reader);
+}
+
+#[test]
 fn quiesce_releases_the_connection() {
     let path = scratch("quiesce");
     let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();

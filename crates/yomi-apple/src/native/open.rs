@@ -1,11 +1,11 @@
-use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags};
 use yomi_storage::{StorageError, USER_VERSION_LIMIT};
 
 use super::sql::{map_err, read_user_version};
+use super::version;
 
 pub(crate) fn open_connection(path: &Path, current: u32) -> Result<Connection, StorageError> {
     if current > USER_VERSION_LIMIT {
@@ -14,7 +14,7 @@ pub(crate) fn open_connection(path: &Path, current: u32) -> Result<Connection, S
     if path.as_os_str().is_empty() || path.as_os_str().as_bytes() == b":memory:" {
         return Err(StorageError::Io);
     }
-    let conn = match probe_version(path)? {
+    let conn = match version::committed_user_version(path)? {
         None => open_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -26,33 +26,9 @@ pub(crate) fn open_connection(path: &Path, current: u32) -> Result<Connection, S
             conn
         }
     };
+    conn.set_prepared_statement_cache_capacity(4);
     apply_pragmas(&conn)?;
     Ok(conn)
-}
-
-fn probe_version(path: &Path) -> Result<Option<i64>, StorageError> {
-    let sidecar = sidecar_present(path);
-    let opened = if sidecar {
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-    } else {
-        let uri = file_uri(path);
-        Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )
-    };
-    let conn = match opened {
-        Ok(conn) => conn,
-        Err(err) if cant_open(&err) && !path_exists(path) => return Ok(None),
-        Err(_) => return Err(StorageError::Io),
-    };
-    if sidecar {
-        conn.execute_batch("PRAGMA query_only = ON")
-            .map_err(map_err)?;
-    }
-    let version = read_user_version(&conn)?;
-    drop(conn);
-    Ok(Some(version))
 }
 
 fn open_flags(path: &Path, flags: OpenFlags) -> Result<Connection, StorageError> {
@@ -89,57 +65,4 @@ fn apply_pragmas(conn: &Connection) -> Result<(), StorageError> {
         return Err(StorageError::Io);
     }
     Ok(())
-}
-
-fn cant_open(err: &rusqlite::Error) -> bool {
-    let rusqlite::Error::SqliteFailure(code, _) = err else {
-        return false;
-    };
-    let extended = code.extended_code.get();
-    extended == 526 || extended & 0xff == rusqlite::ffi::SQLITE_CANTOPEN
-}
-
-#[allow(clippy::disallowed_methods)]
-fn sidecar_present(path: &Path) -> bool {
-    let wal = with_suffix(path, "-wal");
-    let shm = with_suffix(path, "-shm");
-    !matches!(
-        (std::fs::exists(&wal), std::fs::exists(&shm)),
-        (Ok(false), Ok(false))
-    )
-}
-
-#[allow(clippy::disallowed_methods)]
-fn path_exists(path: &Path) -> bool {
-    matches!(std::fs::exists(path), Ok(true))
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut bytes = path.as_os_str().as_bytes().to_vec();
-    bytes.extend_from_slice(suffix.as_bytes());
-    PathBuf::from(OsStr::from_bytes(&bytes))
-}
-
-fn file_uri(path: &Path) -> String {
-    let mut out = String::from("file:");
-    for &byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
-            out.push(char::from(byte));
-        } else {
-            out.push('%');
-            out.push(hex(byte >> 4));
-            out.push(hex(byte & 0xf));
-        }
-    }
-    out.push_str("?mode=ro&immutable=1");
-    out
-}
-
-fn hex(nibble: u8) -> char {
-    let nibble = nibble & 0xf;
-    if nibble < 10 {
-        char::from(b'0' + nibble)
-    } else {
-        char::from(b'A' + (nibble - 10))
-    }
 }

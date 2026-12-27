@@ -138,6 +138,63 @@ fn high_bit_local_round_trips() {
 }
 
 #[test]
+fn read_tx_keeps_its_snapshot() {
+    let path = scratch("snapshot");
+    let mut store = migrated(&path);
+    store.write_tx(|tx| tx.insert_id(&int_row(1, 1))).unwrap();
+    store
+        .read_tx(|rx| {
+            assert!(rx.id_by_local(1, 1)?.is_some());
+            let other = Connection::open(&path).unwrap();
+            other
+                .execute("DELETE FROM id_map WHERE kind = 1 AND local = 1", [])
+                .unwrap();
+            other
+                .execute(
+                    "INSERT INTO id_map (
+                        kind, local, shape, parent_kind, parent_local, remote_int, remote_text
+                    ) VALUES (1, 2, 1, 0, 0, 2, '')",
+                    [],
+                )
+                .unwrap();
+            assert!(rx.id_by_local(1, 1)?.is_some());
+            assert!(rx.id_by_local(1, 2)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    assert!(store.read_tx(|rx| rx.id_by_local(1, 1)).unwrap().is_none());
+    let kept = store.read_tx(|rx| rx.id_by_local(1, 2)).unwrap().unwrap();
+    assert_eq!(kept.remote_int, 2);
+}
+
+#[test]
+fn remote_uniqueness_follows_shape_and_parent() {
+    let path = scratch("unique");
+    let mut store = migrated(&path);
+    store
+        .write_tx(|tx| {
+            tx.insert_id(&scoped(1, 7, 9, 4))?;
+            tx.insert_id(&scoped(2, 8, 9, 4))?;
+            assert_eq!(
+                tx.insert_id(&scoped(3, 7, 9, 4)),
+                Err(StorageError::Constraint)
+            );
+            tx.insert_id(&text_row(4, "same"))?;
+            assert_eq!(
+                tx.insert_id(&text_row(5, "same")),
+                Err(StorageError::Constraint)
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(store.read_tx(|rx| rx.id_by_local(1, 1)).unwrap().is_some());
+    assert!(store.read_tx(|rx| rx.id_by_local(1, 2)).unwrap().is_some());
+    assert!(store.read_tx(|rx| rx.id_by_local(1, 3)).unwrap().is_none());
+    assert!(store.read_tx(|rx| rx.id_by_local(1, 4)).unwrap().is_some());
+    assert!(store.read_tx(|rx| rx.id_by_local(1, 5)).unwrap().is_none());
+}
+
+#[test]
 fn delete_id_reports_whether_a_row_was_removed() {
     let path = scratch("delete");
     let mut store = migrated(&path);
@@ -165,6 +222,30 @@ fn migrated(path: &Path) -> NativeStore {
         .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
         .unwrap();
     store
+}
+
+fn scoped(local: u64, parent_kind: u16, parent_local: u64, remote: i64) -> IdRow {
+    IdRow {
+        kind: 1,
+        local,
+        shape: RemoteShape::Scoped,
+        parent_kind,
+        parent_local,
+        remote_int: remote,
+        remote_text: String::new(),
+    }
+}
+
+fn text_row(local: u64, text: &str) -> IdRow {
+    IdRow {
+        kind: 1,
+        local,
+        shape: RemoteShape::Text,
+        parent_kind: 0,
+        parent_local: 0,
+        remote_int: 0,
+        remote_text: String::from(text),
+    }
 }
 
 fn int_row(local: u64, remote: i64) -> IdRow {

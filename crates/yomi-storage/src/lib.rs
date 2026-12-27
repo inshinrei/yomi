@@ -17,3 +17,29 @@ pub use schema::{ID_MIGRATIONS, ID_TEXT_MAX_BYTES, SCHEMA_VERSION};
 
 #[cfg(test)]
 mod plan_tests;
+
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<StorageError>() == 12 && align_of::<StorageError>() == 4);
+    assert!(size_of::<DurabilityMode>() == 1 && align_of::<DurabilityMode>() == 1);
+    assert!(size_of::<PlanError>() == 12 && align_of::<PlanError>() == 4);
+    assert!(size_of::<RemoteShape>() == 1 && align_of::<RemoteShape>() == 1);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<Migration>() == 24 && align_of::<Migration>() == 8);
+    assert!(size_of::<MigrationPlan<'static>>() == 16 && align_of::<MigrationPlan<'static>>() == 8);
+    assert!(size_of::<IdRow>() == 56 && align_of::<IdRow>() == 8);
+    assert!(size_of::<RemoteKey>() == 48 && align_of::<RemoteKey>() == 8);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<Migration>() == 12 && align_of::<Migration>() == 4);
+    assert!(size_of::<MigrationPlan<'static>>() == 8 && align_of::<MigrationPlan<'static>>() == 4);
+    assert!(size_of::<IdRow>() == 48 && align_of::<IdRow>() == 8);
+    assert!(size_of::<RemoteKey>() == 40 && align_of::<RemoteKey>() == 8);
+};

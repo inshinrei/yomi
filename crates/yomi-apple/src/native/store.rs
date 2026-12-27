@@ -63,7 +63,7 @@ impl StoragePort for NativeStore {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);
         };
-        in_immediate(conn, || {
+        in_tx(conn, "BEGIN IMMEDIATE", || {
             let mut writer = Writer::prepare(conn)?;
             body(&mut writer)
         })
@@ -76,8 +76,10 @@ impl StoragePort for NativeStore {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);
         };
-        let reader = Reader::prepare(conn)?;
-        body(&reader)
+        in_tx(conn, "BEGIN DEFERRED", || {
+            let reader = Reader::prepare(conn)?;
+            body(&reader)
+        })
     }
 
     fn quiesce(&mut self, deadline_ms: u64) -> Result<(), StorageError> {
@@ -86,25 +88,32 @@ impl StoragePort for NativeStore {
         }
         let cap = u64::min(deadline_ms, u64::from(USER_VERSION_LIMIT));
         let timeout = pragma_assign("busy_timeout", cap);
+        let mut checkpoint = Ok(());
         if let Some(conn) = self.conn.as_ref() {
-            let _ = conn.execute_batch(&timeout);
-            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                let _: i64 = row.get(0)?;
-                let _: i64 = row.get(1)?;
-                let _: i64 = row.get(2)?;
-                Ok(())
-            });
+            if let Err(err) = conn.execute_batch(&timeout) {
+                checkpoint = Err(map_err(err));
+            }
+            if checkpoint.is_ok() {
+                checkpoint = match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    row.get::<_, i64>(0)
+                }) {
+                    Ok(0) => Ok(()),
+                    Ok(_) => Err(StorageError::BusyTimeout),
+                    Err(err) => Err(map_err(err)),
+                };
+            }
         }
         let Some(conn) = self.conn.take() else {
             return Err(StorageError::Io);
         };
-        match conn.close() {
+        let closed = match conn.close() {
             Ok(()) => Ok(()),
             Err((conn, _)) => {
                 drop(conn);
                 Err(StorageError::Io)
             }
-        }
+        };
+        closed.and(checkpoint)
     }
 }
 
@@ -117,19 +126,19 @@ fn map_plan(err: PlanError) -> StorageError {
 
 fn apply_step(conn: &Connection, step: &Migration) -> Result<(), StorageError> {
     let version = pragma_assign("user_version", u64::from(step.version));
-    in_immediate(conn, || {
-        conn.execute_batch(step.sql).map_err(|_| StorageError::Io)?;
-        conn.execute_batch(&version).map_err(|_| StorageError::Io)?;
+    in_tx(conn, "BEGIN IMMEDIATE", || {
+        conn.execute_batch(step.sql).map_err(map_err)?;
+        conn.execute_batch(&version).map_err(map_err)?;
         Ok(())
     })
-    .map_err(|_| StorageError::Io)
 }
 
-fn in_immediate<R>(
+fn in_tx<R>(
     conn: &Connection,
+    begin: &str,
     body: impl FnOnce() -> Result<R, StorageError>,
 ) -> Result<R, StorageError> {
-    conn.execute_batch("BEGIN IMMEDIATE").map_err(map_err)?;
+    conn.execute_batch(begin).map_err(map_err)?;
     let mut guard = TxGuard { conn, open: true };
     let result = body();
     finish(conn, &mut guard, result)

@@ -12,7 +12,7 @@ use yomi_storage::{ID_MIGRATIONS, IdRow, RemoteShape, SCHEMA_VERSION, StorageErr
 
 const ROWS: u64 = 500;
 const WARMUP: usize = 4;
-const SAMPLES: usize = 32;
+const SAMPLES: usize = 100;
 const P99_LIMIT_PS: u64 = 4_000_000_000;
 
 fn main() {
@@ -26,8 +26,8 @@ fn run() -> i32 {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run() -> i32 {
-    let path = scratch();
-    let mut store = match NativeStore::open(&path, SCHEMA_VERSION) {
+    let scratch = Scratch::create();
+    let mut store = match NativeStore::open(scratch.path(), SCHEMA_VERSION) {
         Ok(store) => store,
         Err(_) => {
             eprintln!("open failed");
@@ -134,15 +134,39 @@ fn elapsed_ps(start: std::time::Instant) -> u64 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+struct Scratch {
+    path: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Scratch {
+    #[allow(clippy::disallowed_methods)]
+    fn create() -> Self {
+        let mut path = std::env::temp_dir();
+        path.push(format!("yomi-f011-write-tx-{}", std::process::id()));
+        remove_db(&path);
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        remove_db(&self.path);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::disallowed_methods)]
-fn scratch() -> PathBuf {
-    let mut path = std::env::temp_dir();
-    path.push(format!("yomi-f011-write-tx-{}", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(suffix(&path, "-wal"));
-    let _ = std::fs::remove_file(suffix(&path, "-shm"));
-    let _ = std::fs::remove_file(suffix(&path, "-journal"));
-    path
+fn remove_db(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(suffix(path, "-wal"));
+    let _ = std::fs::remove_file(suffix(path, "-shm"));
+    let _ = std::fs::remove_file(suffix(path, "-journal"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

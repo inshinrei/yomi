@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use rusqlite::{Connection, OptionalExtension, Statement, params};
+use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{IdRead, IdRow, IdWrite, RemoteKey, RemoteShape, StorageError};
 
 pub(crate) const SELECT_BY_LOCAL: &str = "\
@@ -163,15 +163,15 @@ impl RawRow {
 }
 
 pub(crate) struct Reader<'conn> {
-    local: RefCell<Statement<'conn>>,
-    remote: RefCell<Statement<'conn>>,
+    local: RefCell<CachedStatement<'conn>>,
+    remote: RefCell<CachedStatement<'conn>>,
 }
 
 impl<'conn> Reader<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
-            local: RefCell::new(conn.prepare(SELECT_BY_LOCAL).map_err(map_err)?),
-            remote: RefCell::new(conn.prepare(SELECT_BY_REMOTE).map_err(map_err)?),
+            local: RefCell::new(conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?),
+            remote: RefCell::new(conn.prepare_cached(SELECT_BY_REMOTE).map_err(map_err)?),
         })
     }
 }
@@ -189,19 +189,19 @@ impl IdRead for Reader<'_> {
 }
 
 pub(crate) struct Writer<'conn> {
-    local: Statement<'conn>,
-    remote: Statement<'conn>,
-    insert: Statement<'conn>,
-    delete: Statement<'conn>,
+    local: CachedStatement<'conn>,
+    remote: CachedStatement<'conn>,
+    insert: CachedStatement<'conn>,
+    delete: CachedStatement<'conn>,
 }
 
 impl<'conn> Writer<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
-            local: conn.prepare(SELECT_BY_LOCAL).map_err(map_err)?,
-            remote: conn.prepare(SELECT_BY_REMOTE).map_err(map_err)?,
-            insert: conn.prepare(INSERT_SQL).map_err(map_err)?,
-            delete: conn.prepare(DELETE_SQL).map_err(map_err)?,
+            local: conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?,
+            remote: conn.prepare_cached(SELECT_BY_REMOTE).map_err(map_err)?,
+            insert: conn.prepare_cached(INSERT_SQL).map_err(map_err)?,
+            delete: conn.prepare_cached(DELETE_SQL).map_err(map_err)?,
         })
     }
 }
