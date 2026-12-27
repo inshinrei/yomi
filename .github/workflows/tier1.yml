@@ -39,6 +39,9 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: wasm c compiler
+        if: runner.os == 'macOS'
+        run: bash scripts/wasm-cc.sh
       - run: cargo clippy --locked --workspace --target wasm32-unknown-unknown -- -D warnings
       - run: cargo check --locked --workspace --target wasm32-unknown-unknown
       - run: cargo check --locked -p yomi-prim --no-default-features
