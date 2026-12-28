@@ -121,6 +121,20 @@ fn schema_too_new_encrypted_hot_wal_keeps_wal_only_version() {
     assert_too_new_leaves_files(&frozen);
 }
 
+#[cfg(unix)]
+#[test]
+fn preflight_snapshot_is_private_on_unix() {
+    let path = scratch("preflight-mode");
+    let store = migrated_keyed(&path);
+    let (dir, files) = super::preflight::unix_snapshot_modes(&path).unwrap();
+    drop(store);
+    assert_eq!(dir, 0o700);
+    assert!(files.len() >= 2);
+    for mode in files {
+        assert_eq!(mode, 0o600);
+    }
+}
+
 #[test]
 fn encrypted_quiesce_drops_fcntl_locks() {
     let path = scratch("enc-lock");

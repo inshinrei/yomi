@@ -20,7 +20,7 @@ pub(crate) fn apply_key(conn: &Connection, key: Option<&[u8]>) -> Result<(), Sto
     if !cfg!(feature = "encryption-sqlite3mc") {
         return Err(StorageError::Io);
     }
-    let mut sql = hexkey_sql(bytes);
+    let mut sql = hexkey_sql(bytes)?;
     let applied = conn.execute_batch(&sql).map_err(map_err);
     wipe_sql(&mut sql);
     applied?;
@@ -28,14 +28,22 @@ pub(crate) fn apply_key(conn: &Connection, key: Option<&[u8]>) -> Result<(), Sto
     Ok(())
 }
 
-fn hexkey_sql(bytes: &[u8]) -> String {
-    let mut sql = String::from("PRAGMA hexkey='");
+fn hexkey_sql(bytes: &[u8]) -> Result<String, StorageError> {
+    let prefix = "PRAGMA hexkey='";
+    let cap = prefix.len() + bytes.len() * 2 + 1;
+    let mut sql = String::with_capacity(cap);
+    let reserved = sql.capacity();
+    sql.push_str(prefix);
     for byte in bytes {
         sql.push(hex_digit(byte >> 4));
         sql.push(hex_digit(byte & 0x0f));
     }
     sql.push('\'');
-    sql
+    if sql.capacity() != reserved {
+        wipe_sql(&mut sql);
+        return Err(StorageError::Io);
+    }
+    Ok(sql)
 }
 
 fn wipe_sql(sql: &mut String) {
