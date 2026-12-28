@@ -7,6 +7,9 @@ set +m
 # Apple events about its windows (error -1712), so this uses System Events for
 # the menu, the address bar, and the close. It types into a front window whose
 # name contains Private, and it closes only a title whose count increased.
+# Window titles are the items after the last separator in the Window menu.
+# Private browsing adds commands above that separator, including
+# "Move Tab to New Private Window" and "Lock All Private Windows".
 # The page opens WebStore. SahpoolOrEphemeral must come back EphemeralFallback
 # and still read a row. SahpoolOnly must come back EphemeralFallbackRequired.
 
@@ -47,15 +50,30 @@ APP
 }
 
 document_titles() {
-  local title
-  while IFS= read -r title; do
-    case $title in
-      "" | "missing value" | Minimize | Zoom | Fill | Center | "Full Screen" | "Enter Full Screen" | "Exit Full Screen" | "Show Previous Tab" | "Show Next Tab" | "Show All Tabs" | "Bring All to Front" | "Arrange in Front" | "Minimize All" | "Zoom All" | "Merge All Windows" | "Move Window to Left Side of Screen" | "Move Window to Right Side of Screen" | "Tile Window to Left of Screen" | "Tile Window to Right of Screen" | "Replace Tiled Window")
+  python3 -c '
+import sys
+lines = sys.stdin.read().splitlines()
+last_sep = -1
+for index, line in enumerate(lines):
+    if line in ("", "missing value"):
+        last_sep = index
+kept = lines[last_sep + 1 :] if last_sep >= 0 else lines
+skip = {
+    "Minimize", "Minimise", "Zoom", "Fill", "Center", "Centre",
+    "Full Screen", "Enter Full Screen", "Exit Full Screen",
+    "Show Previous Tab", "Show Next Tab", "Show All Tabs",
+    "Bring All to Front", "Arrange in Front",
+    "Minimize All", "Minimise All", "Zoom All", "Merge All Windows",
+    "Move Window to Left Side of Screen", "Move Window to Right Side of Screen",
+    "Tile Window to Left of Screen", "Tile Window to Right of Screen",
+    "Replace Tiled Window", "Move Tab to New Window",
+    "Move Tab to New Private Window", "Lock All Private Windows",
+}
+for line in kept:
+    if line in skip or line == "missing value":
         continue
-        ;;
-    esac
-    printf '%s\n' "$title"
-  done
+    print(line)
+'
 }
 
 increased_titles() {

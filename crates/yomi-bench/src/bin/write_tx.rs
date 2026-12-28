@@ -13,13 +13,9 @@ use yomi_storage::{ID_MIGRATIONS, IdRow, RemoteShape, SCHEMA_VERSION, StorageErr
 const ROWS: u64 = 500;
 const SAMPLES: usize = 100;
 const P99_LIMIT_PS: u64 = 4_000_000_000;
-// `open` leaves wal_autocheckpoint at 1000. A 500-row commit is about 13
-// frames, so that checkpoint lands about every 73 commits. Waiting 24
-// commits after one checkpoint puts exactly one later checkpoint inside
-// the 100 timed samples. p99 drops that single sample. The log is already
-// at its steady size, so the window does not also pay the first extension.
-const AFTER_CHECKPOINT: usize = 24;
-const CHECKPOINT_CAP: usize = 240;
+// The first commit creates the WAL and syncs its header. `open` leaves
+// automatic checkpoints off, so the timed commits do not checkpoint.
+const WARMUP: usize = 4;
 
 fn main() {
     std::process::exit(run());
@@ -47,10 +43,13 @@ fn run() -> i32 {
         eprintln!("migrate failed");
         return 1;
     }
-    let mut next = match settle_wal(&mut store, scratch.path()) {
-        Ok(next) => next,
-        Err(code) => return code,
-    };
+    let mut next = 0u64;
+    for _ in 0..WARMUP {
+        next = match write_rows(&mut store, next) {
+            Ok(next) => next,
+            Err(code) => return code,
+        };
+    }
     let mut samples = [0u64; SAMPLES];
     for sample in &mut samples {
         let start = now();
@@ -83,44 +82,6 @@ fn run() -> i32 {
         return 3;
     }
     0
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn settle_wal(store: &mut NativeStore, path: &Path) -> Result<u64, i32> {
-    let mut next = write_rows(store, 0)?;
-    let baseline = wal_ckpt(path).unwrap_or(0);
-    let mut checkpointed = false;
-    for _ in 1..CHECKPOINT_CAP {
-        next = write_rows(store, next)?;
-        if wal_ckpt(path).unwrap_or(0) > baseline {
-            checkpointed = true;
-            break;
-        }
-    }
-    if !checkpointed {
-        eprintln!("wal did not reach a production checkpoint");
-        return Err(4);
-    }
-    for _ in 0..AFTER_CHECKPOINT {
-        next = write_rows(store, next)?;
-    }
-    Ok(next)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn wal_ckpt(path: &Path) -> Option<u32> {
-    wal_meta(path).map(|(_, seq)| seq)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::disallowed_types, clippy::disallowed_methods)]
-fn wal_meta(path: &Path) -> Option<(u64, u32)> {
-    let mut file = std::fs::File::open(suffix(path, "-wal")).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut hdr = [0u8; 16];
-    std::io::Read::read_exact(&mut file, &mut hdr).ok()?;
-    let seq = u32::from_be_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]);
-    Some((len, seq))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -64,5 +64,9 @@ fn apply_pragmas(conn: &Connection) -> Result<(), StorageError> {
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StorageError::Io);
     }
+    // A commit past the default 1000-page threshold checkpoints the database
+    // and the next commit syncs a new WAL header. `quiesce` is that checkpoint.
+    conn.execute_batch("PRAGMA wal_autocheckpoint = 0")
+        .map_err(map_err)?;
     Ok(())
 }
