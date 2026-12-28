@@ -10,6 +10,7 @@ bumpalo = "=3.20.4"
 compact_str = { version = "=0.9.0", default-features = false }
 lasso = { version = "=0.7.3", default-features = false }
 quick_cache = { version = "=0.8.0", default-features = false }
+smallvec = { version = "=1.16.7", default-features = false }
 yomi-id = { path = "../yomi-id" }
 yomi-prim = { path = "../yomi-prim" }
 

@@ -120,6 +120,12 @@ impl Sim {
     }
 }
 
+impl yomi_core::ClockPort for Sim {
+    fn now_ms(&self) -> u64 {
+        self.now
+    }
+}
+
 impl ClockPort for Sim {
     fn clock(&self) -> u64 {
         self.now

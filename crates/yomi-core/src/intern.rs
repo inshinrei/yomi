@@ -98,6 +98,12 @@ impl CappedInterner {
     pub fn symbol_eq_str(&self, symbol: &VocabSymbol, text: &str) -> bool {
         self.resolve(symbol) == text
     }
+
+    pub(crate) fn sorted_vocab(&self) -> Vec<&str> {
+        let mut words: Vec<&str> = self.rodeo.iter().map(|(_, text)| text).collect();
+        words.sort_unstable();
+        words
+    }
 }
 
 const _: () = {
