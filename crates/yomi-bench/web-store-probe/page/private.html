@@ -1,0 +1,44 @@
+<!doctype html>
+<title>yomi-safari-private-probe</title>
+<pre id="out">running</pre>
+<script type="module">
+const out = document.querySelector("#out");
+
+function connect() {
+  const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("worker start")), 20000);
+    worker.onerror = (event) => {
+      clearTimeout(timer);
+      reject(new Error(event.message || "worker error"));
+    };
+    worker.onmessage = (event) => {
+      if (event.data !== "ready") {
+        return;
+      }
+      clearTimeout(timer);
+      resolve(worker);
+    };
+  });
+}
+
+try {
+  const worker = await connect();
+  const report = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout private")), 60000);
+    worker.onmessage = (event) => {
+      clearTimeout(timer);
+      resolve(event.data);
+    };
+    worker.postMessage(["private", ""]);
+  });
+  worker.terminate();
+  const text = "private " + report;
+  out.textContent = text;
+  fetch("/result?m=" + encodeURIComponent(text), { cache: "no-store" }).catch(() => {});
+} catch (err) {
+  const text = "private fail page " + (err && err.message ? err.message : err);
+  out.textContent = text;
+  fetch("/result?m=" + encodeURIComponent(text), { cache: "no-store" }).catch(() => {});
+}
+</script>

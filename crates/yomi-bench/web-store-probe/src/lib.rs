@@ -8,6 +8,11 @@ use yomi_storage::{
 };
 use yomi_web::{Intent, OpenRequest, ProfileId, WebStore};
 
+const P99_LIMIT_MS: f64 = 12.0;
+// Sahpool's first slot flushes sit outside the timed window. The 12 ms
+// gate still applies to the following 100 commits.
+const BENCH_WARMUP: u64 = 16;
+
 thread_local! {
     static HELD: RefCell<Option<WebStore>> = const { RefCell::new(None) };
 }
@@ -28,10 +33,13 @@ pub fn start(cmd: &str, profile: &str, done: JsValue) {
 async fn dispatch(cmd: &str, profile: &str) -> String {
     match cmd {
         "scenario" => scenario().await,
+        "private" => private_mode().await,
         "hold" => hold(profile).await,
         "release" => release(),
         "contend" => contend(profile).await,
+        "contend-only" => contend_only(profile).await,
         "read" => read_back(profile).await,
+        "restart" => restart().await,
         _ => format!("fail command {cmd}"),
     }
 }
@@ -109,33 +117,82 @@ async fn scenario() -> String {
     }
     let _ = again_b.quiesce(5_000);
 
-    let mut bench = match open_profile("bench").await {
-        Ok(store) => store,
-        Err(err) => return format!("fail open bench {err:?}"),
-    };
-    if let Err(err) = prepare(&mut bench) {
-        return format!("fail migrate bench {err:?}");
+    match bench_line().await {
+        Ok(line) | Err(line) => line,
     }
-    let mut max_ms = 0.0;
-    for batch in 0..7u64 {
-        let start = js_sys::Date::now();
-        let wrote = bench.write_tx(|tx| {
-            for offset in 1..=500u64 {
-                let local = batch * 500 + offset;
-                tx.insert_id(&row(local, local as i64))?;
-            }
-            Ok(())
-        });
-        let elapsed = js_sys::Date::now() - start;
-        if let Err(err) = wrote {
-            return format!("fail bench write {err:?}");
-        }
-        if elapsed > max_ms {
-            max_ms = elapsed;
-        }
+}
+
+async fn bench_line() -> Result<String, String> {
+    let mut bench = open_profile("bench")
+        .await
+        .map_err(|err| format!("fail open bench {err:?}"))?;
+    if bench.durability_mode() != DurabilityMode::Persistent {
+        let mode = bench.durability_mode();
+        let _ = bench.quiesce(1_000);
+        return Err(format!("fail bench dur {mode:?}"));
+    }
+    prepare(&mut bench).map_err(|err| format!("fail migrate bench {err:?}"))?;
+    let mut next = 1u64;
+    for _ in 0..BENCH_WARMUP {
+        write_batch(&mut bench, next).map_err(|err| format!("fail bench warmup {err:?}"))?;
+        next += 500;
+    }
+    let mut samples = Vec::with_capacity(100);
+    for _ in 0..100u64 {
+        let start = now_ms();
+        write_batch(&mut bench, next).map_err(|err| format!("fail bench write {err:?}"))?;
+        samples.push(now_ms() - start);
+        next += 500;
     }
     let _ = bench.quiesce(5_000);
-    format!("ok persistent max_ms {max_ms:.3}")
+    let Some(p99) = percentile_ms(&samples, 99) else {
+        return Err("fail bench p99".to_string());
+    };
+    let Some(p50) = percentile_ms(&samples, 50) else {
+        return Err("fail bench p50".to_string());
+    };
+    if p99 > P99_LIMIT_MS {
+        return Err(format!(
+            "fail bench p99_ms {p99:.3} p50_ms {p50:.3} over {P99_LIMIT_MS:.0}"
+        ));
+    }
+    Ok(format!(
+        "ok persistent p99_ms {p99:.3} p50_ms {p50:.3} n {}",
+        samples.len()
+    ))
+}
+
+async fn private_mode() -> String {
+    let mut store = match open_profile("private").await {
+        Ok(store) => store,
+        Err(err) => return format!("fail private open {err:?}"),
+    };
+    let mode = store.durability_mode();
+    if mode != DurabilityMode::EphemeralFallback {
+        let _ = store.quiesce(1_000);
+        return format!("fail private dur {mode:?}");
+    }
+    if let Err(err) = prepare(&mut store) {
+        return format!("fail private migrate {err:?}");
+    }
+    if let Err(err) = write_remote(&mut store, 1, 7) {
+        return format!("fail private write {err:?}");
+    }
+    match read_remote(&store, 1) {
+        Ok(Some(7)) => {}
+        other => return format!("fail private read {other:?}"),
+    }
+    let _ = store.quiesce(1_000);
+    match open_intent("privateonly", Intent::SahpoolOnly).await {
+        Err(StorageError::EphemeralFallbackRequired) => {}
+        Ok(mut opened) => {
+            let opened_mode = opened.durability_mode();
+            let _ = opened.quiesce(1_000);
+            return format!("fail private only opened {opened_mode:?}");
+        }
+        Err(err) => return format!("fail private only {err:?}"),
+    }
+    format!("ephemeral {mode:?}")
 }
 
 async fn hold(profile: &str) -> String {
@@ -179,6 +236,51 @@ async fn contend(profile: &str) -> String {
     }
 }
 
+async fn contend_only(profile: &str) -> String {
+    match open_intent(profile, Intent::SahpoolOnly).await {
+        Err(StorageError::BusyTimeout) => "busy only".to_string(),
+        Ok(mut store) => {
+            let mode = store.durability_mode();
+            let _ = store.quiesce(1_000);
+            format!("fail contend only opened {mode:?}")
+        }
+        Err(err) => format!("fail contend only {err:?}"),
+    }
+}
+
+async fn restart() -> String {
+    let first = match persisted("accta", 111).await {
+        Ok(mode) => mode,
+        Err(err) => return format!("fail restart accta {err}"),
+    };
+    let second = match persisted("acctb", 222).await {
+        Ok(mode) => mode,
+        Err(err) => return format!("fail restart acctb {err}"),
+    };
+    format!("restart 111 {first:?} 222 {second:?}")
+}
+
+async fn persisted(profile: &str, remote: i64) -> Result<DurabilityMode, String> {
+    let mut store = open_profile(profile)
+        .await
+        .map_err(|err| format!("{err:?}"))?;
+    let mode = store.durability_mode();
+    if mode != DurabilityMode::Persistent {
+        let _ = store.quiesce(1_000);
+        return Err(format!("{mode:?}"));
+    }
+    if let Err(err) = prepare(&mut store) {
+        let _ = store.quiesce(1_000);
+        return Err(format!("migrate {err:?}"));
+    }
+    let row = read_remote(&store, 1);
+    let _ = store.quiesce(5_000);
+    match row {
+        Ok(Some(found)) if found == remote => Ok(mode),
+        other => Err(format!("{other:?}")),
+    }
+}
+
 async fn read_back(profile: &str) -> String {
     let mut store = match open_profile(profile).await {
         Ok(store) => store,
@@ -197,9 +299,39 @@ async fn read_back(profile: &str) -> String {
 }
 
 async fn open_profile(profile: &str) -> Result<WebStore, StorageError> {
+    open_intent(profile, Intent::SahpoolOrEphemeral).await
+}
+
+async fn open_intent(profile: &str, intent: Intent) -> Result<WebStore, StorageError> {
     let profile = ProfileId::new(profile)?;
-    let request = OpenRequest::try_new(profile, SCHEMA_VERSION, Intent::SahpoolOrEphemeral)?;
+    let request = OpenRequest::try_new(profile, SCHEMA_VERSION, intent)?;
     WebStore::open(&request).await
+}
+
+fn percentile_ms(samples: &[f64], pct: u128) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut ordered = samples.to_vec();
+    ordered.sort_by(f64::total_cmp);
+    let index = order_index(ordered.len(), pct, 100)?;
+    ordered.get(index).copied()
+}
+
+fn order_index(n: usize, numer: u128, denom: u128) -> Option<usize> {
+    if denom == 0 {
+        return None;
+    }
+    let width = u128::try_from(n).ok()?;
+    if width == 0 {
+        return None;
+    }
+    let product = numer.checked_mul(width)?;
+    let span = denom.checked_sub(1)?;
+    let ceil_div = product.checked_add(span)?.checked_div(denom)?;
+    let raw = ceil_div.saturating_sub(1);
+    let last = width - 1;
+    usize::try_from(raw.min(last)).ok()
 }
 
 fn prepare(store: &mut WebStore) -> Result<(), StorageError> {
@@ -208,6 +340,33 @@ fn prepare(store: &mut WebStore) -> Result<(), StorageError> {
 
 fn write_remote(store: &mut WebStore, local: u64, remote: i64) -> Result<(), StorageError> {
     store.write_tx(|tx| tx.insert_id(&row(local, remote)))
+}
+
+fn write_batch(store: &mut WebStore, start: u64) -> Result<(), StorageError> {
+    store.write_tx(|tx| {
+        for offset in 0..500u64 {
+            let local = start + offset;
+            tx.insert_id(&row(local, local as i64))?;
+        }
+        Ok(())
+    })
+}
+
+fn now_ms() -> f64 {
+    let global = js_sys::global();
+    let Ok(performance) = js_sys::Reflect::get(&global, &JsValue::from_str("performance")) else {
+        return js_sys::Date::now();
+    };
+    let Ok(now) = js_sys::Reflect::get(&performance, &JsValue::from_str("now")) else {
+        return js_sys::Date::now();
+    };
+    let Ok(fun) = now.dyn_into::<js_sys::Function>() else {
+        return js_sys::Date::now();
+    };
+    fun.call0(&performance)
+        .ok()
+        .and_then(|value| value.as_f64())
+        .unwrap_or_else(js_sys::Date::now)
 }
 
 fn read_remote(store: &WebStore, local: u64) -> Result<Option<i64>, StorageError> {
