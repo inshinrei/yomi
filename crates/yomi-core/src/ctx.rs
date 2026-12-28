@@ -47,6 +47,10 @@ impl<'a> StepCtx<'a> {
         self.lifecycle
     }
 
+    pub fn schedule_len(&self, lane: Lane) -> usize {
+        self.scheduler.lane_len(lane)
+    }
+
     pub fn schedule_work(&mut self, lane: Lane, work: PendingWork) -> Result<(), CoreError> {
         let bytes = work.payload_bytes();
         if bytes > self.max_work_item_bytes {

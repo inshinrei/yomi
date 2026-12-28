@@ -307,11 +307,15 @@ fn noop_drain_preserves_last_error() {
     assert_eq!(engine.drain_scheduled(1, 2, &mut effects), 1);
     assert_eq!(engine.last_error(), Some(CoreError::Reducer));
     let before = engine.state_hash();
-    assert_eq!(engine.drain_scheduled(0, 2, &mut effects), 0);
+    let clock = engine.now_ms();
+    assert_eq!(engine.drain_scheduled(0, 99, &mut effects), 0);
     assert_eq!(engine.last_error(), Some(CoreError::Reducer));
+    assert_eq!(engine.now_ms(), clock);
     assert_eq!(engine.state_hash(), before);
-    assert_eq!(engine.drain_scheduled(4, 2, &mut effects), 0);
+    assert_eq!(engine.drain_scheduled(4, 99, &mut effects), 0);
     assert_eq!(engine.last_error(), Some(CoreError::Reducer));
+    assert_eq!(engine.now_ms(), clock);
+    assert_eq!(engine.state_hash(), before);
 }
 
 #[test]

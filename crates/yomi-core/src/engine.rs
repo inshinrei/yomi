@@ -97,6 +97,10 @@ impl<R: DomainReducer> CoreEngine<R> {
         self.last_error
     }
 
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
     pub fn reducer(&self) -> &R {
         &self.reducer
     }
@@ -156,6 +160,9 @@ impl<R: DomainReducer> CoreEngine<R> {
         now_ms: u64,
         out_effects: &mut Vec<Effect>,
     ) -> usize {
+        if max_items == 0 || self.scheduler_empty() {
+            return 0;
+        }
         self.now_ms = now_ms;
         let mut done = 0usize;
         let mut effects_emitted = 0usize;
@@ -295,6 +302,13 @@ impl<R: DomainReducer> CoreEngine<R> {
 impl<R: DomainReducer> CoreEngine<R> {
     pub fn schedule_len(&self, lane: Lane) -> usize {
         self.scheduler.lane_len(lane)
+    }
+
+    fn scheduler_empty(&self) -> bool {
+        self.scheduler.lane_len(Lane::P0Interactive) == 0
+            && self.scheduler.lane_len(Lane::P1ActiveView) == 0
+            && self.scheduler.lane_len(Lane::P2Background) == 0
+            && self.scheduler.lane_len(Lane::P3Maintenance) == 0
     }
 
     pub fn low_prio_dropped(&self) -> u64 {

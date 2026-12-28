@@ -146,6 +146,21 @@ impl DomainReducer for ReplayReducer {
     }
 }
 
+fn enqueue(
+    reducer: &mut ReplayReducer,
+    ctx: &mut StepCtx<'_>,
+    lane: Lane,
+    lane_bits: u8,
+    work: PendingWork,
+) -> Result<(), CoreError> {
+    let before = ctx.schedule_len(lane);
+    ctx.schedule_work(lane, work)?;
+    if ctx.schedule_len(lane) > before {
+        reducer.lanes |= 1 << lane_bits;
+    }
+    Ok(())
+}
+
 fn apply_bytes(
     reducer: &mut ReplayReducer,
     ctx: &mut StepCtx<'_>,
@@ -189,9 +204,11 @@ fn apply_bytes(
                 2 => Lane::P2Background,
                 _ => Lane::P3Maintenance,
             };
-            reducer.lanes |= 1 << lane_bits;
-            ctx.schedule_work(
+            enqueue(
+                reducer,
+                ctx,
                 lane,
+                lane_bits,
                 PendingWork::Command {
                     cmd_id: id as u32,
                     payload: CommandBytes::new(bytes.to_vec()),
@@ -232,11 +249,26 @@ fn apply_bytes(
             ctx.emit(Effect::CancelTimer {
                 timer_id: draw as u32,
             })?;
-            ctx.schedule_work(Lane::P2Background, PendingWork::Inbound(vec![0; 64]))?;
-            ctx.schedule_work(Lane::P3Maintenance, PendingWork::Inbound(vec![1; 64]))?;
+            enqueue(
+                reducer,
+                ctx,
+                Lane::P2Background,
+                2,
+                PendingWork::Inbound(vec![0; 64]),
+            )?;
+            enqueue(
+                reducer,
+                ctx,
+                Lane::P3Maintenance,
+                3,
+                PendingWork::Inbound(vec![1; 64]),
+            )?;
             if draw & 1 == 1 {
-                ctx.schedule_work(
+                enqueue(
+                    reducer,
+                    ctx,
                     Lane::P0Interactive,
+                    0,
                     PendingWork::Timer {
                         timer_id: 0xffff_fffe,
                     },
