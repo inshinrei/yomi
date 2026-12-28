@@ -7,3 +7,13 @@ pub enum PendingWork {
     Timer { timer_id: u32 },
     Idle,
 }
+
+impl PendingWork {
+    pub fn payload_bytes(&self) -> usize {
+        match self {
+            Self::Command { payload, .. } => payload.as_slice().len(),
+            Self::Inbound(bytes) => bytes.len(),
+            Self::Timer { .. } | Self::Idle => 0,
+        }
+    }
+}

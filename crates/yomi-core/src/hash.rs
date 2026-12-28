@@ -8,6 +8,28 @@ use crate::work::PendingWork;
 const OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
 const PRIME: u64 = 0x100_0000_01B3;
 
+pub struct StateHasher {
+    hash: u64,
+}
+
+impl StateHasher {
+    pub(crate) const fn from_hash(hash: u64) -> Self {
+        Self { hash }
+    }
+
+    pub(crate) const fn finish(self) -> u64 {
+        self.hash
+    }
+
+    pub fn mix_u64(&mut self, value: u64) {
+        self.hash = mix(self.hash, value);
+    }
+
+    pub fn mix_bytes(&mut self, bytes: &[u8]) {
+        self.hash = mix_bytes(self.hash, bytes);
+    }
+}
+
 pub(crate) const fn start() -> u64 {
     OFFSET
 }

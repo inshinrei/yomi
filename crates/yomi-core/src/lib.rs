@@ -19,13 +19,17 @@ mod working_set;
 pub use bytes::{CommandBytes, NetOutcomeBytes};
 pub use ctx::StepCtx;
 pub use effect::{BlobEffect, DbOp, Effect, NetEffect, ReadSpec};
-pub use engine::{CoreEngine, DEFAULT_LANE_CAPS, DEFAULT_LANE_WEIGHTS};
+pub use engine::{
+    CoreEngine, DEFAULT_LANE_CAPS, DEFAULT_LANE_WEIGHTS, DEFAULT_MAX_EFFECTS_PER_STEP,
+    DEFAULT_MAX_QUEUED_BYTES, DEFAULT_MAX_WORK_ITEM_BYTES,
+};
 pub use error::CoreError;
 pub use event::{DirtyKeys, Event};
+pub use hash::StateHasher;
 pub use intern::{CappedInterner, DEFAULT_INTERNER_BYTES, DEFAULT_INTERNER_CAP, VocabSymbol};
 pub use lifecycle::{LifecycleEvent, LifecycleState};
 pub use ports::{ClockPort, RngPort};
-pub use reducer::DomainReducer;
+pub use reducer::{DomainReducer, NoopReducer};
 pub use row::CachedRow;
 pub use scratch::{BatchScratch, DEFAULT_SCRATCH_CAP_BYTES, ScratchFull};
 pub use work::PendingWork;
@@ -60,7 +64,10 @@ const _: () = {
     assert!(size_of::<Event>() == 152 && align_of::<Event>() == 8);
     assert!(size_of::<Effect>() == 40 && align_of::<Effect>() == 8);
     assert!(size_of::<DirtyKeys>() == 144 && align_of::<DirtyKeys>() == 8);
-    assert!(size_of::<StepCtx<'_>>() == 72 && align_of::<StepCtx<'_>>() == 8);
+    assert!(size_of::<StepCtx<'_>>() == 120 && align_of::<StepCtx<'_>>() == 8);
+    assert!(
+        size_of::<CoreEngine<NoopReducer>>() == 656 && align_of::<CoreEngine<NoopReducer>>() == 8
+    );
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -81,9 +88,14 @@ const _: () = {
     assert!(size_of::<Event>() == 152 && align_of::<Event>() == 8);
     assert!(size_of::<Effect>() == 32 && align_of::<Effect>() == 8);
     assert!(size_of::<DirtyKeys>() == 144 && align_of::<DirtyKeys>() == 8);
-    assert!(size_of::<StepCtx<'_>>() == 48 && align_of::<StepCtx<'_>>() == 8);
+    assert!(size_of::<StepCtx<'_>>() == 72 && align_of::<StepCtx<'_>>() == 8);
+    assert!(
+        size_of::<CoreEngine<NoopReducer>>() == 432 && align_of::<CoreEngine<NoopReducer>>() == 8
+    );
 };
 
+#[cfg(test)]
+mod engine_limit_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]

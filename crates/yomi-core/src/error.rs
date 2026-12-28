@@ -5,4 +5,6 @@ pub enum CoreError {
     BadPayload = 2,
     ScheduleFull = 3,
     ScratchFull = 4,
+    EffectLimitExceeded = 5,
+    WorkTooLarge = 6,
 }

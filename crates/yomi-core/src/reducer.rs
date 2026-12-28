@@ -2,6 +2,7 @@ use yomi_id::EntityKey;
 
 use crate::ctx::StepCtx;
 use crate::error::CoreError;
+use crate::hash::StateHasher;
 use crate::lifecycle::LifecycleEvent;
 use crate::work::PendingWork;
 
@@ -60,5 +61,25 @@ pub trait DomainReducer {
             PendingWork::Timer { timer_id } => self.on_timer(ctx, timer_id, ctx.now_ms()),
             PendingWork::Idle => Ok(()),
         }
+    }
+
+    fn hash_state(&self, hasher: &mut StateHasher) {
+        let _ = hasher;
+    }
+}
+
+pub struct NoopReducer;
+
+impl DomainReducer for NoopReducer {
+    fn on_command(&mut self, _ctx: &mut StepCtx<'_>, _cmd: &[u8]) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn on_inbound_batch(
+        &mut self,
+        _ctx: &mut StepCtx<'_>,
+        _decoded_events: &[u8],
+    ) -> Result<(), CoreError> {
+        Ok(())
     }
 }

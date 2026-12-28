@@ -48,7 +48,7 @@ impl DomainReducer for Probe {
         }
         let _ = ctx.scratch().try_alloc_slice_copy(cmd);
         if cmd.first() == Some(&1) {
-            ctx.emit(Effect::CancelTimer { timer_id: 1 });
+            ctx.emit(Effect::CancelTimer { timer_id: 1 })?;
         }
         if cmd.first() == Some(&2) {
             ctx.schedule_work(Lane::P0Interactive, PendingWork::Idle)?;
@@ -60,7 +60,7 @@ impl DomainReducer for Probe {
                     key: key(1),
                     bytes: cmd.to_vec(),
                 }],
-            });
+            })?;
         }
         Ok(())
     }
@@ -74,7 +74,7 @@ impl DomainReducer for Probe {
         ctx.emit(Effect::DbRead {
             read_id: decoded_events.len() as u64,
             spec: ReadSpec::Key(key(1)),
-        });
+        })?;
         Ok(())
     }
 
@@ -88,7 +88,7 @@ impl DomainReducer for Probe {
         ctx.emit(Effect::ScheduleTimer {
             timer_id,
             delay_ms: now_ms,
-        });
+        })?;
         Ok(())
     }
 
@@ -101,7 +101,7 @@ impl DomainReducer for Probe {
         self.batches = self.batches.saturating_add(1);
         ctx.emit(Effect::EmitQueryDeltas {
             frame_bytes: dirty_keys.len().to_le_bytes().to_vec(),
-        });
+        })?;
         let _ = tx_id;
         Ok(())
     }

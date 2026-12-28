@@ -4,9 +4,10 @@ use crate::ctx::StepCtx;
 use crate::effect::Effect;
 use crate::error::CoreError;
 use crate::event::Event;
-use crate::hash::{mix, mix_bytes, mix_key, mix_lifecycle, mix_work, start};
+use crate::hash::{StateHasher, mix, mix_bytes, mix_key, mix_lifecycle, mix_work, start};
 use crate::intern::CappedInterner;
 use crate::lifecycle::LifecycleState;
+use crate::ports::ClockPort;
 use crate::reducer::DomainReducer;
 use crate::scratch::BatchScratch;
 use crate::work::PendingWork;
@@ -14,6 +15,9 @@ use crate::working_set::WorkingSet;
 
 pub const DEFAULT_LANE_CAPS: [usize; 4] = [256, 512, 512, 256];
 pub const DEFAULT_LANE_WEIGHTS: [u8; 4] = [8, 4, 2, 1];
+pub const DEFAULT_MAX_EFFECTS_PER_STEP: usize = 1_024;
+pub const DEFAULT_MAX_WORK_ITEM_BYTES: usize = 1_048_576;
+pub const DEFAULT_MAX_QUEUED_BYTES: usize = 4_194_304;
 
 pub struct CoreEngine<R: DomainReducer> {
     working_set: WorkingSet,
@@ -25,6 +29,11 @@ pub struct CoreEngine<R: DomainReducer> {
     now_ms: u64,
     effect_hash: u64,
     last_error: Option<CoreError>,
+    queued_bytes: usize,
+    byte_dropped: u64,
+    max_effects_per_step: usize,
+    max_work_item_bytes: usize,
+    max_queued_bytes: usize,
 }
 
 impl<R: DomainReducer> CoreEngine<R> {
@@ -55,6 +64,11 @@ impl<R: DomainReducer> CoreEngine<R> {
             now_ms: 0,
             effect_hash: start(),
             last_error: None,
+            queued_bytes: 0,
+            byte_dropped: 0,
+            max_effects_per_step: DEFAULT_MAX_EFFECTS_PER_STEP,
+            max_work_item_bytes: DEFAULT_MAX_WORK_ITEM_BYTES,
+            max_queued_bytes: DEFAULT_MAX_QUEUED_BYTES,
         }
     }
 
@@ -90,10 +104,26 @@ impl<R: DomainReducer> CoreEngine<R> {
         &mut self.reducer
     }
 
+    pub fn queued_bytes(&self) -> usize {
+        self.queued_bytes
+    }
+
+    pub fn set_limits(
+        &mut self,
+        max_effects_per_step: usize,
+        max_work_item_bytes: usize,
+        max_queued_bytes: usize,
+    ) {
+        self.max_effects_per_step = max_effects_per_step;
+        self.max_work_item_bytes = max_work_item_bytes;
+        self.max_queued_bytes = max_queued_bytes;
+    }
+
     pub fn reset_scratch(&mut self) {
         self.scratch.reset();
     }
 
+    /// `now_ms` is the authoritative clock for this step. `TimerFired.now_ms` is ignored.
     pub fn step(
         &mut self,
         event: Event,
@@ -110,6 +140,15 @@ impl<R: DomainReducer> CoreEngine<R> {
         result
     }
 
+    pub fn step_clock<C: ClockPort>(
+        &mut self,
+        event: Event,
+        clock: &C,
+        out_effects: &mut Vec<Effect>,
+    ) -> Result<(), CoreError> {
+        self.step(event, clock.now_ms(), out_effects)
+    }
+
     pub fn drain_scheduled(
         &mut self,
         max_items: usize,
@@ -117,11 +156,14 @@ impl<R: DomainReducer> CoreEngine<R> {
         out_effects: &mut Vec<Effect>,
     ) -> usize {
         self.now_ms = now_ms;
+        self.last_error = None;
         let mut done = 0usize;
         while done < max_items {
             let Some((_, work)) = self.scheduler.pop_strict() else {
                 break;
             };
+            self.queued_bytes = self.queued_bytes.saturating_sub(work.payload_bytes());
+            let mut effects_emitted = 0usize;
             let result = {
                 let mut ctx = StepCtx {
                     working_set: &mut self.working_set,
@@ -132,6 +174,12 @@ impl<R: DomainReducer> CoreEngine<R> {
                     now_ms,
                     out_effects,
                     effect_hash: &mut self.effect_hash,
+                    effects_emitted: &mut effects_emitted,
+                    max_effects: self.max_effects_per_step,
+                    queued_bytes: &mut self.queued_bytes,
+                    max_work_item_bytes: self.max_work_item_bytes,
+                    max_queued_bytes: self.max_queued_bytes,
+                    byte_dropped: &mut self.byte_dropped,
                 };
                 self.reducer.on_work(&mut ctx, work)
             };
@@ -143,6 +191,15 @@ impl<R: DomainReducer> CoreEngine<R> {
             }
         }
         done
+    }
+
+    pub fn drain_clock<C: ClockPort>(
+        &mut self,
+        max_items: usize,
+        clock: &C,
+        out_effects: &mut Vec<Effect>,
+    ) -> usize {
+        self.drain_scheduled(max_items, clock.now_ms(), out_effects)
     }
 
     pub fn state_hash(&self) -> u64 {
@@ -165,6 +222,7 @@ impl<R: DomainReducer> CoreEngine<R> {
             hash = mix_bytes(hash, word.as_bytes());
         }
         hash = mix(hash, 4);
+        hash = mix(hash, self.queued_bytes as u64);
         for lane in [
             Lane::P0Interactive,
             Lane::P1ActiveView,
@@ -176,11 +234,15 @@ impl<R: DomainReducer> CoreEngine<R> {
                 hash = mix_work(hash, lane, work);
             }
         }
-        hash = mix(hash, self.scheduler.count(Counter::LowPrioDropped));
+        hash = mix(hash, self.low_prio_dropped());
         hash = mix(hash, 5);
         hash = mix(hash, self.effect_hash);
         hash = mix(hash, 6);
         hash = mix(hash, self.scratch.count(Counter::ScratchResets));
+        hash = mix(hash, 7);
+        let mut hasher = StateHasher::from_hash(hash);
+        self.reducer.hash_state(&mut hasher);
+        hash = hasher.finish();
         match self.last_error {
             Some(error) => mix(hash, error as u64),
             None => mix(hash, 0),
@@ -193,6 +255,7 @@ impl<R: DomainReducer> CoreEngine<R> {
         now_ms: u64,
         out_effects: &mut Vec<Effect>,
     ) -> Result<(), CoreError> {
+        let mut effects_emitted = 0usize;
         let mut ctx = StepCtx {
             working_set: &mut self.working_set,
             scratch: &mut self.scratch,
@@ -202,6 +265,12 @@ impl<R: DomainReducer> CoreEngine<R> {
             now_ms,
             out_effects,
             effect_hash: &mut self.effect_hash,
+            effects_emitted: &mut effects_emitted,
+            max_effects: self.max_effects_per_step,
+            queued_bytes: &mut self.queued_bytes,
+            max_work_item_bytes: self.max_work_item_bytes,
+            max_queued_bytes: self.max_queued_bytes,
+            byte_dropped: &mut self.byte_dropped,
         };
         match event {
             Event::UserCommand { payload, .. } => {
@@ -214,9 +283,7 @@ impl<R: DomainReducer> CoreEngine<R> {
                 self.reducer
                     .on_net_result(&mut ctx, req_id, outcome.as_slice())
             }
-            Event::TimerFired { timer_id, now_ms } => {
-                self.reducer.on_timer(&mut ctx, timer_id, now_ms)
-            }
+            Event::TimerFired { timer_id, .. } => self.reducer.on_timer(&mut ctx, timer_id, now_ms),
             Event::Lifecycle(lifecycle) => self.reducer.on_lifecycle(&mut ctx, lifecycle),
         }
     }
@@ -228,6 +295,8 @@ impl<R: DomainReducer> CoreEngine<R> {
     }
 
     pub fn low_prio_dropped(&self) -> u64 {
-        self.scheduler.count(Counter::LowPrioDropped)
+        self.scheduler
+            .count(Counter::LowPrioDropped)
+            .saturating_add(self.byte_dropped)
     }
 }

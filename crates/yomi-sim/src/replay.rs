@@ -1,7 +1,8 @@
 use smallvec::SmallVec;
 use yomi_core::{
-    CachedRow, ClockPort, CommandBytes, CoreEngine, DomainReducer, Effect, Event, LifecycleEvent,
-    NetOutcomeBytes, PendingWork, RngPort, StepCtx,
+    BlobEffect, CachedRow, ClockPort, CommandBytes, CoreEngine, CoreError, DbOp, DomainReducer,
+    Effect, Event, LifecycleEvent, NetEffect, NetOutcomeBytes, PendingWork, ReadSpec, RngPort,
+    StateHasher, StepCtx,
 };
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::Lane;
@@ -15,6 +16,10 @@ pub struct ReplayClock {
 impl ReplayClock {
     pub const fn new(now_ms: u64) -> Self {
         Self { now_ms }
+    }
+
+    pub fn advance(&mut self, by: u64) {
+        self.now_ms = self.now_ms.saturating_add(by);
     }
 }
 
@@ -40,23 +45,22 @@ impl RngPort for ReplayRng {
     }
 }
 
-struct ReplayReducer;
+struct ReplayReducer {
+    rng: ReplayRng,
+    draws: u64,
+}
 
 impl DomainReducer for ReplayReducer {
-    fn on_command(
-        &mut self,
-        ctx: &mut StepCtx<'_>,
-        cmd: &[u8],
-    ) -> Result<(), yomi_core::CoreError> {
-        apply_bytes(ctx, cmd)
+    fn on_command(&mut self, ctx: &mut StepCtx<'_>, cmd: &[u8]) -> Result<(), CoreError> {
+        apply_bytes(self, ctx, cmd)
     }
 
     fn on_inbound_batch(
         &mut self,
         ctx: &mut StepCtx<'_>,
         decoded_events: &[u8],
-    ) -> Result<(), yomi_core::CoreError> {
-        apply_bytes(ctx, decoded_events)
+    ) -> Result<(), CoreError> {
+        apply_bytes(self, ctx, decoded_events)
     }
 
     fn on_timer(
@@ -64,12 +68,11 @@ impl DomainReducer for ReplayReducer {
         ctx: &mut StepCtx<'_>,
         timer_id: u32,
         now_ms: u64,
-    ) -> Result<(), yomi_core::CoreError> {
+    ) -> Result<(), CoreError> {
         ctx.emit(Effect::ScheduleTimer {
             timer_id,
             delay_ms: now_ms,
-        });
-        Ok(())
+        })
     }
 
     fn on_db_batch(
@@ -77,23 +80,32 @@ impl DomainReducer for ReplayReducer {
         ctx: &mut StepCtx<'_>,
         tx_id: u64,
         dirty_keys: &[EntityKey],
-    ) -> Result<(), yomi_core::CoreError> {
+    ) -> Result<(), CoreError> {
         if let Some(key) = dirty_keys.first().copied()
             && let Some(row) = ctx.working_set().get(key)
         {
             let _ = row.payload();
         }
-        ctx.emit(Effect::CancelTimer {
-            timer_id: tx_id as u32,
-        });
-        Ok(())
+        ctx.emit(Effect::DbRead {
+            read_id: tx_id,
+            spec: ReadSpec::Key(dirty_keys.first().copied().unwrap_or(EntityKey {
+                kind: EntityKind(1),
+                local_raw: 1,
+            })),
+        })?;
+        ctx.emit(Effect::EmitQueryDeltas {
+            frame_bytes: dirty_keys.len().to_le_bytes().to_vec(),
+        })?;
+        ctx.emit(Effect::Blob(BlobEffect::Stat {
+            id: [tx_id as u8; 16],
+        }))
     }
 
     fn on_lifecycle(
         &mut self,
         ctx: &mut StepCtx<'_>,
         event: LifecycleEvent,
-    ) -> Result<(), yomi_core::CoreError> {
+    ) -> Result<(), CoreError> {
         let tag = match event {
             LifecycleEvent::Online => 1,
             LifecycleEvent::Offline => 2,
@@ -104,19 +116,26 @@ impl DomainReducer for ReplayReducer {
             LifecycleEvent::Suspending { .. } => 7,
             LifecycleEvent::Resumed => 8,
         };
-        ctx.emit(Effect::CancelTimer { timer_id: tag });
-        Ok(())
+        ctx.emit(Effect::CancelTimer { timer_id: tag })
+    }
+
+    fn hash_state(&self, hasher: &mut StateHasher) {
+        hasher.mix_u64(self.draws);
     }
 }
 
-fn apply_bytes(ctx: &mut StepCtx<'_>, bytes: &[u8]) -> Result<(), yomi_core::CoreError> {
+fn apply_bytes(
+    reducer: &mut ReplayReducer,
+    ctx: &mut StepCtx<'_>,
+    bytes: &[u8],
+) -> Result<(), CoreError> {
     let op = bytes.first().copied().unwrap_or(0);
     let id = u64::from(bytes.get(1).copied().unwrap_or(1));
     let key = EntityKey {
         kind: EntityKind(1),
         local_raw: id,
     };
-    match op % 5 {
+    match op % 8 {
         0 => {
             if ctx.working_set().get(key).is_none() {
                 ctx.working_set().upsert(key, CachedRow::from_slice(bytes));
@@ -124,61 +143,118 @@ fn apply_bytes(ctx: &mut StepCtx<'_>, bytes: &[u8]) -> Result<(), yomi_core::Cor
             let _ = ctx.working_set().get(key);
             ctx.emit(Effect::CancelTimer {
                 timer_id: op as u32,
-            });
+            })?;
         }
         1 => {
             ctx.working_set().upsert(key, CachedRow::from_slice(bytes));
             ctx.emit(Effect::ScheduleTimer {
                 timer_id: id as u32,
                 delay_ms: ctx.now_ms(),
-            });
+            })?;
         }
         2 => {
             let _ = ctx.interner().intern("cmd");
-            ctx.emit(Effect::Net(yomi_core::NetEffect {
+            ctx.emit(Effect::Net(NetEffect {
                 req_id: id,
                 body: bytes.to_vec(),
-            }));
+            }))?;
         }
         3 => {
-            ctx.schedule_work(
-                match op % 4 {
-                    0 => Lane::P0Interactive,
-                    1 => Lane::P1ActiveView,
-                    2 => Lane::P2Background,
-                    _ => Lane::P3Maintenance,
+            let lane = match op % 4 {
+                0 => Lane::P0Interactive,
+                1 => Lane::P1ActiveView,
+                2 => Lane::P2Background,
+                _ => Lane::P3Maintenance,
+            };
+            match ctx.schedule_work(
+                lane,
+                PendingWork::Command {
+                    cmd_id: id as u32,
+                    payload: CommandBytes::new(bytes.to_vec()),
                 },
-                PendingWork::Idle,
-            )?;
+            ) {
+                Ok(()) | Err(CoreError::ScheduleFull) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        4 => {
+            ctx.emit(Effect::DbWriteBatch {
+                tx_id: id,
+                ops: vec![DbOp::Put {
+                    key,
+                    bytes: bytes.to_vec(),
+                }],
+            })?;
+        }
+        5 => {
+            ctx.emit(Effect::DbRead {
+                read_id: id,
+                spec: ReadSpec::Kind {
+                    kind: EntityKind(1),
+                    limit: 8,
+                },
+            })?;
+        }
+        6 => {
+            ctx.emit(Effect::EmitQueryDeltas {
+                frame_bytes: bytes.to_vec(),
+            })?;
+            ctx.emit(Effect::Blob(BlobEffect::Evict { max_bytes: id }))?;
         }
         _ => {
             let _ = ctx.scratch().try_alloc_slice_copy(bytes);
+            reducer.draws = reducer.draws.saturating_add(1);
+            let draw = reducer.rng.next_u64();
             ctx.emit(Effect::CancelTimer {
-                timer_id: bytes.len() as u32,
-            });
+                timer_id: draw as u32,
+            })?;
+            match ctx.schedule_work(Lane::P2Background, PendingWork::Inbound(vec![0; 64])) {
+                Ok(()) | Err(CoreError::ScheduleFull) => {}
+                Err(error) => return Err(error),
+            }
+            match ctx.schedule_work(Lane::P3Maintenance, PendingWork::Inbound(vec![1; 64])) {
+                Ok(()) | Err(CoreError::ScheduleFull) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct ReplayLog {
     pub effects: Vec<Effect>,
     pub hash: u64,
+    pub errors: Vec<CoreError>,
+    pub dropped: u64,
 }
 
-pub fn replay(events: &[Event]) -> ReplayLog {
-    let mut engine = CoreEngine::new(ReplayReducer);
-    let clock = ReplayClock::new(0);
+pub fn replay(seed: u64, events: &[Event]) -> ReplayLog {
+    let mut engine = CoreEngine::new(ReplayReducer {
+        rng: ReplayRng::new(seed),
+        draws: 0,
+    });
+    engine.set_limits(32, 128, 192);
+    let mut clock = ReplayClock::new(0);
     let mut effects = Vec::new();
-    let mut now = clock.now_ms();
+    let mut errors = Vec::new();
     for event in events {
-        now = now.saturating_add(1);
-        let _ = engine.step(event.clone(), now, &mut effects);
-        let _ = engine.drain_scheduled(4, now, &mut effects);
+        clock.advance(1);
+        match engine.step_clock(event.clone(), &clock, &mut effects) {
+            Ok(()) => {}
+            Err(error) => errors.push(error),
+        }
+        let drained = engine.drain_clock(1, &clock, &mut effects);
+        if let Some(error) = engine.last_error() {
+            errors.push(error);
+        }
+        let _ = drained;
     }
     ReplayLog {
         effects,
         hash: engine.state_hash(),
+        errors,
+        dropped: engine.low_prio_dropped(),
     }
 }
 

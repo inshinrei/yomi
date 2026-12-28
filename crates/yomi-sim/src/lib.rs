@@ -10,6 +10,7 @@ pub use types::{
     Answer, Cap, ClockPort, Delivery, Fail, Fault, MAX_EVENTS, MAX_FAULTS, MAX_INFLIGHT, MAX_QUEUE,
     MAX_STORE, MAX_TABS, NetFault, NetPort, ReqId, RngPort, StoragePort, TabId,
 };
+pub use yomi_core::{ClockPort as CoreClockPort, RngPort as CoreRngPort};
 
 mod layout;
 

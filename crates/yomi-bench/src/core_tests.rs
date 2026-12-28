@@ -135,7 +135,7 @@ impl DomainReducer for CachedHit {
         ctx.scratch()
             .try_alloc_slice_copy(cmd)
             .map_err(|_| CoreError::ScratchFull)?;
-        ctx.emit(Effect::CancelTimer { timer_id: 1 });
+        ctx.emit(Effect::CancelTimer { timer_id: 1 })?;
         Ok(())
     }
 
