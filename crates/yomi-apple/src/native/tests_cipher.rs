@@ -80,7 +80,7 @@ fn encrypted_quiesce_drops_fcntl_locks() {
         .unwrap();
     store.write_tx(|tx| tx.insert_id(&int_row(1, 7))).unwrap();
     store.quiesce(1_000).unwrap();
-    assert_eq!(super::tests_quiesce::pid_locks(&path), 0);
+    assert!(!super::tests_quiesce::any_locks_held(&path));
     let store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
     assert_eq!(
         store
