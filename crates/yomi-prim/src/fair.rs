@@ -73,6 +73,35 @@ impl<T> FairScheduler<T> {
         }
     }
 
+    pub fn queued(&self, lane: Lane) -> impl Iterator<Item = &T> {
+        self.lanes[lane as usize].iter()
+    }
+
+    pub fn lane_len(&self, lane: Lane) -> usize {
+        self.lanes[lane as usize].len()
+    }
+
+    pub fn pop_strict(&mut self) -> Option<(Lane, T)> {
+        const ORDER: [Lane; 4] = [
+            Lane::P0Interactive,
+            Lane::P1ActiveView,
+            Lane::P2Background,
+            Lane::P3Maintenance,
+        ];
+        for lane in ORDER {
+            let index = lane as usize;
+            if let Some(item) = self.lanes[index].pop_front() {
+                if self.lanes[index].is_empty() {
+                    let mask = !(1u8 << index);
+                    self.occupied &= mask;
+                    self.turn &= mask;
+                }
+                return Some((lane, item));
+            }
+        }
+        None
+    }
+
     pub fn pop(&mut self) -> Option<(Lane, T)> {
         if self.occupied == 0 {
             return None;
@@ -233,6 +262,24 @@ mod tests {
         let mut sched = FairScheduler::new([1, 1, 1, 1], [1, 1, 1, 1]);
         assert!(sched.push(Lane::P1ActiveView, Item(4)).is_ok());
         assert!(matches!(sched.pop(), Some((Lane::P1ActiveView, Item(4)))));
+    }
+
+    #[test]
+    fn pop_strict_prefers_lower_lanes() {
+        let mut sched = FairScheduler::new([4, 4, 4, 4], [1, 1, 1, 1]);
+        sched.push(Lane::P3Maintenance, b'd').unwrap();
+        sched.push(Lane::P2Background, b'c').unwrap();
+        sched.push(Lane::P1ActiveView, b'b').unwrap();
+        sched.push(Lane::P0Interactive, b'a').unwrap();
+        sched.push(Lane::P0Interactive, b'e').unwrap();
+        assert_eq!(sched.pop_strict(), Some((Lane::P0Interactive, b'a')));
+        assert_eq!(sched.pop_strict(), Some((Lane::P0Interactive, b'e')));
+        assert_eq!(sched.pop_strict(), Some((Lane::P1ActiveView, b'b')));
+        assert_eq!(sched.pop_strict(), Some((Lane::P2Background, b'c')));
+        assert_eq!(sched.pop_strict(), Some((Lane::P3Maintenance, b'd')));
+        assert_eq!(sched.pop_strict(), None);
+        assert_eq!(sched.lane_len(Lane::P0Interactive), 0);
+        assert!(sched.queued(Lane::P1ActiveView).next().is_none());
     }
 
     struct Watch(Rc<Cell<u32>>);

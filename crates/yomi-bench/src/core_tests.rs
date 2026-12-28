@@ -1,4 +1,7 @@
-use yomi_core::{BatchScratch, CachedRow, CappedInterner, WorkingSet};
+use yomi_core::{
+    BatchScratch, CachedRow, CappedInterner, CommandBytes, CoreEngine, CoreError, DomainReducer,
+    Effect, Event, StepCtx, WorkingSet,
+};
 use yomi_id::{EntityKey, EntityKind};
 
 use crate::alloc::{AllocTag, NoAllocGuard};
@@ -120,5 +123,86 @@ fn soak_heap_stays_flat_after_warmup() {
     assert!(
         after <= warm.saturating_mul(115) / 100 + 4_096,
         "heap grew from {warm} to {after}"
+    );
+}
+
+struct CachedHit;
+
+impl DomainReducer for CachedHit {
+    fn on_command(&mut self, ctx: &mut StepCtx<'_>, cmd: &[u8]) -> Result<(), CoreError> {
+        let row = ctx.working_set().get(key(1)).ok_or(CoreError::BadPayload)?;
+        let _ = row.payload();
+        ctx.scratch()
+            .try_alloc_slice_copy(cmd)
+            .map_err(|_| CoreError::ScratchFull)?;
+        ctx.emit(Effect::CancelTimer { timer_id: 1 });
+        Ok(())
+    }
+
+    fn on_inbound_batch(
+        &mut self,
+        _ctx: &mut StepCtx<'_>,
+        _decoded_events: &[u8],
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+fn cached_engine() -> CoreEngine<CachedHit> {
+    let mut engine = CoreEngine::new(CachedHit);
+    engine
+        .working_set_mut()
+        .upsert(key(1), CachedRow::from_slice(&[1, 2, 3, 4]));
+    engine
+}
+
+fn cached_event() -> Event {
+    Event::UserCommand {
+        cmd_id: 1,
+        payload: CommandBytes::new(vec![1, 2, 3, 4]),
+    }
+}
+
+#[test]
+fn cached_command_step_allocates_nothing() {
+    let mut engine = cached_engine();
+    let mut effects = Vec::with_capacity(8);
+    engine.step(cached_event(), 1, &mut effects).unwrap();
+    effects.clear();
+    engine.step(cached_event(), 2, &mut effects).unwrap();
+    effects.clear();
+    let mut events: Vec<Event> = (0..100).map(|_| cached_event()).collect();
+    let guard = NoAllocGuard::new();
+    for (now, event) in events.drain(..).enumerate() {
+        engine.step(event, now as u64, &mut effects).unwrap();
+        effects.clear();
+    }
+    drop(guard);
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn cached_command_step_stays_under_p99_budget() {
+    let mut engine = cached_engine();
+    let mut effects = Vec::with_capacity(8);
+    for now in 0..32 {
+        engine.step(cached_event(), now, &mut effects).unwrap();
+        effects.clear();
+    }
+    let samples = if cfg!(miri) { 8 } else { 256 };
+    let events: Vec<Event> = (0..samples).map(|_| cached_event()).collect();
+    let mut nanos = Vec::with_capacity(samples);
+    for (now, event) in events.into_iter().enumerate() {
+        let start = std::time::Instant::now();
+        engine.step(event, now as u64, &mut effects).unwrap();
+        nanos.push(start.elapsed().as_nanos() as u64);
+        effects.clear();
+    }
+    nanos.sort_unstable();
+    let rank = samples.saturating_mul(99) / 100;
+    let p99 = nanos[rank.min(samples.saturating_sub(1))];
+    assert!(
+        p99 <= 200_000,
+        "cached command step p99 {p99} ns exceeded 0.20 ms"
     );
 }

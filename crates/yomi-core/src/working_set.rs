@@ -123,4 +123,14 @@ impl WorkingSet {
     pub fn remove(&mut self, key: EntityKey) -> Option<CachedRow> {
         self.cache.remove(&key).map(|(_, row)| row)
     }
+
+    pub(crate) fn sorted_rows(&self) -> Vec<(EntityKey, Vec<u8>)> {
+        let mut rows: Vec<(EntityKey, Vec<u8>)> = self
+            .cache
+            .iter()
+            .map(|(key, row)| (*key, row.payload().to_vec()))
+            .collect();
+        rows.sort_by_key(|(key, _)| (key.kind.0, key.local_raw));
+        rows
+    }
 }
