@@ -52,6 +52,50 @@ fn scratch_reset_reuses_without_alloc() {
     drop(guard);
 }
 
+fn fill_near_cap(scratch: &BatchScratch, buf: &[u8]) {
+    while scratch.try_alloc_slice_copy(buf).is_ok() {}
+}
+
+#[test]
+fn full_cap_reset_allocates_nothing_after_warmup() {
+    let mut scratch = BatchScratch::new();
+    let big = vec![1u8; 4_096];
+    let mid = vec![1u8; 1_000];
+    fill_near_cap(&scratch, &big);
+    scratch.reset();
+    fill_near_cap(&scratch, &mid);
+    scratch.reset();
+    let guard = NoAllocGuard::new();
+    for _ in 0..100 {
+        fill_near_cap(&scratch, &big);
+        scratch.reset();
+        fill_near_cap(&scratch, &mid);
+        scratch.reset();
+    }
+    drop(guard);
+}
+
+#[test]
+fn empty_rows_stay_near_the_byte_budget() {
+    let budget = 8 * 1024 * 1024;
+    let mut set = WorkingSet::with_byte_budget(budget);
+    let before = AllocTag::Ours.live_bytes();
+    let mut id = 0u64;
+    while set.estimated_bytes() + CachedRow::from_vec(Vec::new()).estimated_bytes() <= budget {
+        set.upsert(key(id), CachedRow::from_vec(Vec::new()));
+        id += 1;
+        if id > 200_000 {
+            break;
+        }
+    }
+    let live = AllocTag::Ours.live_bytes().saturating_sub(before);
+    assert!(set.estimated_bytes() <= budget);
+    assert!(
+        live <= (budget as u64).saturating_mul(2),
+        "empty-row heap {live} exceeded 2x budget {budget}"
+    );
+}
+
 #[test]
 fn soak_heap_stays_flat_after_warmup() {
     let mut set = WorkingSet::with_byte_budget(8_192);

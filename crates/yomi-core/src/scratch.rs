@@ -24,8 +24,13 @@ impl BatchScratch {
     }
 
     pub fn with_cap(cap: usize) -> Self {
-        let bump = Bump::new();
-        bump.set_allocation_limit(Some(cap));
+        let bump = if cap == 0 {
+            Bump::new()
+        } else {
+            Bump::with_capacity(cap)
+        };
+        let slab = bump.allocated_bytes().max(cap);
+        bump.set_allocation_limit(Some(slab));
         Self {
             bump,
             cap,
@@ -48,7 +53,7 @@ impl BatchScratch {
         }
     }
 
-    pub fn try_alloc<T>(&self, value: T) -> Result<&mut T, ScratchFull> {
+    pub fn try_alloc<T: Copy>(&self, value: T) -> Result<&mut T, ScratchFull> {
         self.bump.try_alloc(value).map_err(|_| ScratchFull)
     }
 

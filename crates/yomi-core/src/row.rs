@@ -1,5 +1,9 @@
 use core::mem::size_of;
 
+use yomi_id::EntityKey;
+
+pub(crate) const ENTRY_OVERHEAD: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedRow {
     payload: Vec<u8>,
@@ -21,7 +25,10 @@ impl CachedRow {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        size_of::<Self>().saturating_add(self.payload.capacity())
+        size_of::<EntityKey>()
+            .saturating_add(size_of::<Self>())
+            .saturating_add(self.payload.capacity())
+            .saturating_add(ENTRY_OVERHEAD)
     }
 }
 

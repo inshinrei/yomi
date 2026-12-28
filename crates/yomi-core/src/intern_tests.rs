@@ -21,6 +21,28 @@ fn intern_reuses_existing_symbols() {
 }
 
 #[test]
+fn empty_string_interns_and_resolves() {
+    let mut intern = CappedInterner::with_cap(4);
+    let first = intern.intern("");
+    let second = intern.intern("");
+    assert_eq!(first, second);
+    assert!(matches!(first, VocabSymbol::Interned(_)));
+    assert_eq!(intern.resolve(&first), "");
+    assert_eq!(intern.len(), 1);
+    assert_eq!(intern.interned_bytes(), 0);
+}
+
+#[test]
+fn zero_cap_falls_back() {
+    let mut intern = CappedInterner::with_cap(0);
+    let symbol = intern.intern("collection");
+    assert!(matches!(symbol, VocabSymbol::Fallback(_)));
+    assert_eq!(intern.resolve(&symbol), "collection");
+    assert_eq!(intern.len(), 0);
+    assert_eq!(intern.count(Counter::InternerFull), 1);
+}
+
+#[test]
 fn overflow_falls_back_without_growing_rodeo() {
     let mut intern = CappedInterner::with_cap(4);
     for i in 0..4 {
@@ -42,6 +64,26 @@ fn overflow_falls_back_without_growing_rodeo() {
     assert!(!intern.symbols_eq(&overflow, &overflow_again));
     assert!(intern.symbol_eq_str(&overflow, "overflow-user-string"));
     assert_eq!(intern.count(Counter::InternerFull), 2);
+}
+
+#[test]
+fn long_strings_respect_the_byte_cap() {
+    let mut intern = CappedInterner::with_limits(64, 1_024);
+    let long = "x".repeat(1_024);
+    let first = intern.intern(&long);
+    assert!(matches!(first, VocabSymbol::Interned(_)));
+    assert_eq!(intern.interned_bytes(), 1_024);
+    let second = intern.intern(&"y".repeat(1_024));
+    assert!(matches!(second, VocabSymbol::Fallback(_)));
+    assert_eq!(intern.resolve(&second), "y".repeat(1_024));
+    assert_eq!(intern.len(), 1);
+    assert_eq!(intern.interned_bytes(), 1_024);
+    assert!(intern.interned_bytes() <= intern.byte_cap());
+    assert_eq!(intern.count(Counter::InternerFull), 1);
+    let huge = intern.intern(&"z".repeat(1_048_576));
+    assert!(matches!(huge, VocabSymbol::Fallback(_)));
+    assert_eq!(intern.len(), 1);
+    assert_eq!(intern.interned_bytes(), 1_024);
 }
 
 #[test]
@@ -74,6 +116,7 @@ fn fifty_thousand_distinct_strings_stay_capped() {
         let symbol = intern.intern(&text);
         assert_eq!(intern.resolve(&symbol), text);
         assert!(intern.len() <= crate::DEFAULT_INTERNER_CAP);
+        assert!(intern.interned_bytes() <= intern.byte_cap());
     }
     if soak_n() > crate::DEFAULT_INTERNER_CAP {
         assert_eq!(intern.len(), crate::DEFAULT_INTERNER_CAP);

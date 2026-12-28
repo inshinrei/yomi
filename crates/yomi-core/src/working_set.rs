@@ -70,6 +70,10 @@ impl WorkingSet {
         }
     }
 
+    fn admission_limit(&self) -> usize {
+        ((self.budget as f64) * 0.97) as usize
+    }
+
     pub fn budget_bytes(&self) -> usize {
         self.budget
     }
@@ -86,7 +90,7 @@ impl WorkingSet {
         self.cache.is_empty()
     }
 
-    /// Capacity-pressure removals only. `remove` and same-key `upsert` replacement do not increment this.
+    /// Capacity-pressure removals only. `remove`, same-key replacement, and rejected inserts do not increment this.
     pub fn count(&self, counter: Counter) -> u64 {
         match counter {
             Counter::CacheEvictions => self.evictions,
@@ -100,12 +104,15 @@ impl WorkingSet {
 
     pub fn upsert(&mut self, key: EntityKey, row: CachedRow) {
         let weight = row.estimated_bytes().max(1);
-        if self.budget == 0 || weight > self.budget {
+        if self.budget == 0 || weight > self.admission_limit() {
             return;
         }
         let replacing = self.cache.peek(&key).is_some();
         let before = self.hook.get();
         self.cache.insert(key, row);
+        if self.cache.peek(&key).is_none() {
+            return;
+        }
         let mut delta = self.hook.get().saturating_sub(before);
         if replacing {
             delta = delta.saturating_sub(1);
