@@ -53,6 +53,8 @@ jobs:
           fi
       - name: web store probe
         run: bash scripts/web-store-probe.sh
+      - name: web cipher probe
+        run: bash scripts/web-cipher-probe.sh
 
   miri:
     runs-on: ubuntu-latest

@@ -8,6 +8,7 @@ publish.workspace = true
 [features]
 default = []
 opfs-wl = []
+encryption-sqlite3mc = ["sqlite-wasm-rs/sqlite3mc"]
 
 [dependencies]
 yomi-id = { path = "../yomi-id" }

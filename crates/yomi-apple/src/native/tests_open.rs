@@ -87,7 +87,13 @@ fn native_pragmas_match() {
     assert_eq!(pragma_text(conn, "journal_mode"), "wal");
     assert_eq!(pragma_i64(conn, "page_size"), 4096);
     assert_eq!(pragma_i64(conn, "wal_autocheckpoint"), 1000);
-    assert_eq!(store.sqlite_version().unwrap(), "3.55.0");
+    // sqlite3mc-src 208.0.0 wraps SQLite 3.54.1. crates.io has no 3.55.0 build.
+    let version = if cfg!(feature = "encryption-sqlite3mc") {
+        "3.54.1"
+    } else {
+        "3.55.0"
+    };
+    assert_eq!(store.sqlite_version().unwrap(), version);
 }
 
 #[test]

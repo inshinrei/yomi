@@ -47,17 +47,25 @@ pub struct WebStore {
 
 impl WebStore {
     pub async fn open(request: &OpenRequest) -> Result<Self, StorageError> {
-        Self::open_probed(request, None).await
+        Self::open_probed(request, None, None).await
+    }
+
+    pub async fn open_with_key(
+        request: &OpenRequest,
+        key: Option<&[u8]>,
+    ) -> Result<Self, StorageError> {
+        Self::open_probed(request, None, key).await
     }
 
     pub(crate) async fn open_probed(
         request: &OpenRequest,
         injected: Option<Probe>,
+        key: Option<&[u8]>,
     ) -> Result<Self, StorageError> {
         let guard = LiveGuard::acquire()?;
         let (backend, pool) = choose(request, injected).await?;
         let vfs = request.profile().vfs_name();
-        let conn = match open_connection(backend, &vfs, request.current()) {
+        let conn = match open_connection(backend, &vfs, request.current(), key) {
             Ok(conn) => conn,
             Err(err) => {
                 drop(pool);
@@ -85,7 +93,7 @@ impl WebStore {
         let Some(conn) = self.conn.as_ref() else {
             return Ok(());
         };
-        let cap = u64::min(deadline_ms, u64::from(USER_VERSION_LIMIT));
+        let cap = u64::min(deadline_ms, i32::MAX as u64);
         let sql = pragma_assign("busy_timeout", cap);
         conn.execute_batch(&sql).map_err(map_err)
     }

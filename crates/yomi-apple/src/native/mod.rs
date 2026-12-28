@@ -1,4 +1,6 @@
+mod cipher;
 mod open;
+mod preflight;
 mod sql;
 mod store;
 mod version;
@@ -22,3 +24,9 @@ mod tests_tx;
 
 #[cfg(test)]
 mod tests_recover;
+
+#[cfg(test)]
+mod tests_quiesce;
+
+#[cfg(test)]
+mod tests_cipher;

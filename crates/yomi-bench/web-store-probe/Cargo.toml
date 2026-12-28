@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+encryption-sqlite3mc = ["yomi-web/encryption-sqlite3mc"]
+
 [lints]
 workspace = true
 

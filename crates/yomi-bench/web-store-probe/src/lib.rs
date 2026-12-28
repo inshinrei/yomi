@@ -1,5 +1,8 @@
 #![cfg(target_arch = "wasm32")]
 
+#[cfg(feature = "encryption-sqlite3mc")]
+mod cipher;
+
 use std::cell::RefCell;
 
 use wasm_bindgen::prelude::*;
@@ -40,6 +43,7 @@ async fn dispatch(cmd: &str, profile: &str) -> String {
         "contend-only" => contend_only(profile).await,
         "read" => read_back(profile).await,
         "restart" => restart().await,
+        "cipher" => cipher_cmd().await,
         _ => format!("fail command {cmd}"),
     }
 }
@@ -298,6 +302,17 @@ async fn read_back(profile: &str) -> String {
     }
 }
 
+async fn cipher_cmd() -> String {
+    #[cfg(feature = "encryption-sqlite3mc")]
+    {
+        cipher::run().await
+    }
+    #[cfg(not(feature = "encryption-sqlite3mc"))]
+    {
+        "fail cipher feature".to_string()
+    }
+}
+
 async fn open_profile(profile: &str) -> Result<WebStore, StorageError> {
     open_intent(profile, Intent::SahpoolOrEphemeral).await
 }
@@ -334,11 +349,15 @@ fn order_index(n: usize, numer: u128, denom: u128) -> Option<usize> {
     usize::try_from(raw.min(last)).ok()
 }
 
-fn prepare(store: &mut WebStore) -> Result<(), StorageError> {
+pub(crate) fn prepare(store: &mut WebStore) -> Result<(), StorageError> {
     store.run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
 }
 
-fn write_remote(store: &mut WebStore, local: u64, remote: i64) -> Result<(), StorageError> {
+pub(crate) fn write_remote(
+    store: &mut WebStore,
+    local: u64,
+    remote: i64,
+) -> Result<(), StorageError> {
     store.write_tx(|tx| tx.insert_id(&row(local, remote)))
 }
 
@@ -369,7 +388,7 @@ fn now_ms() -> f64 {
         .unwrap_or_else(js_sys::Date::now)
 }
 
-fn read_remote(store: &WebStore, local: u64) -> Result<Option<i64>, StorageError> {
+pub(crate) fn read_remote(store: &WebStore, local: u64) -> Result<Option<i64>, StorageError> {
     store.read_tx(|read| {
         let found = read.id_by_local(1, local)?;
         Ok(found.map(|row| row.remote_int))

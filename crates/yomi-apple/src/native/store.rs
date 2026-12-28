@@ -15,7 +15,15 @@ pub struct NativeStore {
 
 impl NativeStore {
     pub fn open(path: &Path, current: u32) -> Result<Self, StorageError> {
-        let conn = open::open_connection(path, current)?;
+        Self::open_with_key(path, current, None)
+    }
+
+    pub fn open_with_key(
+        path: &Path,
+        current: u32,
+        key: Option<&[u8]>,
+    ) -> Result<Self, StorageError> {
+        let conn = open::open_connection(path, current, key)?;
         Ok(Self { conn: Some(conn) })
     }
 
@@ -86,7 +94,7 @@ impl StoragePort for NativeStore {
         if self.conn.is_none() {
             return Ok(());
         }
-        let cap = u64::min(deadline_ms, u64::from(USER_VERSION_LIMIT));
+        let cap = u64::min(deadline_ms, i32::MAX as u64);
         let timeout = pragma_assign("busy_timeout", cap);
         let mut checkpoint = Ok(());
         if let Some(conn) = self.conn.as_ref() {

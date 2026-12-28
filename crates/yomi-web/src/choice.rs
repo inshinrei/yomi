@@ -204,6 +204,15 @@ impl Refusal {
     }
 }
 
+pub fn reject_disabled_key(key: Option<&[u8]>) -> Result<(), StorageError> {
+    match key {
+        Some(bytes) if !bytes.is_empty() && !cfg!(feature = "encryption-sqlite3mc") => {
+            Err(StorageError::Io)
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn select(request: &OpenRequest, probe: Probe) -> Result<Backend, Refusal> {
     match request.intent {
         Intent::OpfsWl => Err(Refusal::WlNotPublished),

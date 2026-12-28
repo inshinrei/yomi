@@ -11,22 +11,36 @@ const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 const WAL_MAGIC_LE: u32 = 0x377f_0682;
 const WAL_MAGIC_BE: u32 = 0x377f_0683;
 
-pub(crate) fn committed_user_version(path: &Path) -> Result<Option<i64>, StorageError> {
+pub(crate) enum DiskState {
+    Missing,
+    Empty,
+    Plain(i64),
+    Opaque,
+}
+
+pub(crate) fn disk_state(path: &Path) -> Result<DiskState, StorageError> {
     let mut file = match open_read(path) {
-        ReadOpen::Missing => return Ok(None),
+        ReadOpen::Missing => return Ok(DiskState::Missing),
         ReadOpen::File(file) => file,
         ReadOpen::Failed => return Err(StorageError::Io),
     };
     let mut header = match read_db_header(&mut file)? {
-        Some(header) => header,
-        None => return Err(StorageError::Io),
+        HeaderRead::Empty => return Ok(DiskState::Empty),
+        HeaderRead::Opaque => return Ok(DiskState::Opaque),
+        HeaderRead::Plain(header) => header,
     };
     match header[18] {
         1 => overlay_journal(path, &mut header)?,
         2 => overlay_wal(path, &mut header)?,
         _ => return Err(StorageError::Corrupt),
     }
-    Ok(Some(user_version(&header)))
+    Ok(DiskState::Plain(user_version(&header)))
+}
+
+enum HeaderRead {
+    Empty,
+    Opaque,
+    Plain([u8; 100]),
 }
 
 enum ReadOpen {
@@ -44,16 +58,22 @@ fn open_read(path: &Path) -> ReadOpen {
     }
 }
 
-fn read_db_header(file: &mut File) -> Result<Option<[u8; 100]>, StorageError> {
+fn read_db_header(file: &mut File) -> Result<HeaderRead, StorageError> {
     let mut header = [0u8; 100];
     let filled = read_some(file, &mut header)?;
     if filled == 0 {
-        return Ok(None);
+        return Ok(HeaderRead::Empty);
     }
-    if filled < header.len() || header[..MAGIC.len()] != *MAGIC {
+    if filled < header.len() {
         return Err(StorageError::Corrupt);
     }
-    Ok(Some(header))
+    if header[..MAGIC.len()] != *MAGIC {
+        if cfg!(feature = "encryption-sqlite3mc") {
+            return Ok(HeaderRead::Opaque);
+        }
+        return Err(StorageError::Corrupt);
+    }
+    Ok(HeaderRead::Plain(header))
 }
 
 fn user_version(header: &[u8; 100]) -> i64 {
@@ -342,7 +362,7 @@ fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> Result<bool, S
     Ok(read_some(file, buf)? == buf.len())
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let mut bytes = path.as_os_str().as_bytes().to_vec();
