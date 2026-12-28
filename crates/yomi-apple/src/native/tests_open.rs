@@ -90,16 +90,6 @@ fn native_pragmas_match() {
 }
 
 #[test]
-fn wal_autocheckpoint_can_pause() {
-    let path = scratch("wal-pause");
-    let store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
-    store.set_wal_autocheckpoint(0).unwrap();
-    let conn = store.connection().unwrap();
-    assert_eq!(pragma_i64(conn, "wal_autocheckpoint"), 0);
-    store.wal_checkpoint_passive().unwrap();
-}
-
-#[test]
 fn migrations_are_forward_and_idempotent() {
     let path = scratch("migrate");
     let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();

@@ -5,10 +5,10 @@ set +m
 # Safari Private Browsing blocks OPFS sync access handles. safaridriver cannot
 # start a private session. Once a private window exists, Safari stops answering
 # Apple events about its windows (error -1712), so this uses System Events for
-# the menu, the address bar, and the close. It types into a new private Start
-# Page only, and it closes only a window title that was not open before.
-# A private window reports NotAllowedError, SecurityError, or UnknownError.
-# UnknownError's stock text says "out of memory"; that is not a quota failure.
+# the menu, the address bar, and the close. It types into a front window whose
+# name contains Private, and it closes only a title whose count increased.
+# The page opens WebStore. SahpoolOrEphemeral must come back EphemeralFallback
+# and still read a row. SahpoolOnly must come back EphemeralFallbackRequired.
 
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "safari private probe requires macOS" >&2
@@ -115,39 +115,44 @@ close_new_windows() {
   done <<< "$(increased_titles || true)"
 }
 
-cat > "$root/worker.js" << 'EOF'
-self.onmessage = async () => {
-  try {
-    const dir = await navigator.storage.getDirectory();
-    const file = await dir.getFileHandle("yomi-private-probe", { create: true });
-    const access = await file.createSyncAccessHandle();
-    access.close();
-    self.postMessage("persistent");
-  } catch (err) {
-    const name = err && err.name ? err.name : "error";
-    const message = err && err.message ? err.message : "";
-    self.postMessage(message ? name + " " + message : name);
-  }
-};
-EOF
-
-cat > "$root/index.html" << 'EOF'
-<!doctype html>
-<title>yomi-safari-private-probe</title>
-<pre id="out">running</pre>
-<script>
-const out = document.querySelector("#out");
-function report(message) {
-  const text = "private " + message;
-  out.textContent = text;
-  fetch("/result?m=" + encodeURIComponent(text), { cache: "no-store" }).catch(() => {});
-}
-const worker = new Worker("worker.js");
-worker.onerror = () => report("error");
-worker.onmessage = (event) => report(event.data);
-worker.postMessage("go");
-</script>
-EOF
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+sysroot=$(rustc --print sysroot)
+host_triple=$(rustc -vV | awk '/^host: / { print $2 }')
+llvm_bin=$sysroot/lib/rustlib/$host_triple/bin
+if [[ ! -x $llvm_bin/llvm-ar ]]; then
+  echo "missing llvm-ar" >&2
+  exit 2
+fi
+export AR=$llvm_bin/llvm-ar
+if [[ -x $llvm_bin/llvm-ranlib ]]; then
+  export RANLIB=$llvm_bin/llvm-ranlib
+fi
+if [[ -x $HOME/.local/bin/wasm-bindgen ]]; then
+  bindgen=$HOME/.local/bin/wasm-bindgen
+elif command -v wasm-bindgen >/dev/null 2>&1; then
+  bindgen=$(command -v wasm-bindgen)
+else
+  echo "missing wasm-bindgen" >&2
+  exit 2
+fi
+bindgen_line=$("$bindgen" --version 2>&1)
+bindgen_line=${bindgen_line%%$'\n'*}
+case $bindgen_line in
+  "wasm-bindgen 0.2.131" | "wasm-bindgen 0.2.131 "*) ;;
+  *)
+    echo "wasm-bindgen 0.2.131 required, got: $bindgen_line" >&2
+    exit 2
+    ;;
+esac
+build=$repo/target/wasm-gate/sqlite
+src=$build/wasm32-unknown-unknown/wasm-release/web_store_probe.wasm
+(
+  cd "$repo"
+  cargo build --locked -p web-store-probe --profile wasm-release --target wasm32-unknown-unknown --target-dir "$build"
+)
+"$bindgen" --target web --out-dir "$root" --out-name probe "$src"
+cp "$repo/crates/yomi-bench/web-store-probe/page/worker.js" "$root/worker.js"
+cp "$repo/crates/yomi-bench/web-store-probe/page/private.html" "$root/index.html"
 
 export PROBE_ROOT=$root
 export PROBE_PORT=$root/port
@@ -161,6 +166,13 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=os.environ["PROBE_ROOT"], **kwargs)
+
+    def guess_type(self, path):
+        if path.endswith(".wasm"):
+            return "application/wasm"
+        if path.endswith(".js"):
+            return "text/javascript"
+        return super().guess_type(path)
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -296,7 +308,7 @@ then
 fi
 
 body=""
-for _ in $(seq 1 100); do
+for _ in $(seq 1 300); do
   if [[ -s $PROBE_RESULT ]]; then
     body=$(cat "$PROBE_RESULT")
     break
@@ -305,13 +317,13 @@ for _ in $(seq 1 100); do
 done
 printf '%s\n' "$body"
 case $body in
-  "private NotAllowedError"* | "private SecurityError"* | "private UnknownError"*) ;;
+  "private ephemeral EphemeralFallback") ;;
   "")
     echo "safari private probe timed out" >&2
     exit 1
     ;;
   *)
-    echo "safari private probe expected NotAllowedError, SecurityError, or UnknownError" >&2
+    echo "safari private probe expected ephemeral EphemeralFallback" >&2
     exit 1
     ;;
 esac

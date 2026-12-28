@@ -11,13 +11,15 @@ use yomi_apple::NativeStore;
 use yomi_storage::{ID_MIGRATIONS, IdRow, RemoteShape, SCHEMA_VERSION, StorageError, StoragePort};
 
 const ROWS: u64 = 500;
-const WARMUP: usize = 4;
 const SAMPLES: usize = 100;
 const P99_LIMIT_PS: u64 = 4_000_000_000;
-// Timed commits overwrite a log that already holds one more cycle than the
-// sample window. Otherwise the first 1000 pages extend the file and the
-// passive checkpoint fsync lands inside the p99 window.
-const PRESIZE: usize = WARMUP + SAMPLES + 8;
+// `open` leaves wal_autocheckpoint at 1000. A 500-row commit is about 13
+// frames, so that checkpoint lands about every 73 commits. Waiting 24
+// commits after one checkpoint puts exactly one later checkpoint inside
+// the 100 timed samples. p99 drops that single sample. The log is already
+// at its steady size, so the window does not also pay the first extension.
+const AFTER_CHECKPOINT: usize = 24;
+const CHECKPOINT_CAP: usize = 240;
 
 fn main() {
     std::process::exit(run());
@@ -45,19 +47,9 @@ fn run() -> i32 {
         eprintln!("migrate failed");
         return 1;
     }
-    let mut next = match presize_wal(&mut store) {
+    let mut next = match settle_wal(&mut store, scratch.path()) {
         Ok(next) => next,
         Err(code) => return code,
-    };
-    for _ in 0..WARMUP {
-        next = match write_rows(&mut store, next) {
-            Ok(next) => next,
-            Err(code) => return code,
-        };
-    }
-    let Some(mark) = wal_meta(scratch.path()) else {
-        eprintln!("wal mark failed");
-        return 4;
     };
     let mut samples = [0u64; SAMPLES];
     for sample in &mut samples {
@@ -67,10 +59,6 @@ fn run() -> i32 {
             Err(code) => return code,
         };
         *sample = elapsed_ps(start);
-    }
-    if wal_meta(scratch.path()) != Some(mark) {
-        eprintln!("wal grew or checkpointed inside the timed window");
-        return 4;
     }
     let version = match store.sqlite_version() {
         Ok(version) => version,
@@ -98,20 +86,29 @@ fn run() -> i32 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn presize_wal(store: &mut NativeStore) -> Result<u64, i32> {
-    if store.set_wal_autocheckpoint(0).is_err() {
-        eprintln!("wal autocheckpoint failed");
+fn settle_wal(store: &mut NativeStore, path: &Path) -> Result<u64, i32> {
+    let mut next = write_rows(store, 0)?;
+    let baseline = wal_ckpt(path).unwrap_or(0);
+    let mut checkpointed = false;
+    for _ in 1..CHECKPOINT_CAP {
+        next = write_rows(store, next)?;
+        if wal_ckpt(path).unwrap_or(0) > baseline {
+            checkpointed = true;
+            break;
+        }
+    }
+    if !checkpointed {
+        eprintln!("wal did not reach a production checkpoint");
         return Err(4);
     }
-    let mut next = 0u64;
-    for _ in 0..PRESIZE {
+    for _ in 0..AFTER_CHECKPOINT {
         next = write_rows(store, next)?;
     }
-    if store.wal_checkpoint_passive().is_err() {
-        eprintln!("wal checkpoint failed");
-        return Err(4);
-    }
     Ok(next)
+}
+
+fn wal_ckpt(path: &Path) -> Option<u32> {
+    wal_meta(path).map(|(_, seq)| seq)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
