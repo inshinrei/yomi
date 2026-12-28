@@ -2,7 +2,7 @@ use alloc::string::String;
 
 use crate::plan::Migration;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
 
 pub const ID_MAP_SQL: &str = "\
@@ -27,10 +27,50 @@ CREATE UNIQUE INDEX id_map_remote ON id_map (
 );
 ";
 
-pub static ID_MIGRATIONS: [Migration; 1] = [Migration {
-    version: 1,
-    sql: ID_MAP_SQL,
-}];
+pub const BLOB_META_SQL: &str = "\
+CREATE TABLE blob_meta (
+    id BLOB NOT NULL PRIMARY KEY CHECK (length(id) = 16),
+    byte_len INTEGER NOT NULL CHECK (byte_len >= 0),
+    class INTEGER NOT NULL CHECK (class >= 0 AND class <= 4),
+    last_access_ms INTEGER NOT NULL CHECK (last_access_ms >= 0)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX blob_meta_evict ON blob_meta (class, last_access_ms, id, byte_len);
+";
+
+pub static ID_MIGRATIONS: [Migration; 2] = [
+    Migration {
+        version: 1,
+        sql: ID_MAP_SQL,
+    },
+    Migration {
+        version: 2,
+        sql: BLOB_META_SQL,
+    },
+];
+
+pub const UPSERT_BLOB_SQL: &str = "\
+INSERT INTO blob_meta (id, byte_len, class, last_access_ms)
+VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT(id) DO UPDATE SET
+    byte_len = excluded.byte_len,
+    class = excluded.class,
+    last_access_ms = excluded.last_access_ms";
+
+pub const SELECT_BLOB_SQL: &str = "\
+SELECT id, byte_len, class, last_access_ms
+FROM blob_meta
+WHERE id = ?1";
+
+pub const DELETE_BLOB_SQL: &str = "DELETE FROM blob_meta WHERE id = ?1";
+
+pub const SUM_BLOB_BYTES_SQL: &str = "SELECT COALESCE(SUM(byte_len), 0) FROM blob_meta";
+
+pub const NEXT_BLOB_EVICT_SQL: &str = "\
+SELECT id
+FROM blob_meta
+WHERE class != 0
+ORDER BY class DESC, last_access_ms ASC, id ASC
+LIMIT 1";
 
 pub const SELECT_BY_LOCAL: &str = "\
 SELECT shape, parent_kind, parent_local, remote_int, remote_text

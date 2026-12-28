@@ -3,22 +3,30 @@
 
 extern crate alloc;
 
+mod blob;
 mod error;
 mod plan;
 mod port;
 mod row;
 mod schema;
 
+pub use blob::{
+    BlobHostHook, BlobId, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql, blob_meta_from_sql,
+    next_eviction, tracked_bytes,
+};
 pub use error::{DurabilityMode, StorageError};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{IdRead, IdWrite, StoragePort};
 pub use row::{IdRow, RemoteKey, RemoteShape, put_u64, remote_shape, take_u64};
 pub use schema::{
-    BEGIN_DEFERRED, BEGIN_IMMEDIATE, DELETE_ID_SQL, ID_MIGRATIONS, ID_TEXT_MAX_BYTES,
-    INSERT_ID_SQL, SCHEMA_VERSION, SELECT_BY_LOCAL, SELECT_BY_REMOTE, USER_VERSION_PRAGMA,
+    BEGIN_DEFERRED, BEGIN_IMMEDIATE, BLOB_META_SQL, DELETE_BLOB_SQL, DELETE_ID_SQL, ID_MIGRATIONS,
+    ID_TEXT_MAX_BYTES, INSERT_ID_SQL, NEXT_BLOB_EVICT_SQL, SCHEMA_VERSION, SELECT_BLOB_SQL,
+    SELECT_BY_LOCAL, SELECT_BY_REMOTE, SUM_BLOB_BYTES_SQL, UPSERT_BLOB_SQL, USER_VERSION_PRAGMA,
     pragma_assign,
 };
 
+#[cfg(test)]
+mod blob_tests;
 #[cfg(test)]
 mod plan_tests;
 
@@ -28,6 +36,9 @@ const _: () = {
     assert!(size_of::<DurabilityMode>() == 1 && align_of::<DurabilityMode>() == 1);
     assert!(size_of::<PlanError>() == 12 && align_of::<PlanError>() == 4);
     assert!(size_of::<RemoteShape>() == 1 && align_of::<RemoteShape>() == 1);
+    assert!(size_of::<crate::BlobId>() == 16 && align_of::<crate::BlobId>() == 8);
+    assert!(size_of::<crate::EvictionClass>() == 1 && align_of::<crate::EvictionClass>() == 1);
+    assert!(size_of::<crate::BlobMeta>() == 40 && align_of::<crate::BlobMeta>() == 8);
 };
 
 #[cfg(target_pointer_width = "64")]

@@ -81,6 +81,10 @@ impl WebStore {
         })
     }
 
+    pub(crate) fn connection(&self) -> Result<&Connection, StorageError> {
+        self.conn.as_ref().ok_or(StorageError::Closed)
+    }
+
     fn shutdown(&mut self, deadline_ms: u64) -> Result<(), StorageError> {
         let timed = self.apply_timeout(deadline_ms);
         let closed = self.close_conn();

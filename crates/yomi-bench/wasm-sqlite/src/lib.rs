@@ -18,9 +18,11 @@ fn keep_web() {
     let Ok(profile) = yomi_web::ProfileId::new("acct") else {
         return;
     };
-    let Ok(request) =
-        yomi_web::OpenRequest::try_new(profile, 1, yomi_web::Intent::SahpoolOrEphemeral)
-    else {
+    let Ok(request) = yomi_web::OpenRequest::try_new(
+        profile,
+        yomi_storage::SCHEMA_VERSION,
+        yomi_web::Intent::SahpoolOrEphemeral,
+    ) else {
         return;
     };
     std::mem::forget(yomi_web::WebStore::open(&request));

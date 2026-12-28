@@ -33,6 +33,10 @@ impl NativeStore {
             .map_err(map_err)
     }
 
+    pub(crate) fn into_connection(mut self) -> Result<Connection, StorageError> {
+        self.conn.take().ok_or(StorageError::Closed)
+    }
+
     #[cfg(test)]
     pub(crate) fn connection(&self) -> Result<&Connection, StorageError> {
         self.conn.as_ref().ok_or(StorageError::Closed)

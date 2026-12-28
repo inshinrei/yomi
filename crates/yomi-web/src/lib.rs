@@ -3,6 +3,8 @@
 mod choice;
 
 #[cfg(target_arch = "wasm32")]
+mod blob;
+#[cfg(target_arch = "wasm32")]
 mod cipher;
 #[cfg(target_arch = "wasm32")]
 mod open_db;
@@ -17,6 +19,8 @@ pub use choice::{
     Backend, Intent, OpenRequest, Probe, ProbeFail, ProfileId, Refusal, reject_disabled_key, select,
 };
 
+#[cfg(target_arch = "wasm32")]
+pub use blob::WebBlobStore;
 #[cfg(target_arch = "wasm32")]
 pub use store::WebStore;
 

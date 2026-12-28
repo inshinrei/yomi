@@ -1,3 +1,4 @@
+mod blob;
 mod cipher;
 mod open;
 mod preflight;
@@ -5,6 +6,7 @@ mod sql;
 mod store;
 mod version;
 
+pub use blob::NativeBlobStore;
 pub use store::NativeStore;
 
 const _: () = assert!(yomi_storage::ID_TEXT_MAX_BYTES == yomi_id::REMOTE_TEXT_MAX_BYTES);
@@ -27,6 +29,9 @@ mod tests_recover;
 
 #[cfg(test)]
 mod tests_quiesce;
+
+#[cfg(test)]
+mod tests_blob;
 
 #[cfg(test)]
 mod tests_cipher;

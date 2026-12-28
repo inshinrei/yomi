@@ -15,7 +15,7 @@ pub(crate) fn map_err(err: rusqlite::Error) -> StorageError {
     }
 }
 
-fn map_row_err(err: rusqlite::Error) -> StorageError {
+pub(crate) fn map_row_err(err: rusqlite::Error) -> StorageError {
     match err {
         rusqlite::Error::FromSqlConversionFailure(..) | rusqlite::Error::InvalidColumnType(..) => {
             StorageError::Corrupt
