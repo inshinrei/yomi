@@ -42,6 +42,7 @@ pub struct WebStore {
     pool: Option<Pool>,
     conn: Option<Connection>,
     backend: Backend,
+    blob_evictions: u64,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -77,12 +78,29 @@ impl WebStore {
             pool,
             conn: Some(conn),
             backend,
+            blob_evictions: 0,
             _thread: PhantomData,
         })
     }
 
     pub(crate) fn connection(&self) -> Result<&Connection, StorageError> {
         self.conn.as_ref().ok_or(StorageError::Closed)
+    }
+
+    pub(crate) fn blob_evictions(&self) -> u64 {
+        self.blob_evictions
+    }
+
+    pub(crate) fn blob_parts(&mut self) -> Result<(&Connection, &mut u64), StorageError> {
+        let conn = self.conn.as_ref().ok_or(StorageError::Closed)?;
+        Ok((conn, &mut self.blob_evictions))
+    }
+
+    pub fn blobs<'a, H: yomi_storage::BlobHostHook>(
+        &'a mut self,
+        hook: &'a mut H,
+    ) -> Result<crate::blob::WebBlobs<'a, H>, StorageError> {
+        crate::blob::WebBlobs::attach(self, hook)
     }
 
     fn shutdown(&mut self, deadline_ms: u64) -> Result<(), StorageError> {

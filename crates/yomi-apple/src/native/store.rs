@@ -11,6 +11,7 @@ use super::sql::{Reader, Writer, map_err, read_user_version};
 
 pub struct NativeStore {
     conn: Option<Connection>,
+    blob_evictions: u64,
 }
 
 impl NativeStore {
@@ -24,7 +25,10 @@ impl NativeStore {
         key: Option<&[u8]>,
     ) -> Result<Self, StorageError> {
         let conn = open::open_connection(path, current, key)?;
-        Ok(Self { conn: Some(conn) })
+        Ok(Self {
+            conn: Some(conn),
+            blob_evictions: 0,
+        })
     }
 
     pub fn sqlite_version(&self) -> Result<String, StorageError> {
@@ -33,13 +37,24 @@ impl NativeStore {
             .map_err(map_err)
     }
 
-    pub(crate) fn into_connection(mut self) -> Result<Connection, StorageError> {
-        self.conn.take().ok_or(StorageError::Closed)
-    }
-
-    #[cfg(test)]
     pub(crate) fn connection(&self) -> Result<&Connection, StorageError> {
         self.conn.as_ref().ok_or(StorageError::Closed)
+    }
+
+    pub(crate) fn blob_evictions(&self) -> u64 {
+        self.blob_evictions
+    }
+
+    pub(crate) fn blob_parts(&mut self) -> Result<(&Connection, &mut u64), StorageError> {
+        let conn = self.conn.as_ref().ok_or(StorageError::Closed)?;
+        Ok((conn, &mut self.blob_evictions))
+    }
+
+    pub fn blobs<'a, H: yomi_storage::BlobHostHook>(
+        &'a mut self,
+        hook: &'a mut H,
+    ) -> Result<super::blob::NativeBlobs<'a, H>, StorageError> {
+        super::blob::NativeBlobs::attach(self, hook)
     }
 }
 

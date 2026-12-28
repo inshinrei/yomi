@@ -1,6 +1,7 @@
 use core::mem::{align_of, size_of};
 
-use crate::{BlobId, BlobMeta, EvictionClass, next_eviction, tracked_bytes};
+use crate::blob::{next_eviction, tracked_bytes};
+use crate::{BlobId, BlobMeta, EvictionClass};
 
 fn id(byte: u8) -> BlobId {
     BlobId([byte; 16])
@@ -52,4 +53,13 @@ fn pinned_is_never_the_next_eviction() {
     assert_eq!(next_eviction(&entries, 0), Some(id(2)));
     let pinned_only = [meta(1, 40, EvictionClass::Pinned, 0)];
     assert_eq!(next_eviction(&pinned_only, 0), None);
+}
+
+#[test]
+fn tracked_bytes_holds_two_max_rows() {
+    let entries = [
+        meta(1, i64::MAX as u64, EvictionClass::TempUpload, 1),
+        meta(2, i64::MAX as u64, EvictionClass::TempUpload, 2),
+    ];
+    assert_eq!(tracked_bytes(&entries), u128::from(i64::MAX as u64) * 2);
 }

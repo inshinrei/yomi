@@ -70,6 +70,9 @@ try {
   const reader = await connect();
   lines.push(await reader.ask("read", "shared"));
   reader.worker.terminate();
+  const blobs = await connect();
+  lines.push(await blobs.ask("blob", ""));
+  blobs.worker.terminate();
   out.textContent = lines.join("\n");
   }
 } catch (err) {

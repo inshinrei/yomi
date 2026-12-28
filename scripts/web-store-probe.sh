@@ -287,6 +287,7 @@ need = (
     "busy only",
     "released",
     "row 111 Persistent",
+    "ok blob",
     "isolated false",
 )
 try:

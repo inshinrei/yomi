@@ -14,6 +14,7 @@ pub enum Counter {
     LowPrioDropped,
     RingFull,
     InFlightDeduped,
+    BlobEvictions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

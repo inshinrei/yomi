@@ -1,5 +1,6 @@
 #![cfg(target_arch = "wasm32")]
 
+mod blob;
 #[cfg(feature = "encryption-sqlite3mc")]
 mod cipher;
 
@@ -44,6 +45,7 @@ async fn dispatch(cmd: &str, profile: &str) -> String {
         "read" => read_back(profile).await,
         "restart" => restart().await,
         "cipher" => cipher_cmd().await,
+        "blob" => blob::run().await,
         _ => format!("fail command {cmd}"),
     }
 }
@@ -313,7 +315,7 @@ async fn cipher_cmd() -> String {
     }
 }
 
-async fn open_profile(profile: &str) -> Result<WebStore, StorageError> {
+pub(crate) async fn open_profile(profile: &str) -> Result<WebStore, StorageError> {
     open_intent(profile, Intent::SahpoolOrEphemeral).await
 }
 

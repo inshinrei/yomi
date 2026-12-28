@@ -32,9 +32,10 @@ CREATE TABLE blob_meta (
     id BLOB NOT NULL PRIMARY KEY CHECK (length(id) = 16),
     byte_len INTEGER NOT NULL CHECK (byte_len >= 0),
     class INTEGER NOT NULL CHECK (class >= 0 AND class <= 4),
-    last_access_ms INTEGER NOT NULL CHECK (last_access_ms >= 0)
+    last_access_ms INTEGER NOT NULL CHECK (last_access_ms >= 0),
+    pending INTEGER NOT NULL CHECK (pending IN (0, 1))
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX blob_meta_evict ON blob_meta (class, last_access_ms, id, byte_len);
+CREATE INDEX blob_meta_evict ON blob_meta (class DESC, last_access_ms ASC, id ASC);
 ";
 
 pub static ID_MIGRATIONS: [Migration; 2] = [
@@ -49,28 +50,44 @@ pub static ID_MIGRATIONS: [Migration; 2] = [
 ];
 
 pub const UPSERT_BLOB_SQL: &str = "\
-INSERT INTO blob_meta (id, byte_len, class, last_access_ms)
-VALUES (?1, ?2, ?3, ?4)
+INSERT INTO blob_meta (id, byte_len, class, last_access_ms, pending)
+VALUES (?1, ?2, ?3, ?4, 0)
 ON CONFLICT(id) DO UPDATE SET
     byte_len = excluded.byte_len,
     class = excluded.class,
-    last_access_ms = excluded.last_access_ms";
+    last_access_ms = excluded.last_access_ms,
+    pending = 0";
 
 pub const SELECT_BLOB_SQL: &str = "\
 SELECT id, byte_len, class, last_access_ms
 FROM blob_meta
-WHERE id = ?1";
+WHERE id = ?1 AND pending = 0";
+
+pub const TOUCH_BLOB_SQL: &str = "\
+UPDATE blob_meta SET last_access_ms = ?2 WHERE id = ?1 AND pending = 0";
+
+pub const MARK_BLOB_PENDING_SQL: &str = "\
+UPDATE blob_meta SET pending = 1 WHERE id = ?1 AND pending = 0";
+
+pub const CLEAR_BLOB_PENDING_SQL: &str = "\
+UPDATE blob_meta SET pending = 0 WHERE id = ?1 AND pending = 1";
 
 pub const DELETE_BLOB_SQL: &str = "DELETE FROM blob_meta WHERE id = ?1";
 
-pub const SUM_BLOB_BYTES_SQL: &str = "SELECT COALESCE(SUM(byte_len), 0) FROM blob_meta";
+pub const PENDING_BLOB_SQL: &str = "SELECT id FROM blob_meta WHERE pending = 1";
 
-pub const NEXT_BLOB_EVICT_SQL: &str = "\
-SELECT id
+pub const SCAN_BLOB_SQL: &str = "\
+SELECT id, byte_len, class
 FROM blob_meta
-WHERE class != 0
-ORDER BY class DESC, last_access_ms ASC, id ASC
-LIMIT 1";
+WHERE pending = 0
+ORDER BY class DESC, last_access_ms ASC, id ASC";
+
+pub const EVICT_BLOB_PLAN_SQL: &str = "\
+EXPLAIN QUERY PLAN
+SELECT id, byte_len, class
+FROM blob_meta
+WHERE pending = 0
+ORDER BY class DESC, last_access_ms ASC, id ASC";
 
 pub const SELECT_BY_LOCAL: &str = "\
 SELECT shape, parent_kind, parent_local, remote_int, remote_text
