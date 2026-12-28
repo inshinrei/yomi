@@ -47,50 +47,72 @@ APP
 }
 
 document_titles() {
-  local seen=0 title
+  local title
   while IFS= read -r title; do
-    if [[ $seen -eq 0 ]]; then
-      [[ $title == "Bring All to Front" ]] && seen=1
-      continue
-    fi
     case $title in
-      "" | "missing value" | "Arrange in Front") continue ;;
+      "" | "missing value" | Minimize | Zoom | Fill | Center | "Full Screen" | "Enter Full Screen" | "Exit Full Screen" | "Show Previous Tab" | "Show Next Tab" | "Show All Tabs" | "Bring All to Front" | "Arrange in Front" | "Minimize All" | "Zoom All" | "Merge All Windows" | "Move Window to Left Side of Screen" | "Move Window to Right Side of Screen" | "Tile Window to Left of Screen" | "Tile Window to Right of Screen" | "Replace Tiled Window")
+        continue
+        ;;
     esac
     printf '%s\n' "$title"
   done
 }
 
-close_new_windows() {
-  [[ -f $root/before ]] || return 0
-  local after title
-  after=$(window_titles | document_titles || true)
-  while IFS= read -r title; do
-    [[ -n $title ]] || continue
-    if [[ -f $root/before ]] && grep -Fxq -- "$title" "$root/before"; then
-      continue
-    fi
-    case $title in
-      "yomi-safari-private-probe" | "Start Page" | "Private Browsing" | "Favorites" | "Favourites" | *127.0.0.1* | *Private*)
-        osascript - "$title" << 'APP' || true
+increased_titles() {
+  python3 - "$root/before" "$root/after" << 'PY'
+import sys
+from collections import Counter
+
+def load(path):
+    try:
+        return [line for line in open(path, encoding="utf-8").read().splitlines() if line]
+    except FileNotFoundError:
+        return []
+
+before = Counter(load(sys.argv[1]))
+after = Counter(load(sys.argv[2]))
+for title in after:
+    if after[title] > before[title]:
+        print(title)
+PY
+}
+
+close_private_title() {
+  local title=$1
+  [[ -n $title ]] || return 0
+  osascript - "$title" << 'APP' || true
 on run argv
   set targetLabel to item 1 of argv
   with timeout of 8 seconds
     tell application "System Events"
       tell process "Safari"
-        click menu item targetLabel of menu "Window" of menu bar 1
-        delay 0.3
-        set frontName to name of window 1 as text
-        if frontName is targetLabel or frontName starts with targetLabel then
-          keystroke "w" using {command down}
-        end if
+        set matches to every menu item of menu "Window" of menu bar 1 whose name is targetLabel
+        if (count of matches) is 0 then return
+        repeat with i from (count of matches) to 1 by -1
+          click item i of matches
+          delay 0.2
+          set frontName to name of window 1 as text
+          if frontName contains "Private" then
+            keystroke "w" using {command down}
+            exit repeat
+          end if
+        end repeat
       end tell
     end tell
   end timeout
 end run
 APP
-        ;;
-    esac
-  done <<< "$after"
+}
+
+close_new_windows() {
+  [[ -f $root/before ]] || return 0
+  window_titles | document_titles > "$root/after" || true
+  close_private_title "yomi-safari-private-probe"
+  local title
+  while IFS= read -r title; do
+    [[ $title == "yomi-safari-private-probe" ]] && continue
+    close_private_title "$title"
+  done <<< "$(increased_titles || true)"
 }
 
 cat > "$root/worker.js" << 'EOF'
@@ -190,43 +212,52 @@ sleep 0.4
 window_titles | document_titles > "$root/before"
 url="http://127.0.0.1:${port}/index.html"
 opened=1
-osascript >/dev/null << 'APP'
+new_title=""
+if ! osascript >/dev/null 2>"$root/open-err" << 'APP'
 with timeout of 15 seconds
   tell application "System Events"
     tell process "Safari"
       set frontmost to true
+      key code 53
+      delay 0.2
       click menu item "New Private Window" of menu "File" of menu bar 1
-      return "opened"
     end tell
   end tell
 end timeout
 APP
-sleep 0.8
-new_title=""
-while IFS= read -r title; do
-  [[ -n $title ]] || continue
-  if grep -Fxq -- "$title" "$root/before"; then
-    continue
-  fi
-  case $title in
-    "Start Page" | "Private Browsing" | "Favorites" | "Favourites" | *Private*)
-      if [[ -n $new_title ]]; then
-        echo "safari private probe opened more than one window" >&2
-        exit 1
-      fi
-      new_title=$title
-      ;;
-    *)
-      echo "safari private probe opened unexpected window: $title" >&2
-      exit 1
-      ;;
-  esac
-done <<< "$(window_titles | document_titles)"
-if [[ -z $new_title ]]; then
-  echo "safari private probe did not open a private window" >&2
+then
+  echo "safari private probe could not click New Private Window" >&2
+  cat "$root/open-err" >&2 || true
   exit 1
 fi
-osascript >/dev/null - "$url" "$new_title" << 'APP'
+for _ in $(seq 1 8); do
+  sleep 0.4
+  window_titles | document_titles > "$root/after" || true
+  increased=$(increased_titles || true)
+  count=0
+  picked=""
+  while IFS= read -r title; do
+    [[ -n $title ]] || continue
+    count=$((count + 1))
+    picked=$title
+  done <<< "$increased"
+  if [[ $count -gt 1 ]]; then
+    echo "safari private probe opened more than one window" >&2
+    printf '%s\n' "$increased" >&2
+    exit 1
+  fi
+  if [[ $count -eq 1 ]]; then
+    new_title=$picked
+    break
+  fi
+done
+if [[ -z $new_title ]]; then
+  echo "safari private probe did not open a private window" >&2
+  echo "window menu:" >&2
+  window_titles >&2 || true
+  exit 1
+fi
+if ! osascript >/dev/null - "$url" "$new_title" 2>"$root/open-err" << 'APP'
 on run argv
   set pageUrl to item 1 of argv
   set targetLabel to item 2 of argv
@@ -234,12 +265,20 @@ on run argv
     tell application "System Events"
       tell process "Safari"
         set frontmost to true
-        click menu item targetLabel of menu "Window" of menu bar 1
-        delay 0.3
-        set frontName to name of window 1 as text
-        if frontName is not targetLabel and frontName does not start with targetLabel then
-          error "private window is not front: " & frontName
-        end if
+        set matches to every menu item of menu "Window" of menu bar 1 whose name is targetLabel
+        if (count of matches) is 0 then error "no window menu item " & targetLabel
+        set frontName to ""
+        set foundPrivate to false
+        repeat with i from (count of matches) to 1 by -1
+          click item i of matches
+          delay 0.3
+          set frontName to name of window 1 as text
+          if frontName contains "Private" then
+            set foundPrivate to true
+            exit repeat
+          end if
+        end repeat
+        if foundPrivate is false then error "private window is not front: " & frontName
         keystroke "l" using {command down}
         delay 0.3
         keystroke pageUrl
@@ -250,6 +289,11 @@ on run argv
   end timeout
 end run
 APP
+then
+  echo "safari private probe could not focus the private window" >&2
+  cat "$root/open-err" >&2 || true
+  exit 1
+fi
 
 body=""
 for _ in $(seq 1 100); do
@@ -267,7 +311,7 @@ case $body in
     exit 1
     ;;
   *)
-    echo "safari private probe expected NotAllowedError or SecurityError" >&2
+    echo "safari private probe expected NotAllowedError, SecurityError, or UnknownError" >&2
     exit 1
     ;;
 esac
