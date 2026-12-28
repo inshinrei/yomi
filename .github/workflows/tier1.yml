@@ -16,9 +16,6 @@ jobs:
   tier1:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    concurrency:
-      group: ${{ matrix.os == 'macos-latest' && format('macos-hosted-{0}', github.ref) || format('tier1-{0}-{1}', github.sha, matrix.os) }}
-      cancel-in-progress: false
     env:
       YOMI_RESOLVE_PROFILE: "1"
     strategy:

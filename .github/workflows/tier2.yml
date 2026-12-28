@@ -73,9 +73,6 @@ jobs:
   b3:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    concurrency:
-      group: ${{ matrix.os == 'macos-latest' && format('macos-hosted-{0}', github.ref) || format('tier2-b3-{0}-{1}', github.sha, matrix.os) }}
-      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
