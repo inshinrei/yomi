@@ -15,6 +15,9 @@ pub enum Counter {
     RingFull,
     InFlightDeduped,
     BlobEvictions,
+    CacheEvictions,
+    ScratchResets,
+    InternerFull,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

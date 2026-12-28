@@ -15,6 +15,9 @@ count-alloc = ["dep:rtrb", "dep:yring"]
 yomi-prim = { path = "../yomi-prim" }
 yomi-id = { path = "../yomi-id" }
 
+[dev-dependencies]
+yomi-core = { path = "../yomi-core" }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rtrb = { version = "=0.4.1", optional = true }
 yring = { version = "=0.3.25", optional = true }

@@ -20,6 +20,9 @@ mod id_hit;
 #[cfg(test)]
 mod prim_tests;
 
+#[cfg(test)]
+mod core_tests;
+
 use size_asserts::layout::{
     BudgetAuthState, BudgetBlobId, BudgetCancelGen, BudgetDeltaHeader, BudgetDirtyBitset4,
     BudgetEntityKey, BudgetFrameHeader, BudgetLocalId, BudgetOutboxEntryMeta, BudgetRemoteId,

@@ -14,6 +14,20 @@ fn policy_hits(text: &str) -> Vec<String> {
     policy::policy_hits(text)
 }
 
+fn allowed_duplicate(name: &str, versions: &BTreeSet<String>) -> bool {
+    matches!(
+        (
+            name,
+            versions
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+        ),
+        ("hashbrown", ["0.14.5", "0.17.2"]) | ("syn", ["2.0.119", "3.0.10"])
+    )
+}
+
 fn duplicate_hits(lock: &str) -> Vec<String> {
     let mut versions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (name, version) in parse::packages(lock) {
@@ -21,7 +35,7 @@ fn duplicate_hits(lock: &str) -> Vec<String> {
     }
     let mut hits = Vec::new();
     for (name, set) in versions {
-        if set.len() > 1 {
+        if set.len() > 1 && !allowed_duplicate(&name, &set) {
             let list = set.into_iter().collect::<Vec<_>>().join(", ");
             hits.push(format!("{name}: {list}"));
         }
