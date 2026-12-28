@@ -119,13 +119,24 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 sysroot=$(rustc --print sysroot)
 host_triple=$(rustc -vV | awk '/^host: / { print $2 }')
 llvm_bin=$sysroot/lib/rustlib/$host_triple/bin
-if [[ ! -x $llvm_bin/llvm-ar ]]; then
+# Apple ar drops wasm objects. rustup llvm-ar is used when the llvm-tools
+# component is installed. The macOS tier1 job has no llvm-tools; wasm-cc.sh
+# already pointed AR at Homebrew llvm-ar.
+if [[ -x $llvm_bin/llvm-ar ]]; then
+  ar=$llvm_bin/llvm-ar
+  ranlib=$llvm_bin/llvm-ranlib
+elif [[ -n ${AR_wasm32_unknown_unknown:-} && -x ${AR_wasm32_unknown_unknown} ]]; then
+  ar=$AR_wasm32_unknown_unknown
+  ranlib=${RANLIB_wasm32_unknown_unknown:-}
+else
   echo "missing llvm-ar" >&2
   exit 2
 fi
-export AR=$llvm_bin/llvm-ar
-if [[ -x $llvm_bin/llvm-ranlib ]]; then
-  export RANLIB=$llvm_bin/llvm-ranlib
+export AR=$ar
+export AR_wasm32_unknown_unknown=$ar
+if [[ -x $ranlib ]]; then
+  export RANLIB=$ranlib
+  export RANLIB_wasm32_unknown_unknown=$ranlib
 fi
 if [[ -x $HOME/.local/bin/wasm-bindgen ]]; then
   bindgen=$HOME/.local/bin/wasm-bindgen
