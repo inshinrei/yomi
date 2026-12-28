@@ -112,6 +112,11 @@ fn migrations_are_forward_and_idempotent() {
     assert_eq!(pragma_i64(conn, "user_version"), i64::from(SCHEMA_VERSION));
     assert_eq!(count_named(conn, "id_map"), 1);
     assert_eq!(count_named(conn, "blob_meta"), 1);
+    assert_eq!(count_named(conn, "entity"), 1);
+    assert_eq!(count_named(conn, "outbox"), 1);
+    assert_eq!(count_named(conn, "outbox_ready"), 1);
+    assert_eq!(count_named(conn, "outbox_waiting_remote"), 1);
+    assert_eq!(count_named(conn, "outbox_failed"), 1);
 }
 
 #[test]

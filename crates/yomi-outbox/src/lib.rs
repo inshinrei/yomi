@@ -1,1 +1,172 @@
+#![forbid(unsafe_code)]
+#![no_std]
 
+mod meta;
+
+pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
+pub use yomi_id::LocalPayload;
+
+use yomi_id::{EntityKey, LocalPayload as Payload};
+use yomi_storage::{OutboxInsert, StorageError, StorageTx};
+
+/// Defaults from the outbox module spec. Leasing and prune consume these later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxConfig {
+    pub lease_ms: u64,
+    pub base_backoff_ms: u64,
+    pub max_backoff_ms: u64,
+    pub dead_letter_max_age_ms: u64,
+    pub dead_letter_max_rows: usize,
+    pub max_attempts: u8,
+}
+
+impl OutboxConfig {
+    pub const DEFAULT: Self = Self {
+        lease_ms: 30_000,
+        base_backoff_ms: 1_000,
+        max_backoff_ms: 30_000,
+        dead_letter_max_age_ms: 90 * 24 * 60 * 60 * 1_000,
+        dead_letter_max_rows: 200,
+        max_attempts: 5,
+    };
+}
+
+pub struct OutboxWorker;
+
+impl OutboxWorker {
+    /// Decode-free enqueue checks: sealed payload header and cap.
+    pub fn check_enqueue(
+        target: EntityKey,
+        op_kind: u16,
+        payload: &Payload,
+    ) -> Result<(), StorageError> {
+        if payload.op_kind() != op_kind || payload.target() != target {
+            return Err(StorageError::Constraint);
+        }
+        if payload.as_bytes().len() > yomi_id::PAYLOAD_CAP {
+            return Err(StorageError::Constraint);
+        }
+        Ok(())
+    }
+
+    /// Enqueue inside the same SQLite `write_tx` as the optimistic domain row.
+    pub fn enqueue_in_tx(
+        tx: &mut dyn StorageTx,
+        target: EntityKey,
+        op_kind: u16,
+        payload: &Payload,
+        now_ms: u64,
+    ) -> Result<u64, StorageError> {
+        Self::check_enqueue(target, op_kind, payload)?;
+        tx.insert_outbox(&OutboxInsert {
+            target_kind: target.kind.0,
+            target_local: target.local_raw,
+            op_kind,
+            payload: payload.as_bytes(),
+            now_ms,
+        })
+    }
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<OutboxStatus>() == 1);
+    assert!(core::mem::align_of::<OutboxStatus>() == 1);
+    assert!(core::mem::size_of::<OutboxEntryMeta>() == 56);
+    assert!(core::mem::align_of::<OutboxEntryMeta>() == 8);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(core::mem::size_of::<OutboxConfig>() == 48);
+    assert!(core::mem::align_of::<OutboxConfig>() == 8);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(core::mem::size_of::<OutboxConfig>() == 40);
+    assert!(core::mem::align_of::<OutboxConfig>() == 8);
+};
+
+#[cfg(test)]
+mod tests {
+    use super::{OutboxConfig, OutboxEntryMeta, OutboxStatus};
+    use yomi_id::{EntityKey, EntityKind, LocalPayload};
+
+    fn key(kind: u16, local: u64) -> EntityKey {
+        EntityKey {
+            kind: EntityKind(kind),
+            local_raw: local,
+        }
+    }
+
+    #[test]
+    fn pending_meta_round_trips_target() {
+        let meta = OutboxEntryMeta::pending(3, key(1, 9), 11, 0, 11);
+        assert_eq!(meta.seq_id(), 3);
+        assert_eq!(meta.target(), key(1, 9));
+        assert_eq!(meta.created_at_ms(), 11);
+        assert_eq!(meta.status(), OutboxStatus::Pending);
+        assert_eq!(meta.waiting_on(), None);
+        assert_eq!(meta.attempts(), 0);
+    }
+
+    #[test]
+    fn real_epoch_created_at_is_kept() {
+        let now = 1_798_500_000_000;
+        let meta = OutboxEntryMeta::pending(1, key(1, 1), now, 0, now);
+        assert_eq!(meta.created_at_ms(), now);
+        assert_eq!(meta.next_retry_at_ms(), now);
+    }
+
+    #[test]
+    fn set_waiting_on_keeps_status_and_key_together() {
+        let mut meta = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+        meta.set_waiting_on(Some(key(2, 8))).unwrap();
+        assert_eq!(meta.status(), OutboxStatus::WaitingRemote);
+        assert_eq!(meta.waiting_on(), Some(key(2, 8)));
+        meta.set_waiting_on(Some(key(2, 9))).unwrap();
+        assert_eq!(meta.status(), OutboxStatus::WaitingRemote);
+        assert_eq!(meta.waiting_on(), Some(key(2, 9)));
+        meta.set_waiting_on(None).unwrap();
+        assert_eq!(meta.status(), OutboxStatus::Pending);
+        assert_eq!(meta.waiting_on(), None);
+    }
+
+    #[test]
+    fn set_waiting_on_rejects_leased_and_failed() {
+        for status in [OutboxStatus::Leased, OutboxStatus::Failed] {
+            let mut meta = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+            meta.force_status(status);
+            assert_eq!(
+                meta.set_waiting_on(Some(key(2, 8))),
+                Err(super::WaitingError::Status)
+            );
+            assert_eq!(meta.status(), status);
+            assert_eq!(meta.waiting_on(), None);
+            assert_eq!(meta.set_waiting_on(None), Err(super::WaitingError::Status));
+            assert_eq!(meta.status(), status);
+        }
+    }
+
+    #[test]
+    fn default_config_matches_the_module_spec() {
+        let cfg = OutboxConfig::DEFAULT;
+        assert_eq!(cfg.lease_ms, 30_000);
+        assert_eq!(cfg.max_attempts, 5);
+        assert_eq!(cfg.base_backoff_ms, 1_000);
+        assert_eq!(cfg.max_backoff_ms, 30_000);
+        assert_eq!(cfg.dead_letter_max_rows, 200);
+        assert_eq!(cfg.dead_letter_max_age_ms, 90 * 24 * 60 * 60 * 1_000);
+    }
+
+    #[test]
+    fn payload_carries_only_entity_keys() {
+        let payload = LocalPayload::encode(4, key(1, 2), &[key(3, 8)]).unwrap();
+        assert_eq!(payload.op_kind(), 4);
+        assert_eq!(payload.target(), key(1, 2));
+        let (op, target, keys) = LocalPayload::decode(payload.as_bytes()).unwrap();
+        assert_eq!(op, 4);
+        assert_eq!(target, key(1, 2));
+        assert_eq!(keys, [key(3, 8)]);
+    }
+}

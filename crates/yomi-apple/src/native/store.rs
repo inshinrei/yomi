@@ -50,6 +50,37 @@ impl NativeStore {
         Ok((conn, &mut self.blob_evictions))
     }
 
+    /// Close the connection while a write may still be uncommitted.
+    ///
+    /// SQLite rolls the open transaction back on the next open, matching
+    /// crash recovery. The store is [`StorageError::Closed`] afterwards.
+    #[cfg(feature = "crash-harness")]
+    pub fn crash_close(&mut self) -> Result<(), StorageError> {
+        let Some(conn) = self.conn.take() else {
+            return Err(StorageError::Closed);
+        };
+        drop(conn);
+        Ok(())
+    }
+
+    /// `BEGIN IMMEDIATE`, run `body`, then [`crash_close`] without `COMMIT`.
+    #[cfg(feature = "crash-harness")]
+    pub fn crash_before_commit(
+        &mut self,
+        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let result = {
+            let Some(conn) = self.conn.as_ref() else {
+                return Err(StorageError::Closed);
+            };
+            conn.execute_batch(BEGIN_IMMEDIATE).map_err(map_err)?;
+            let mut writer = Writer::prepare(conn)?;
+            body(&mut writer)
+        };
+        let closed = self.crash_close();
+        result.and(closed)
+    }
+
     pub fn blobs<'a, H: yomi_storage::BlobHostHook>(
         &'a mut self,
         hook: &'a mut H,
@@ -85,7 +116,7 @@ impl StoragePort for NativeStore {
 
     fn write_tx<R>(
         &mut self,
-        body: impl FnOnce(&mut dyn yomi_storage::IdWrite) -> Result<R, StorageError>,
+        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<R, StorageError>,
     ) -> Result<R, StorageError> {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);
@@ -98,7 +129,7 @@ impl StoragePort for NativeStore {
 
     fn read_tx<R>(
         &self,
-        body: impl FnOnce(&dyn yomi_storage::IdRead) -> Result<R, StorageError>,
+        body: impl FnOnce(&dyn yomi_storage::StoreRead) -> Result<R, StorageError>,
     ) -> Result<R, StorageError> {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);

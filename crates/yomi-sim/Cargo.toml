@@ -9,10 +9,15 @@ publish.workspace = true
 smallvec = { version = "=1.16.7", default-features = false }
 yomi-core = { path = "../yomi-core" }
 yomi-id = { path = "../yomi-id" }
+yomi-outbox = { path = "../yomi-outbox" }
 yomi-prim = { path = "../yomi-prim" }
+yomi-storage = { path = "../yomi-storage" }
 
 [dev-dependencies]
 yomi-id = { path = "../yomi-id", features = ["race-harness"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+yomi-apple = { path = "../yomi-apple", features = ["crash-harness"] }
 
 [lints]
 workspace = true

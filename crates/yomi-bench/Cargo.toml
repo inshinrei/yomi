@@ -17,6 +17,8 @@ yomi-id = { path = "../yomi-id" }
 
 [dev-dependencies]
 yomi-core = { path = "../yomi-core" }
+yomi-outbox = { path = "../yomi-outbox" }
+yomi-storage = { path = "../yomi-storage" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rtrb = { version = "=0.4.1", optional = true }

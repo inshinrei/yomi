@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 default = []
+crash-harness = []
 encryption-sqlite3mc = ["dep:sqlite3mc-src"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -14,6 +15,9 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled
 yomi-id = { path = "../yomi-id" }
 yomi-prim = { path = "../yomi-prim" }
 yomi-storage = { path = "../yomi-storage" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+yomi-outbox = { path = "../yomi-outbox" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
 sqlite3mc-src = { version = "=208.0.0", optional = true }

@@ -2,9 +2,12 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, RemoteKey, SELECT_BY_LOCAL,
-    SELECT_BY_REMOTE, StorageError, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, OutboxInsert, OutboxRow, RemoteKey,
+    SELECT_BY_LOCAL, SELECT_BY_REMOTE, StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA,
+    put_u64, remote_shape, take_u64,
 };
+
+use crate::rows::{DomainRead, DomainWrite};
 
 use crate::choice::map_sqlite_code;
 
@@ -98,16 +101,31 @@ impl RawRow {
 }
 
 pub(crate) struct Reader<'conn> {
+    conn: &'conn Connection,
     local: RefCell<CachedStatement<'conn>>,
     remote: RefCell<CachedStatement<'conn>>,
+    domain: RefCell<Option<DomainRead<'conn>>>,
 }
 
 impl<'conn> Reader<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
+            conn,
             local: RefCell::new(conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?),
             remote: RefCell::new(conn.prepare_cached(SELECT_BY_REMOTE).map_err(map_err)?),
+            domain: RefCell::new(None),
         })
+    }
+
+    fn domain(&self) -> Result<core::cell::RefMut<'_, DomainRead<'conn>>, StorageError> {
+        {
+            let mut slot = self.domain.try_borrow_mut().map_err(|_| StorageError::Io)?;
+            if slot.is_none() {
+                *slot = Some(DomainRead::prepare(self.conn)?);
+            }
+        }
+        let slot = self.domain.try_borrow_mut().map_err(|_| StorageError::Io)?;
+        core::cell::RefMut::filter_map(slot, |domain| domain.as_mut()).map_err(|_| StorageError::Io)
     }
 }
 
@@ -123,21 +141,53 @@ impl IdRead for Reader<'_> {
     }
 }
 
+impl StoreRead for Reader<'_> {
+    fn entity_bytes(&self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
+        self.domain()?.entity_bytes(kind, local)
+    }
+
+    fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
+        self.domain()?.outbox_row(seq_id)
+    }
+
+    fn outbox_count(&self) -> Result<u64, StorageError> {
+        self.domain()?.outbox_count()
+    }
+
+    fn entity_count(&self) -> Result<u64, StorageError> {
+        self.domain()?.entity_count()
+    }
+}
+
 pub(crate) struct Writer<'conn> {
+    conn: &'conn Connection,
     local: CachedStatement<'conn>,
     remote: CachedStatement<'conn>,
     insert: CachedStatement<'conn>,
     delete: CachedStatement<'conn>,
+    domain: Option<DomainWrite<'conn>>,
 }
 
 impl<'conn> Writer<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
+            conn,
             local: conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?,
             remote: conn.prepare_cached(SELECT_BY_REMOTE).map_err(map_err)?,
             insert: conn.prepare_cached(INSERT_ID_SQL).map_err(map_err)?,
             delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
+            domain: None,
         })
+    }
+
+    fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
+        if self.domain.is_none() {
+            self.domain = Some(DomainWrite::prepare(self.conn)?);
+        }
+        match self.domain.as_mut() {
+            Some(domain) => Ok(domain),
+            None => Err(StorageError::Io),
+        }
     }
 }
 
@@ -172,5 +222,23 @@ impl IdWrite for Writer<'_> {
 
     fn id_by_remote(&mut self, key: &RemoteKey) -> Result<Option<u64>, StorageError> {
         fetch_remote(&mut self.remote, key)
+    }
+}
+
+impl StorageTx for Writer<'_> {
+    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
+        self.domain()?.put_entity(kind, local, bytes)
+    }
+
+    fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
+        self.domain()?.entity_bytes(kind, local)
+    }
+
+    fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
+        self.domain()?.insert_outbox(row)
+    }
+
+    fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
+        self.domain()?.outbox_row(seq_id)
     }
 }
