@@ -1,0 +1,151 @@
+use std::cell::RefCell;
+
+use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
+use yomi_storage::{
+    COUNT_ENTITY_SQL, COUNT_OUTBOX_SQL, INSERT_OUTBOX_SQL, OutboxInsert, OutboxRow,
+    SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, StorageError, UPSERT_ENTITY_SQL, put_u64, take_u64,
+};
+
+use crate::sql::{map_err, map_row_err};
+
+pub(crate) struct DomainWrite<'conn> {
+    conn: &'conn Connection,
+    put_entity: CachedStatement<'conn>,
+    entity: CachedStatement<'conn>,
+    insert_outbox: CachedStatement<'conn>,
+    outbox: CachedStatement<'conn>,
+}
+
+pub(crate) struct DomainRead<'conn> {
+    entity: RefCell<CachedStatement<'conn>>,
+    outbox: RefCell<CachedStatement<'conn>>,
+    outbox_count: RefCell<CachedStatement<'conn>>,
+    entity_count: RefCell<CachedStatement<'conn>>,
+}
+
+impl<'conn> DomainWrite<'conn> {
+    pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
+        Ok(Self {
+            conn,
+            put_entity: conn.prepare_cached(UPSERT_ENTITY_SQL).map_err(map_err)?,
+            entity: conn.prepare_cached(SELECT_ENTITY_SQL).map_err(map_err)?,
+            insert_outbox: conn.prepare_cached(INSERT_OUTBOX_SQL).map_err(map_err)?,
+            outbox: conn.prepare_cached(SELECT_OUTBOX_SQL).map_err(map_err)?,
+        })
+    }
+
+    pub(crate) fn put_entity(
+        &mut self,
+        kind: u16,
+        local: u64,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.put_entity
+            .execute(params![i64::from(kind), put_u64(local), bytes])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    pub(crate) fn entity_bytes(
+        &mut self,
+        kind: u16,
+        local: u64,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        fetch_entity(&mut self.entity, kind, local)
+    }
+
+    pub(crate) fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
+        self.insert_outbox
+            .execute(params![
+                i64::from(row.target_kind),
+                put_u64(row.target_local),
+                i64::from(row.op_kind),
+                row.payload,
+                put_u64(row.now_ms),
+            ])
+            .map_err(map_err)?;
+        let seq = self.conn.last_insert_rowid();
+        u64::try_from(seq).map_err(|_| StorageError::Corrupt)
+    }
+
+    pub(crate) fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
+        fetch_outbox(&mut self.outbox, seq_id)
+    }
+}
+
+impl<'conn> DomainRead<'conn> {
+    pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
+        Ok(Self {
+            entity: RefCell::new(conn.prepare_cached(SELECT_ENTITY_SQL).map_err(map_err)?),
+            outbox: RefCell::new(conn.prepare_cached(SELECT_OUTBOX_SQL).map_err(map_err)?),
+            outbox_count: RefCell::new(conn.prepare_cached(COUNT_OUTBOX_SQL).map_err(map_err)?),
+            entity_count: RefCell::new(conn.prepare_cached(COUNT_ENTITY_SQL).map_err(map_err)?),
+        })
+    }
+
+    pub(crate) fn entity_bytes(
+        &self,
+        kind: u16,
+        local: u64,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let mut stmt = self.entity.try_borrow_mut().map_err(|_| StorageError::Io)?;
+        fetch_entity(&mut stmt, kind, local)
+    }
+
+    pub(crate) fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
+        let mut stmt = self.outbox.try_borrow_mut().map_err(|_| StorageError::Io)?;
+        fetch_outbox(&mut stmt, seq_id)
+    }
+
+    pub(crate) fn outbox_count(&self) -> Result<u64, StorageError> {
+        count(&self.outbox_count)
+    }
+
+    pub(crate) fn entity_count(&self) -> Result<u64, StorageError> {
+        count(&self.entity_count)
+    }
+}
+
+fn fetch_entity(
+    stmt: &mut Statement<'_>,
+    kind: u16,
+    local: u64,
+) -> Result<Option<Vec<u8>>, StorageError> {
+    stmt.query_row(params![i64::from(kind), put_u64(local)], |row| row.get(0))
+        .optional()
+        .map_err(map_row_err)
+}
+
+fn fetch_outbox(stmt: &mut Statement<'_>, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
+    let found = stmt
+        .query_row(params![put_u64(seq_id)], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })
+        .optional()
+        .map_err(map_row_err)?;
+    match found {
+        None => Ok(None),
+        Some((kind, local, op, payload, created, status)) => Ok(Some(OutboxRow {
+            seq_id,
+            target_kind: u16::try_from(kind).map_err(|_| StorageError::Corrupt)?,
+            target_local: take_u64(local),
+            op_kind: u16::try_from(op).map_err(|_| StorageError::Corrupt)?,
+            payload,
+            created_at_ms: take_u64(created),
+            status: u8::try_from(status).map_err(|_| StorageError::Corrupt)?,
+        })),
+    }
+}
+
+fn count(stmt: &RefCell<CachedStatement<'_>>) -> Result<u64, StorageError> {
+    let mut stmt = stmt.try_borrow_mut().map_err(|_| StorageError::Io)?;
+    let value: i64 = stmt.query_row([], |row| row.get(0)).map_err(map_row_err)?;
+    u64::try_from(value).map_err(|_| StorageError::Corrupt)
+}

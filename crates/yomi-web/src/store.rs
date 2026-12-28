@@ -96,6 +96,30 @@ impl WebStore {
         Ok((conn, &mut self.blob_evictions))
     }
 
+    pub fn crash_close(&mut self) -> Result<(), StorageError> {
+        let Some(conn) = self.conn.take() else {
+            return Err(StorageError::Closed);
+        };
+        drop(conn);
+        Ok(())
+    }
+
+    pub fn crash_before_commit(
+        &mut self,
+        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let result = {
+            let Some(conn) = self.conn.as_ref() else {
+                return Err(StorageError::Closed);
+            };
+            conn.execute_batch(BEGIN_IMMEDIATE).map_err(map_err)?;
+            let mut writer = Writer::prepare(conn)?;
+            body(&mut writer)
+        };
+        let closed = self.crash_close();
+        result.and(closed)
+    }
+
     pub fn blobs<'a, H: yomi_storage::BlobHostHook>(
         &'a mut self,
         hook: &'a mut H,
@@ -204,7 +228,7 @@ impl StoragePort for WebStore {
 
     fn write_tx<R>(
         &mut self,
-        body: impl FnOnce(&mut dyn yomi_storage::IdWrite) -> Result<R, StorageError>,
+        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<R, StorageError>,
     ) -> Result<R, StorageError> {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);
@@ -217,7 +241,7 @@ impl StoragePort for WebStore {
 
     fn read_tx<R>(
         &self,
-        body: impl FnOnce(&dyn yomi_storage::IdRead) -> Result<R, StorageError>,
+        body: impl FnOnce(&dyn yomi_storage::StoreRead) -> Result<R, StorageError>,
     ) -> Result<R, StorageError> {
         let Some(conn) = self.conn.as_ref() else {
             return Err(StorageError::Closed);

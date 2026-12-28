@@ -2,6 +2,7 @@ mod blob;
 mod cipher;
 mod open;
 mod preflight;
+mod rows;
 mod sql;
 mod store;
 mod version;
@@ -40,3 +41,6 @@ mod tests_blob_review;
 
 #[cfg(test)]
 mod tests_cipher;
+
+#[cfg(test)]
+mod tests_outbox;

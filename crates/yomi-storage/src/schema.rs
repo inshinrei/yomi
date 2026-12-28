@@ -2,7 +2,7 @@ use alloc::string::String;
 
 use crate::plan::Migration;
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
 
 pub const ID_MAP_SQL: &str = "\
@@ -38,7 +38,37 @@ CREATE TABLE blob_meta (
 CREATE INDEX blob_meta_evict ON blob_meta (class DESC, last_access_ms ASC, id ASC);
 ";
 
-pub static ID_MIGRATIONS: [Migration; 2] = [
+pub const DOMAIN_OUTBOX_SQL: &str = concat!(
+    "CREATE TABLE entity (\n",
+    "    kind INTEGER NOT NULL CHECK (kind >= 0 AND kind <= 65535),\n",
+    "    local INTEGER NOT NULL,\n",
+    "    bytes BLOB NOT NULL,\n",
+    "    PRIMARY KEY (kind, local)\n",
+    ") STRICT, WITHOUT ROWID;\n",
+    "CREATE TABLE outbox (\n",
+    "    seq_id INTEGER PRIMARY KEY,\n",
+    "    target_kind INTEGER NOT NULL CHECK (target_kind >= 0 AND target_kind <= 65535),\n",
+    "    target_local INTEGER NOT NULL,\n",
+    "    waiting_kind INTEGER CHECK (waiting_kind IS NULL OR (waiting_kind >= 0 AND waiting_kind <= 65535)),\n",
+    "    waiting_local INTEGER,\n",
+    "    op_kind INTEGER NOT NULL CHECK (op_kind >= 0 AND op_kind <= 65535),\n",
+    "    payload BLOB NOT NULL,\n",
+    "    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),\n",
+    "    lease_until_ms INTEGER NOT NULL CHECK (lease_until_ms >= 0),\n",
+    "    next_retry_at_ms INTEGER NOT NULL CHECK (next_retry_at_ms >= 0),\n",
+    "    attempts INTEGER NOT NULL CHECK (attempts >= 0 AND attempts <= 255),\n",
+    "    status INTEGER NOT NULL CHECK (status IN (0, 1, 2, 3)),\n",
+    "    CHECK (\n",
+    "        (waiting_kind IS NULL AND waiting_local IS NULL)\n",
+    "        OR (waiting_kind IS NOT NULL AND waiting_local IS NOT NULL)\n",
+    "    )\n",
+    ") STRICT;\n",
+    "CREATE INDEX outbox_ready ON outbox (created_at_ms, seq_id) WHERE status = 0;\n",
+    "CREATE INDEX outbox_waiting_remote ON outbox (waiting_kind, waiting_local, seq_id) WHERE status = 2;\n",
+    "CREATE INDEX outbox_failed ON outbox (created_at_ms, seq_id) WHERE status = 3;\n",
+);
+
+pub static ID_MIGRATIONS: [Migration; 3] = [
     Migration {
         version: 1,
         sql: ID_MAP_SQL,
@@ -46,6 +76,10 @@ pub static ID_MIGRATIONS: [Migration; 2] = [
     Migration {
         version: 2,
         sql: BLOB_META_SQL,
+    },
+    Migration {
+        version: 3,
+        sql: DOMAIN_OUTBOX_SQL,
     },
 ];
 
@@ -110,6 +144,61 @@ INSERT INTO id_map (
 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 pub const DELETE_ID_SQL: &str = "DELETE FROM id_map WHERE kind = ?1 AND local = ?2";
+
+pub const UPSERT_ENTITY_SQL: &str = "\
+INSERT INTO entity (kind, local, bytes) VALUES (?1, ?2, ?3)
+ON CONFLICT(kind, local) DO UPDATE SET bytes = excluded.bytes";
+
+pub const SELECT_ENTITY_SQL: &str = "SELECT bytes FROM entity WHERE kind = ?1 AND local = ?2";
+
+pub const INSERT_OUTBOX_SQL: &str = "\
+INSERT INTO outbox (
+    target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+) VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, 0, ?5, 0, 0)";
+
+pub const SELECT_OUTBOX_SQL: &str = "\
+SELECT target_kind, target_local, op_kind, payload, created_at_ms, status
+FROM outbox WHERE seq_id = ?1";
+
+pub const COUNT_OUTBOX_SQL: &str = "SELECT count(*) FROM outbox";
+
+pub const COUNT_ENTITY_SQL: &str = "SELECT count(*) FROM entity";
+
+pub const OUTBOX_READY_SQL: &str = "\
+SELECT seq_id FROM outbox
+WHERE status = 0 AND created_at_ms >= 0 AND next_retry_at_ms <= ?1
+ORDER BY created_at_ms ASC, seq_id ASC
+LIMIT 1";
+
+pub const OUTBOX_WAITING_SQL: &str = "\
+SELECT seq_id FROM outbox
+WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2
+ORDER BY seq_id ASC";
+
+pub const OUTBOX_FAILED_SQL: &str = "\
+SELECT seq_id FROM outbox
+WHERE status = 3 AND created_at_ms < ?1
+ORDER BY created_at_ms ASC, seq_id ASC";
+
+pub const OUTBOX_READY_PLAN_SQL: &str = "\
+EXPLAIN QUERY PLAN
+SELECT seq_id FROM outbox
+WHERE status = 0 AND created_at_ms >= 0 AND next_retry_at_ms <= ?1
+ORDER BY created_at_ms ASC, seq_id ASC
+LIMIT 1";
+
+pub const OUTBOX_WAITING_PLAN_SQL: &str = "\
+EXPLAIN QUERY PLAN
+SELECT seq_id FROM outbox
+WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2
+ORDER BY seq_id ASC";
+
+pub const OUTBOX_FAILED_PLAN_SQL: &str = "\
+EXPLAIN QUERY PLAN
+SELECT seq_id FROM outbox
+WHERE status = 3 AND created_at_ms < ?1
+ORDER BY created_at_ms ASC, seq_id ASC";
 
 pub const BEGIN_IMMEDIATE: &str = "BEGIN IMMEDIATE";
 pub const BEGIN_DEFERRED: &str = "BEGIN DEFERRED";

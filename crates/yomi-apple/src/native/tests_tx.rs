@@ -260,7 +260,7 @@ fn int_row(local: u64, remote: i64) -> IdRow {
     }
 }
 
-fn explain(store: &NativeStore, sql: &str) -> String {
+pub(super) fn explain(store: &NativeStore, sql: &str) -> String {
     let conn = store.connection().unwrap();
     let query = format!("EXPLAIN QUERY PLAN {sql}");
     let mut stmt = conn.prepare(&query).unwrap();

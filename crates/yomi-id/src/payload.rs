@@ -1,0 +1,173 @@
+use alloc::vec::Vec;
+
+use serde::de::{Deserialize, Deserializer, SeqAccess, Visitor};
+use serde::ser::{Serialize, SerializeTuple, Serializer};
+
+use crate::{CodecError, EntityKey, EntityKind};
+
+const PAYLOAD_CAP: usize = 1_024;
+
+/// Postcard bytes whose only identifiers are [`EntityKey`] values.
+///
+/// Construction goes through [`LocalPayload::encode`]. There is no
+/// constructor from arbitrary bytes, so a `RemoteId` cannot enter the
+/// outbox payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalPayload {
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PayloadBody {
+    op_kind: u16,
+    target: EntityKey,
+    keys: Vec<EntityKey>,
+}
+
+impl LocalPayload {
+    pub fn encode(op_kind: u16, target: EntityKey, keys: &[EntityKey]) -> Result<Self, CodecError> {
+        let body = PayloadBody {
+            op_kind,
+            target,
+            keys: keys.to_vec(),
+        };
+        let mut buf = [0u8; PAYLOAD_CAP];
+        let used = postcard::to_slice(&body, &mut buf).map_err(|_| CodecError::Decode)?;
+        Ok(Self {
+            bytes: used.to_vec(),
+        })
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<(u16, EntityKey, Vec<EntityKey>), CodecError> {
+        let body: PayloadBody = postcard::from_bytes(bytes).map_err(|_| CodecError::Decode)?;
+        Ok((body.op_kind, body.target, body.keys))
+    }
+}
+
+impl Serialize for EntityKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EntityKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        u16::deserialize(deserializer).map(EntityKind)
+    }
+}
+
+impl Serialize for EntityKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        tuple.serialize_element(&self.kind.0)?;
+        tuple.serialize_element(&self.local_raw)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for EntityKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+
+        impl<'de> Visitor<'de> for KeyVisitor {
+            type Value = EntityKey;
+
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("EntityKey")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let kind = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let local_raw = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                Ok(EntityKey {
+                    kind: EntityKind(kind),
+                    local_raw,
+                })
+            }
+        }
+
+        deserializer.deserialize_tuple(2, KeyVisitor)
+    }
+}
+
+impl Serialize for PayloadBody {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(3)?;
+        tuple.serialize_element(&self.op_kind)?;
+        tuple.serialize_element(&self.target)?;
+        tuple.serialize_element(&self.keys)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PayloadBody {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BodyVisitor;
+
+        impl<'de> Visitor<'de> for BodyVisitor {
+            type Value = PayloadBody;
+
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("LocalPayload")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let op_kind = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let target = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                let keys = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
+                Ok(PayloadBody {
+                    op_kind,
+                    target,
+                    keys,
+                })
+            }
+        }
+
+        deserializer.deserialize_tuple(3, BodyVisitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LocalPayload;
+    use crate::{EntityKey, EntityKind};
+
+    fn key(kind: u16, local: u64) -> EntityKey {
+        EntityKey {
+            kind: EntityKind(kind),
+            local_raw: local,
+        }
+    }
+
+    #[test]
+    fn local_payload_round_trips_entity_keys() {
+        let target = key(1, 9);
+        let related = [key(2, 3), key(2, 4)];
+        let payload = LocalPayload::encode(7, target, &related).unwrap();
+        let (op, got_target, keys) = LocalPayload::decode(payload.as_bytes()).unwrap();
+        assert_eq!(op, 7);
+        assert_eq!(got_target, target);
+        assert_eq!(keys, related);
+    }
+
+    #[test]
+    fn truncated_payload_is_decode_error() {
+        let payload = LocalPayload::encode(1, key(1, 1), &[]).unwrap();
+        let bytes = payload.as_bytes();
+        assert!(LocalPayload::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+}

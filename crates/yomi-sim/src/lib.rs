@@ -1,8 +1,11 @@
 mod hash;
+mod outbox_crash;
 mod replay;
 mod rng;
 mod sim;
 mod types;
+
+pub use outbox_crash::{CRASH_POINTS, CommitCrash, MemTxStore};
 
 pub use replay::{ReplayClock, ReplayLog, ReplayRng, mixed_events, replay};
 pub use sim::Sim;
@@ -22,3 +25,6 @@ mod replay_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod outbox_sqlite;
