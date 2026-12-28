@@ -45,10 +45,6 @@ async fn dispatch(cmd: &str, profile: &str) -> String {
 }
 
 async fn scenario() -> String {
-    let bench = match bench_line().await {
-        Ok(line) => line,
-        Err(line) => return line,
-    };
     let mut accta = match open_profile("accta").await {
         Ok(store) => store,
         Err(err) => return format!("fail open accta {err:?}"),
@@ -121,7 +117,9 @@ async fn scenario() -> String {
     }
     let _ = again_b.quiesce(5_000);
 
-    bench
+    match bench_line().await {
+        Ok(line) | Err(line) => line,
+    }
 }
 
 async fn bench_line() -> Result<String, String> {
