@@ -2,7 +2,7 @@ use yomi_storage::{DurabilityMode, StorageError, USER_VERSION_LIMIT};
 
 use super::choice::{
     Backend, InstallFail, Intent, OpenRequest, Probe, ProbeFail, ProfileId, Refusal, classify_opfs,
-    install_probe, map_sqlite_code, select,
+    install_probe, map_sqlite_code, reject_disabled_key, select,
 };
 
 fn request(intent: Intent) -> OpenRequest {
@@ -364,4 +364,15 @@ fn private_browsing_degrades_only_when_ephemeral_is_allowed() {
         boot(Intent::SahpoolOnly, classify_opfs(unknown)),
         Err(StorageError::EphemeralFallbackRequired)
     );
+}
+
+#[test]
+fn nonempty_key_fails_closed_when_encryption_is_off() {
+    if cfg!(feature = "encryption-sqlite3mc") {
+        assert!(reject_disabled_key(Some(&[1u8; 32])).is_ok());
+        return;
+    }
+    assert_eq!(reject_disabled_key(Some(&[1u8; 32])), Err(StorageError::Io));
+    assert!(reject_disabled_key(None).is_ok());
+    assert!(reject_disabled_key(Some(&[])).is_ok());
 }

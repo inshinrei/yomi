@@ -1,3 +1,4 @@
+mod cipher;
 mod open;
 mod sql;
 mod store;
@@ -22,3 +23,9 @@ mod tests_tx;
 
 #[cfg(test)]
 mod tests_recover;
+
+#[cfg(test)]
+mod tests_quiesce;
+
+#[cfg(test)]
+mod tests_cipher;

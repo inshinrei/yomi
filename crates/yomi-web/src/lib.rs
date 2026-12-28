@@ -3,6 +3,8 @@
 mod choice;
 
 #[cfg(target_arch = "wasm32")]
+mod cipher;
+#[cfg(target_arch = "wasm32")]
 mod open_db;
 #[cfg(target_arch = "wasm32")]
 mod probe;
@@ -11,7 +13,9 @@ mod sql;
 #[cfg(target_arch = "wasm32")]
 mod store;
 
-pub use choice::{Backend, Intent, OpenRequest, Probe, ProbeFail, ProfileId, Refusal, select};
+pub use choice::{
+    Backend, Intent, OpenRequest, Probe, ProbeFail, ProfileId, Refusal, reject_disabled_key, select,
+};
 
 #[cfg(target_arch = "wasm32")]
 pub use store::WebStore;

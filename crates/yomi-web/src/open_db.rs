@@ -12,7 +12,9 @@ pub(crate) fn open_connection(
     backend: Backend,
     vfs: &str,
     current: u32,
+    key: Option<&[u8]>,
 ) -> Result<Connection, StorageError> {
+    crate::choice::reject_disabled_key(key)?;
     let flags = open_flags();
     let conn = match backend {
         Backend::Sahpool => {
@@ -20,6 +22,7 @@ pub(crate) fn open_connection(
         }
         Backend::Memory => Connection::open_in_memory_with_flags(flags).map_err(map_err)?,
     };
+    crate::cipher::apply_key(&conn, key)?;
     accept_version(read_user_version(&conn)?, current)?;
     apply_pragmas(&conn, backend)?;
     conn.set_prepared_statement_cache_capacity(4);
