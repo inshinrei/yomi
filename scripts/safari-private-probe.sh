@@ -5,11 +5,12 @@ set +m
 # Safari Private Browsing blocks OPFS sync access handles. safaridriver cannot
 # start a private session. Once a private window exists, Safari stops answering
 # Apple events about its windows (error -1712), so this uses System Events for
-# the menu, the address bar, and the close. It types into a front window whose
-# name contains Private, and it closes only a title whose count increased.
-# Window titles are the items after the last separator in the Window menu.
-# Private browsing adds commands above that separator, including
-# "Move Tab to New Private Window" and "Lock All Private Windows".
+# the menu, the address bar, and the close. It types into the new window and
+# closes only a title whose count increased. That front window is private when
+# its name contains Private, or the Window menu shows
+# "Move Tab to New Private Window". A runner private Start Page is titled
+# "Start Page". Window titles are the items after the last separator.
+# "Lock All Private Windows" stays while a private window exists in back.
 # The page opens WebStore. SahpoolOrEphemeral must come back EphemeralFallback
 # and still read a row. SahpoolOnly must come back EphemeralFallbackRequired.
 
@@ -110,7 +111,17 @@ on run argv
           click item i of matches
           delay 0.2
           set frontName to name of window 1 as text
-          if frontName contains "Private" then
+          set privateFront to frontName contains "Private"
+          if privateFront is false then
+            set menuNames to name of menu items of menu "Window" of menu bar 1
+            repeat with menuName in menuNames
+              if (menuName as text) is "Move Tab to New Private Window" then
+                set privateFront to true
+                exit repeat
+              end if
+            end repeat
+          end if
+          if privateFront then
             keystroke "w" using {command down}
             exit repeat
           end if
@@ -314,7 +325,17 @@ on run argv
           click item i of matches
           delay 0.3
           set frontName to name of window 1 as text
-          if frontName contains "Private" then
+          set privateFront to frontName contains "Private"
+          if privateFront is false then
+            set menuNames to name of menu items of menu "Window" of menu bar 1
+            repeat with menuName in menuNames
+              if (menuName as text) is "Move Tab to New Private Window" then
+                set privateFront to true
+                exit repeat
+              end if
+            end repeat
+          end if
+          if privateFront then
             set foundPrivate to true
             exit repeat
           end if
