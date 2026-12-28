@@ -107,6 +107,7 @@ fn settle_wal(store: &mut NativeStore, path: &Path) -> Result<u64, i32> {
     Ok(next)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn wal_ckpt(path: &Path) -> Option<u32> {
     wal_meta(path).map(|(_, seq)| seq)
 }
