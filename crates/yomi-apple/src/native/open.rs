@@ -50,6 +50,12 @@ fn accept(version: i64, current: u32) -> Result<(), StorageError> {
 }
 
 fn apply_pragmas(conn: &Connection) -> Result<(), StorageError> {
+    // 1000 frames is the default autocheckpoint. At 4096 bytes a frame, that
+    // commit copies about 4 MiB and exceeds the 4 ms write budget. 512-byte
+    // pages keep the default threshold and fit the copy in the budget.
+    // Takes effect only before the database file is created.
+    conn.execute_batch("PRAGMA page_size = 512")
+        .map_err(map_err)?;
     conn.execute_batch("PRAGMA busy_timeout = 5000")
         .map_err(map_err)?;
     conn.execute_batch("PRAGMA foreign_keys = ON")
@@ -64,9 +70,5 @@ fn apply_pragmas(conn: &Connection) -> Result<(), StorageError> {
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StorageError::Io);
     }
-    // A commit past the default 1000-page threshold checkpoints the database
-    // and the next commit syncs a new WAL header. `quiesce` is that checkpoint.
-    conn.execute_batch("PRAGMA wal_autocheckpoint = 0")
-        .map_err(map_err)?;
     Ok(())
 }

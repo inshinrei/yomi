@@ -13,8 +13,8 @@ use yomi_storage::{ID_MIGRATIONS, IdRow, RemoteShape, SCHEMA_VERSION, StorageErr
 const ROWS: u64 = 500;
 const SAMPLES: usize = 100;
 const P99_LIMIT_PS: u64 = 4_000_000_000;
-// The first commit creates the WAL and syncs its header. `open` leaves
-// automatic checkpoints off, so the timed commits do not checkpoint.
+// The first commit creates the WAL and syncs its header. Automatic
+// checkpoints stay on, and the timed commits include them.
 const WARMUP: usize = 4;
 
 fn main() {
