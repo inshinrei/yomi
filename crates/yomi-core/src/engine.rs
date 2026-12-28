@@ -54,6 +54,7 @@ impl<R: DomainReducer> CoreEngine<R> {
         interner: CappedInterner,
         scheduler: FairScheduler<PendingWork>,
     ) -> Self {
+        let queued_bytes = scheduler_payload_bytes(&scheduler);
         Self {
             working_set,
             scratch,
@@ -64,7 +65,7 @@ impl<R: DomainReducer> CoreEngine<R> {
             now_ms: 0,
             effect_hash: start(),
             last_error: None,
-            queued_bytes: 0,
+            queued_bytes,
             byte_dropped: 0,
             max_effects_per_step: DEFAULT_MAX_EFFECTS_PER_STEP,
             max_work_item_bytes: DEFAULT_MAX_WORK_ITEM_BYTES,
@@ -156,14 +157,16 @@ impl<R: DomainReducer> CoreEngine<R> {
         out_effects: &mut Vec<Effect>,
     ) -> usize {
         self.now_ms = now_ms;
-        self.last_error = None;
         let mut done = 0usize;
+        let mut effects_emitted = 0usize;
         while done < max_items {
             let Some((_, work)) = self.scheduler.pop_strict() else {
                 break;
             };
+            if done == 0 {
+                self.last_error = None;
+            }
             self.queued_bytes = self.queued_bytes.saturating_sub(work.payload_bytes());
-            let mut effects_emitted = 0usize;
             let result = {
                 let mut ctx = StepCtx {
                     working_set: &mut self.working_set,
@@ -299,4 +302,19 @@ impl<R: DomainReducer> CoreEngine<R> {
             .count(Counter::LowPrioDropped)
             .saturating_add(self.byte_dropped)
     }
+}
+
+fn scheduler_payload_bytes(scheduler: &FairScheduler<PendingWork>) -> usize {
+    let mut total = 0usize;
+    for lane in [
+        Lane::P0Interactive,
+        Lane::P1ActiveView,
+        Lane::P2Background,
+        Lane::P3Maintenance,
+    ] {
+        for work in scheduler.queued(lane) {
+            total = total.saturating_add(work.payload_bytes());
+        }
+    }
+    total
 }

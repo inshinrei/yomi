@@ -291,6 +291,108 @@ impl DomainReducer for ClockProbe {
 }
 
 #[test]
+fn noop_drain_preserves_last_error() {
+    let mut engine = CoreEngine::new(ScratchFail);
+    let mut effects = Vec::new();
+    engine
+        .step(
+            Event::UserCommand {
+                cmd_id: 1,
+                payload: CommandBytes::new(vec![1]),
+            },
+            1,
+            &mut effects,
+        )
+        .unwrap();
+    assert_eq!(engine.drain_scheduled(1, 2, &mut effects), 1);
+    assert_eq!(engine.last_error(), Some(CoreError::Reducer));
+    let before = engine.state_hash();
+    assert_eq!(engine.drain_scheduled(0, 2, &mut effects), 0);
+    assert_eq!(engine.last_error(), Some(CoreError::Reducer));
+    assert_eq!(engine.state_hash(), before);
+    assert_eq!(engine.drain_scheduled(4, 2, &mut effects), 0);
+    assert_eq!(engine.last_error(), Some(CoreError::Reducer));
+}
+
+#[test]
+fn with_parts_sums_existing_queued_bytes() {
+    let mut scheduler = FairScheduler::new([4, 4, 4, 4], [1, 1, 1, 1]);
+    scheduler
+        .push(
+            Lane::P1ActiveView,
+            PendingWork::Inbound(vec![1, 2, 3, 4, 5]),
+        )
+        .unwrap();
+    scheduler
+        .push(
+            Lane::P2Background,
+            PendingWork::Command {
+                cmd_id: 1,
+                payload: CommandBytes::new(vec![9, 9]),
+            },
+        )
+        .unwrap();
+    let engine = CoreEngine::with_parts(
+        QueueBytes,
+        WorkingSet::with_byte_budget(1_024),
+        BatchScratch::with_cap(1_024),
+        CappedInterner::with_cap(4),
+        scheduler,
+    );
+    assert_eq!(engine.queued_bytes(), 7);
+}
+
+struct DrainFlood;
+
+impl DomainReducer for DrainFlood {
+    fn on_command(&mut self, ctx: &mut StepCtx<'_>, _cmd: &[u8]) -> Result<(), CoreError> {
+        ctx.schedule_work(Lane::P0Interactive, PendingWork::Timer { timer_id: 1 })?;
+        ctx.schedule_work(Lane::P0Interactive, PendingWork::Timer { timer_id: 2 })
+    }
+
+    fn on_inbound_batch(
+        &mut self,
+        _ctx: &mut StepCtx<'_>,
+        _decoded_events: &[u8],
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    fn on_timer(
+        &mut self,
+        ctx: &mut StepCtx<'_>,
+        timer_id: u32,
+        _now_ms: u64,
+    ) -> Result<(), CoreError> {
+        ctx.emit(Effect::CancelTimer { timer_id })?;
+        ctx.emit(Effect::CancelTimer {
+            timer_id: timer_id.saturating_add(10),
+        })
+    }
+}
+
+#[test]
+fn drain_shares_one_effect_cap() {
+    let mut engine = CoreEngine::new(DrainFlood);
+    engine.set_limits(3, 64, 64);
+    let mut effects = Vec::new();
+    engine
+        .step(
+            Event::UserCommand {
+                cmd_id: 1,
+                payload: CommandBytes::new(vec![1]),
+            },
+            1,
+            &mut effects,
+        )
+        .unwrap();
+    effects.clear();
+    assert_eq!(engine.drain_scheduled(2, 2, &mut effects), 2);
+    assert_eq!(effects.len(), 3);
+    assert_eq!(engine.last_error(), Some(CoreError::EffectLimitExceeded));
+}
+
+#[test]
 fn timer_uses_the_step_clock() {
     let mut engine = CoreEngine::new(ClockProbe { seen: 0 });
     let mut effects = Vec::new();

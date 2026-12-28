@@ -100,7 +100,10 @@ impl DomainReducer for Probe {
     ) -> Result<(), CoreError> {
         self.batches = self.batches.saturating_add(1);
         ctx.emit(Effect::EmitQueryDeltas {
-            frame_bytes: dirty_keys.len().to_le_bytes().to_vec(),
+            frame_bytes: u32::try_from(dirty_keys.len())
+                .unwrap_or(u32::MAX)
+                .to_le_bytes()
+                .to_vec(),
         })?;
         let _ = tx_id;
         Ok(())

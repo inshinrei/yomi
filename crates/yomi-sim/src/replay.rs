@@ -48,6 +48,7 @@ impl RngPort for ReplayRng {
 struct ReplayReducer {
     rng: ReplayRng,
     draws: u64,
+    lanes: u8,
 }
 
 impl DomainReducer for ReplayReducer {
@@ -94,7 +95,10 @@ impl DomainReducer for ReplayReducer {
             })),
         })?;
         ctx.emit(Effect::EmitQueryDeltas {
-            frame_bytes: dirty_keys.len().to_le_bytes().to_vec(),
+            frame_bytes: u32::try_from(dirty_keys.len())
+                .unwrap_or(u32::MAX)
+                .to_le_bytes()
+                .to_vec(),
         })?;
         ctx.emit(Effect::Blob(BlobEffect::Stat {
             id: [tx_id as u8; 16],
@@ -121,6 +125,24 @@ impl DomainReducer for ReplayReducer {
 
     fn hash_state(&self, hasher: &mut StateHasher) {
         hasher.mix_u64(self.draws);
+        hasher.mix_u64(u64::from(self.lanes));
+    }
+
+    fn on_work(&mut self, ctx: &mut StepCtx<'_>, work: PendingWork) -> Result<(), CoreError> {
+        if matches!(
+            work,
+            PendingWork::Timer {
+                timer_id: 0xffff_fffe
+            }
+        ) {
+            return Err(CoreError::Reducer);
+        }
+        match work {
+            PendingWork::Command { payload, .. } => self.on_command(ctx, payload.as_slice()),
+            PendingWork::Inbound(bytes) => self.on_inbound_batch(ctx, &bytes),
+            PendingWork::Timer { timer_id } => self.on_timer(ctx, timer_id, ctx.now_ms()),
+            PendingWork::Idle => Ok(()),
+        }
     }
 }
 
@@ -160,21 +182,23 @@ fn apply_bytes(
             }))?;
         }
         3 => {
-            let lane = match op % 4 {
+            let lane_bits = bytes.get(1).copied().unwrap_or(0) % 4;
+            let lane = match lane_bits {
                 0 => Lane::P0Interactive,
                 1 => Lane::P1ActiveView,
                 2 => Lane::P2Background,
                 _ => Lane::P3Maintenance,
             };
-            match ctx.schedule_work(
+            reducer.lanes |= 1 << lane_bits;
+            ctx.schedule_work(
                 lane,
                 PendingWork::Command {
                     cmd_id: id as u32,
                     payload: CommandBytes::new(bytes.to_vec()),
                 },
-            ) {
-                Ok(()) | Err(CoreError::ScheduleFull) => {}
-                Err(error) => return Err(error),
+            )?;
+            if bytes.get(1).copied().unwrap_or(0) & 0x80 != 0 {
+                ctx.schedule_work(lane, PendingWork::Inbound(vec![0; 200]))?;
             }
         }
         4 => {
@@ -208,13 +232,15 @@ fn apply_bytes(
             ctx.emit(Effect::CancelTimer {
                 timer_id: draw as u32,
             })?;
-            match ctx.schedule_work(Lane::P2Background, PendingWork::Inbound(vec![0; 64])) {
-                Ok(()) | Err(CoreError::ScheduleFull) => {}
-                Err(error) => return Err(error),
-            }
-            match ctx.schedule_work(Lane::P3Maintenance, PendingWork::Inbound(vec![1; 64])) {
-                Ok(()) | Err(CoreError::ScheduleFull) => {}
-                Err(error) => return Err(error),
+            ctx.schedule_work(Lane::P2Background, PendingWork::Inbound(vec![0; 64]))?;
+            ctx.schedule_work(Lane::P3Maintenance, PendingWork::Inbound(vec![1; 64]))?;
+            if draw & 1 == 1 {
+                ctx.schedule_work(
+                    Lane::P0Interactive,
+                    PendingWork::Timer {
+                        timer_id: 0xffff_fffe,
+                    },
+                )?;
             }
         }
     }
@@ -225,36 +251,43 @@ fn apply_bytes(
 pub struct ReplayLog {
     pub effects: Vec<Effect>,
     pub hash: u64,
-    pub errors: Vec<CoreError>,
+    pub step_errors: Vec<CoreError>,
+    pub drain_errors: Vec<CoreError>,
     pub dropped: u64,
+    pub lanes: u8,
 }
 
 pub fn replay(seed: u64, events: &[Event]) -> ReplayLog {
     let mut engine = CoreEngine::new(ReplayReducer {
         rng: ReplayRng::new(seed),
         draws: 0,
+        lanes: 0,
     });
     engine.set_limits(32, 128, 192);
     let mut clock = ReplayClock::new(0);
     let mut effects = Vec::new();
-    let mut errors = Vec::new();
+    let mut step_errors = Vec::new();
+    let mut drain_errors = Vec::new();
     for event in events {
         clock.advance(1);
         match engine.step_clock(event.clone(), &clock, &mut effects) {
             Ok(()) => {}
-            Err(error) => errors.push(error),
+            Err(error) => step_errors.push(error),
         }
         let drained = engine.drain_clock(1, &clock, &mut effects);
-        if let Some(error) = engine.last_error() {
-            errors.push(error);
+        if drained > 0
+            && let Some(error) = engine.last_error()
+        {
+            drain_errors.push(error);
         }
-        let _ = drained;
     }
     ReplayLog {
         effects,
         hash: engine.state_hash(),
-        errors,
+        step_errors,
+        drain_errors,
         dropped: engine.low_prio_dropped(),
+        lanes: engine.reducer().lanes,
     }
 }
 

@@ -37,8 +37,14 @@ fn mixed_events_replay_three_times() {
     )));
     if !cfg!(miri) {
         assert!(first.dropped > 0);
+        assert!(!first.step_errors.is_empty());
+        assert!(!first.drain_errors.is_empty());
+        assert_eq!(first.lanes, 0b1111);
+        assert_eq!(first.hash, SEED_11_HASH);
     }
 }
+
+const SEED_11_HASH: u64 = 12_203_082_350_640_724_246;
 
 #[test]
 fn different_seeds_diverge() {
