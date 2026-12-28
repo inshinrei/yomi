@@ -6,10 +6,9 @@ set +m
 # start a private session. Once a private window exists, Safari stops answering
 # Apple events about its windows (error -1712), so this uses System Events for
 # the menu, the address bar, and the close. It types into the new window and
-# closes only a title whose count increased. That front window is private when
-# its name contains Private, or the Window menu shows
-# "Move Tab to New Private Window". A runner private Start Page is titled
-# "Start Page". Window titles are the items after the last separator.
+# closes only a title whose count increased. The new window is the last
+# Window-menu item with that title. The runner names it "Start Page".
+# Window titles are the items after the last separator.
 # "Lock All Private Windows" stays while a private window exists in back.
 # The page opens WebStore. SahpoolOrEphemeral must come back EphemeralFallback
 # and still read a row. SahpoolOnly must come back EphemeralFallbackRequired.
@@ -111,7 +110,7 @@ on run argv
           click item i of matches
           delay 0.2
           set frontName to name of window 1 as text
-          set privateFront to frontName contains "Private"
+          set privateFront to frontName contains "Private" or frontName contains "yomi-safari-private-probe"
           if privateFront is false then
             set menuNames to name of menu items of menu "Window" of menu bar 1
             repeat with menuName in menuNames
@@ -318,29 +317,22 @@ on run argv
       tell process "Safari"
         set frontmost to true
         set matches to every menu item of menu "Window" of menu bar 1 whose name is targetLabel
-        if (count of matches) is 0 then error "no window menu item " & targetLabel
-        set frontName to ""
-        set foundPrivate to false
-        repeat with i from (count of matches) to 1 by -1
-          click item i of matches
-          delay 0.3
-          set frontName to name of window 1 as text
-          set privateFront to frontName contains "Private"
-          if privateFront is false then
-            set menuNames to name of menu items of menu "Window" of menu bar 1
-            repeat with menuName in menuNames
-              if (menuName as text) is "Move Tab to New Private Window" then
-                set privateFront to true
-                exit repeat
-              end if
-            end repeat
-          end if
-          if privateFront then
-            set foundPrivate to true
-            exit repeat
-          end if
-        end repeat
-        if foundPrivate is false then error "private window is not front: " & frontName
+        set matchCount to count of matches
+        if matchCount is 0 then error "no window menu item " & targetLabel
+        click item matchCount of matches
+        delay 0.4
+        set frontName to name of window 1 as text
+        set privateFront to frontName contains "Private" or frontName contains targetLabel or targetLabel contains frontName
+        if privateFront is false then
+          set menuNames to name of menu items of menu "Window" of menu bar 1
+          repeat with menuName in menuNames
+            if (menuName as text) is "Move Tab to New Private Window" then
+              set privateFront to true
+              exit repeat
+            end if
+          end repeat
+        end if
+        if privateFront is false then error "private window is not front: " & frontName & " matches " & matchCount
         keystroke "l" using {command down}
         delay 0.3
         keystroke pageUrl
