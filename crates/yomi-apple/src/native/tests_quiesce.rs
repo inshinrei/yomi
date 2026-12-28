@@ -113,16 +113,13 @@ pub(super) fn wal_locks_held(path: &Path) -> bool {
 }
 
 pub(super) fn any_locks_held(path: &Path) -> bool {
-    if !child_held_files(path).is_empty() {
-        return true;
-    }
     #[cfg(target_os = "linux")]
     {
-        pid_locks(path) > 0
+        !child_held_files(path).is_empty() || pid_locks(path) > 0
     }
     #[cfg(not(target_os = "linux"))]
     {
-        false
+        !child_held_files(path).is_empty()
     }
 }
 
