@@ -5,7 +5,7 @@ use serde::ser::{Serialize, SerializeTuple, Serializer};
 
 use crate::{CodecError, EntityKey, EntityKind};
 
-const PAYLOAD_CAP: usize = 1_024;
+pub const PAYLOAD_CAP: usize = 1_024;
 
 /// Postcard bytes whose only identifiers are [`EntityKey`] values.
 ///
@@ -15,6 +15,8 @@ const PAYLOAD_CAP: usize = 1_024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalPayload {
     bytes: Vec<u8>,
+    target: EntityKey,
+    op_kind: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,17 +26,25 @@ struct PayloadBody {
     keys: Vec<EntityKey>,
 }
 
+struct PayloadRef<'a> {
+    op_kind: u16,
+    target: EntityKey,
+    keys: &'a [EntityKey],
+}
+
 impl LocalPayload {
     pub fn encode(op_kind: u16, target: EntityKey, keys: &[EntityKey]) -> Result<Self, CodecError> {
-        let body = PayloadBody {
+        let body = PayloadRef {
             op_kind,
             target,
-            keys: keys.to_vec(),
+            keys,
         };
         let mut buf = [0u8; PAYLOAD_CAP];
         let used = postcard::to_slice(&body, &mut buf).map_err(|_| CodecError::Decode)?;
         Ok(Self {
             bytes: used.to_vec(),
+            target,
+            op_kind,
         })
     }
 
@@ -42,7 +52,18 @@ impl LocalPayload {
         &self.bytes
     }
 
+    pub const fn op_kind(&self) -> u16 {
+        self.op_kind
+    }
+
+    pub const fn target(&self) -> EntityKey {
+        self.target
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<(u16, EntityKey, Vec<EntityKey>), CodecError> {
+        if bytes.len() > PAYLOAD_CAP {
+            return Err(CodecError::Decode);
+        }
         let body: PayloadBody = postcard::from_bytes(bytes).map_err(|_| CodecError::Decode)?;
         Ok((body.op_kind, body.target, body.keys))
     }
@@ -108,6 +129,16 @@ impl Serialize for PayloadBody {
     }
 }
 
+impl Serialize for PayloadRef<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(3)?;
+        tuple.serialize_element(&self.op_kind)?;
+        tuple.serialize_element(&self.target)?;
+        tuple.serialize_element(&self.keys)?;
+        tuple.end()
+    }
+}
+
 impl<'de> Deserialize<'de> for PayloadBody {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct BodyVisitor;
@@ -141,8 +172,22 @@ impl<'de> Deserialize<'de> for PayloadBody {
     }
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(core::mem::size_of::<LocalPayload>() == 48);
+    assert!(core::mem::align_of::<LocalPayload>() == 8);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(core::mem::size_of::<LocalPayload>() == 32);
+    assert!(core::mem::align_of::<LocalPayload>() == 8);
+};
+
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::LocalPayload;
     use crate::{EntityKey, EntityKind};
 
@@ -169,5 +214,13 @@ mod tests {
         let payload = LocalPayload::encode(1, key(1, 1), &[]).unwrap();
         let bytes = payload.as_bytes();
         assert!(LocalPayload::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn decode_rejects_bytes_over_the_cap() {
+        let over = [0u8; 2_005];
+        assert!(LocalPayload::decode(&over).is_err());
+        let keys: Vec<EntityKey> = (0..1_000).map(|i| key(1, i)).collect();
+        assert!(LocalPayload::encode(1, key(1, 1), &keys).is_err());
     }
 }

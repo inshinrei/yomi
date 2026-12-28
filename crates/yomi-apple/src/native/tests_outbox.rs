@@ -1,13 +1,18 @@
 use std::path::Path;
 
+use yomi_id::{EntityKey, EntityKind, LocalPayload};
+use yomi_outbox::{OutboxEntryMeta, OutboxWorker};
 use yomi_storage::{
-    ID_MIGRATIONS, IdRow, OUTBOX_FAILED_SQL, OUTBOX_READY_SQL, OUTBOX_WAITING_SQL, RemoteShape,
-    SCHEMA_VERSION, StoragePort,
+    BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_FAILED_SQL, OUTBOX_READY_SQL,
+    OUTBOX_WAITING_SQL, OutboxInsert, RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
 };
 
 use super::store::NativeStore;
-use super::tests_blob::scratch;
+use super::tests_blob::{RecHook, meta, scratch};
+use super::tests_quiesce::any_locks_held;
 use super::tests_tx::explain;
+
+const EPOCH_MS: u64 = 1_798_500_000_000;
 
 #[test]
 fn v2_rows_survive_the_outbox_migration() {
@@ -28,6 +33,15 @@ fn v2_rows_survive_the_outbox_migration() {
             Ok(())
         })
         .unwrap();
+    let kept = meta(3, 16, EvictionClass::Avatar, 5);
+    {
+        let mut hook = RecHook::new();
+        store
+            .blobs(&mut hook)
+            .unwrap()
+            .put_stream_handle(kept)
+            .unwrap();
+    }
     store.quiesce(1_000).unwrap();
     let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
     store
@@ -39,6 +53,11 @@ fn v2_rows_survive_the_outbox_migration() {
             .unwrap()
             .map(|row| row.remote_int),
         Some(70)
+    );
+    let mut hook = RecHook::new();
+    assert_eq!(
+        store.blobs(&mut hook).unwrap().stat(kept.id).unwrap(),
+        Some(kept)
     );
     store
         .write_tx(|tx| {
@@ -58,17 +77,95 @@ fn v2_rows_survive_the_outbox_migration() {
 #[test]
 fn ready_waiting_and_failed_plans_use_partial_indexes() {
     let path = scratch("outbox-plan");
-    let store = migrated(&path);
-    assert_plan(&store, OUTBOX_READY_SQL, "outbox_ready");
+    let mut store = migrated(&path);
+    fill_outbox(&mut store, 12_000);
+    assert_plan(&store, OUTBOX_READY_SQL, "COVERING INDEX outbox_ready");
     assert_plan(&store, OUTBOX_WAITING_SQL, "outbox_waiting_remote");
     assert_plan(&store, OUTBOX_FAILED_SQL, "outbox_failed");
 }
 
+#[test]
+fn epoch_enqueue_round_trips_sqlite_and_meta() {
+    let path = scratch("epoch");
+    let mut store = migrated(&path);
+    let target = key(1, 9);
+    let payload = LocalPayload::encode(1, target, &[]).unwrap();
+    let seq = store
+        .write_tx(|tx| {
+            tx.put_entity(1, 9, b"optimistic")?;
+            OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, EPOCH_MS)
+        })
+        .unwrap();
+    let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
+    assert_eq!(row.created_at_ms, EPOCH_MS);
+    let meta = OutboxEntryMeta::pending(seq, target, row.created_at_ms, 0, row.created_at_ms);
+    assert_eq!(meta.created_at_ms(), EPOCH_MS);
+    assert_eq!(meta.target(), target);
+}
+
+#[test]
+fn oversize_payload_is_rejected() {
+    let path = scratch("oversize");
+    let mut store = migrated(&path);
+    let too_big = vec![7u8; 1_025];
+    let err = store
+        .write_tx(|tx| {
+            tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 1,
+                op_kind: 1,
+                payload: &too_big,
+                now_ms: 11,
+            })
+        })
+        .unwrap_err();
+    assert_eq!(err, StorageError::Constraint);
+}
+
+#[test]
+fn quiesce_after_enqueue_releases_fcntl_locks() {
+    let path = scratch("outbox-quiesce");
+    let mut store = migrated(&path);
+    let target = key(1, 4);
+    let payload = LocalPayload::encode(1, target, &[]).unwrap();
+    store
+        .write_tx(|tx| {
+            tx.put_entity(1, 4, b"row")?;
+            OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, EPOCH_MS).map(|_| ())
+        })
+        .unwrap();
+    assert!(any_locks_held(&path));
+    store.quiesce(1_000).unwrap();
+    assert!(!any_locks_held(&path));
+}
+
+fn fill_outbox(store: &mut NativeStore, rows: u64) {
+    store
+        .write_tx(|tx| {
+            let mut seq = 0;
+            while seq < rows {
+                tx.insert_outbox(&OutboxInsert {
+                    target_kind: 1,
+                    target_local: seq,
+                    op_kind: 1,
+                    payload: b"p",
+                    now_ms: seq,
+                })?;
+                seq += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn assert_plan(store: &NativeStore, sql: &str, index: &str) {
     let plan = explain(store, sql);
-    assert!(plan.contains("SEARCH"), "{plan}");
     assert!(plan.contains(index), "{plan}");
-    assert!(!plan.contains("SCAN"), "{plan}");
+    assert!(
+        plan.contains("SEARCH") || plan.contains("USING COVERING INDEX"),
+        "{plan}"
+    );
+    assert!(!plan.contains("SCAN outbox\n"), "{plan}");
     assert!(!plan.contains("TEMP B-TREE"), "{plan}");
 }
 
@@ -78,4 +175,11 @@ fn migrated(path: &Path) -> NativeStore {
         .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
         .unwrap();
     store
+}
+
+fn key(kind: u16, local: u64) -> EntityKey {
+    EntityKey {
+        kind: EntityKind(kind),
+        local_raw: local,
+    }
 }

@@ -577,6 +577,7 @@ dependencies = [
  "rusqlite",
  "sqlite3mc-src",
  "yomi-id",
+ "yomi-outbox",
  "yomi-prim",
  "yomi-storage",
 ]
@@ -593,6 +594,7 @@ dependencies = [
  "yomi-apple",
  "yomi-core",
  "yomi-id",
+ "yomi-outbox",
  "yomi-prim",
  "yomi-storage",
  "yring",

@@ -1,22 +1,22 @@
 use yomi_id::{EntityKey, EntityKind};
 
-/// Packed to the F-003 budget: 64 B / align 8 on 64-bit, 56 B / align 8 on wasm32.
+/// 56 B / align 8 on both 64-bit and wasm32.
 ///
-/// `created_at_ms` is stored as `u32` so the wasm32 layout fits. `waiting_on`
-/// splits the local raw into pointer-width halves.
+/// Target and waiting keys are stored as `(local, kind)` so every timestamp
+/// and local id stays a full `u64`.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutboxEntryMeta {
     seq_id: u64,
-    target: EntityKey,
+    target_local: u64,
+    created_at_ms: u64,
     lease_until_ms: u64,
     next_retry_at_ms: u64,
+    waiting_local: u64,
+    target_kind: u16,
+    waiting_kind: u16,
     attempts: u8,
     status: OutboxStatus,
-    waiting_kind: u16,
-    created_at_ms: u32,
-    waiting_hi: usize,
-    waiting_lo: usize,
 }
 
 #[repr(u8)]
@@ -41,26 +41,25 @@ impl OutboxStatus {
 }
 
 impl OutboxEntryMeta {
-    pub fn pending(
+    pub const fn pending(
         seq_id: u64,
         target: EntityKey,
         created_at_ms: u64,
         lease_until_ms: u64,
         next_retry_at_ms: u64,
-    ) -> Option<Self> {
-        let created = u32::try_from(created_at_ms).ok()?;
-        Some(Self {
+    ) -> Self {
+        Self {
             seq_id,
-            target,
+            target_local: target.local_raw,
+            created_at_ms,
             lease_until_ms,
             next_retry_at_ms,
+            waiting_local: 0,
+            target_kind: target.kind.0,
+            waiting_kind: 0,
             attempts: 0,
             status: OutboxStatus::Pending,
-            waiting_kind: 0,
-            created_at_ms: created,
-            waiting_hi: 0,
-            waiting_lo: 0,
-        })
+        }
     }
 
     pub const fn seq_id(self) -> u64 {
@@ -68,11 +67,14 @@ impl OutboxEntryMeta {
     }
 
     pub const fn target(self) -> EntityKey {
-        self.target
+        EntityKey {
+            kind: EntityKind(self.target_kind),
+            local_raw: self.target_local,
+        }
     }
 
     pub const fn created_at_ms(self) -> u64 {
-        self.created_at_ms as u64
+        self.created_at_ms
     }
 
     pub const fn lease_until_ms(self) -> u64 {
@@ -97,7 +99,7 @@ impl OutboxEntryMeta {
         } else {
             Some(EntityKey {
                 kind: EntityKind(self.waiting_kind),
-                local_raw: join_local(self.waiting_hi, self.waiting_lo),
+                local_raw: self.waiting_local,
             })
         }
     }
@@ -106,45 +108,22 @@ impl OutboxEntryMeta {
         match waiting_on {
             None => {
                 self.waiting_kind = 0;
-                self.waiting_hi = 0;
-                self.waiting_lo = 0;
+                self.waiting_local = 0;
+                if self.status == OutboxStatus::WaitingRemote {
+                    self.status = OutboxStatus::Pending;
+                }
             }
             Some(key) => {
                 self.waiting_kind = key.kind.0;
-                let (hi, lo) = split_local(key.local_raw);
-                self.waiting_hi = hi;
-                self.waiting_lo = lo;
+                self.waiting_local = key.local_raw;
+                self.status = OutboxStatus::WaitingRemote;
             }
         }
     }
 }
 
-fn split_local(raw: u64) -> (usize, usize) {
-    if cfg!(target_pointer_width = "64") {
-        (0, raw as usize)
-    } else {
-        ((raw >> 32) as usize, raw as usize)
-    }
-}
-
-fn join_local(hi: usize, lo: usize) -> u64 {
-    if cfg!(target_pointer_width = "64") {
-        lo as u64
-    } else {
-        ((hi as u64) << 32) | (lo as u64 & 0xffff_ffff)
-    }
-}
-
-#[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(core::mem::size_of::<OutboxEntryMeta>() <= 64);
-    assert!(core::mem::align_of::<OutboxEntryMeta>() == 8);
-    assert!(core::mem::size_of::<OutboxStatus>() == 1);
-};
-
-#[cfg(target_pointer_width = "32")]
-const _: () = {
-    assert!(core::mem::size_of::<OutboxEntryMeta>() <= 56);
+    assert!(core::mem::size_of::<OutboxEntryMeta>() == 56);
     assert!(core::mem::align_of::<OutboxEntryMeta>() == 8);
     assert!(core::mem::size_of::<OutboxStatus>() == 1);
 };

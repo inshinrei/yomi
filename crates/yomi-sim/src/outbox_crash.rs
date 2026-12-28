@@ -1,4 +1,6 @@
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
+use yomi_outbox::OutboxWorker;
+use yomi_storage::{IdRow, OutboxInsert, OutboxRow, RemoteKey, StorageError, StorageTx};
 
 /// Crash points on the optimistic-row + outbox `write_tx` path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,25 +36,36 @@ pub fn payload() -> Result<LocalPayload, yomi_id::CodecError> {
 pub struct MemTxStore {
     entity: Option<Vec<u8>>,
     outbox: Option<Vec<u8>>,
+    next_seq: u64,
 }
 
 impl MemTxStore {
     pub fn replay(crash: CommitCrash) -> Self {
-        let mut pending = Self::default();
-        match crash {
-            CommitCrash::BeforeBegin => {}
-            CommitCrash::AfterDomain => pending.entity = Some(b"optimistic".to_vec()),
-            CommitCrash::AfterOutbox | CommitCrash::BeforeCommit => {
-                pending.entity = Some(b"optimistic".to_vec());
-                pending.outbox = payload().ok().map(|item| item.as_bytes().to_vec());
-            }
-            CommitCrash::AfterCommit => {
-                pending.entity = Some(b"optimistic".to_vec());
-                pending.outbox = payload().ok().map(|item| item.as_bytes().to_vec());
-                return pending;
-            }
+        let committed = Self::default();
+        if crash == CommitCrash::BeforeBegin {
+            return committed;
         }
-        Self::default()
+        let mut pending = committed.clone();
+        if pending
+            .put_entity(target().kind.0, target().local_raw, b"optimistic")
+            .is_err()
+        {
+            return committed;
+        }
+        if crash == CommitCrash::AfterDomain {
+            return committed;
+        }
+        let Ok(payload) = payload() else {
+            return committed;
+        };
+        if OutboxWorker::enqueue_in_tx(&mut pending, target(), 1, &payload, 11).is_err() {
+            return committed;
+        }
+        if crash == CommitCrash::AfterCommit {
+            pending
+        } else {
+            committed
+        }
     }
 
     pub fn both_or_neither(&self) -> bool {
@@ -64,6 +77,62 @@ impl MemTxStore {
         hash = fold(hash, self.entity.as_deref().unwrap_or(&[]));
         hash = fold(hash, self.outbox.as_deref().unwrap_or(&[]));
         hash
+    }
+}
+
+impl yomi_storage::IdWrite for MemTxStore {
+    fn insert_id(&mut self, _row: &IdRow) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn delete_id(&mut self, _kind: u16, _local: u64) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+
+    fn id_by_local(&mut self, _kind: u16, _local: u64) -> Result<Option<IdRow>, StorageError> {
+        Ok(None)
+    }
+
+    fn id_by_remote(&mut self, _key: &RemoteKey) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+}
+
+impl StorageTx for MemTxStore {
+    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
+        if kind != target().kind.0 || local != target().local_raw {
+            return Err(StorageError::Constraint);
+        }
+        self.entity = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
+        if kind != target().kind.0 || local != target().local_raw {
+            return Ok(None);
+        }
+        Ok(self.entity.clone())
+    }
+
+    fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.outbox = Some(row.payload.to_vec());
+        Ok(self.next_seq)
+    }
+
+    fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
+        match &self.outbox {
+            Some(payload) if seq_id == self.next_seq => Ok(Some(OutboxRow {
+                seq_id,
+                target_kind: target().kind.0,
+                target_local: target().local_raw,
+                op_kind: 1,
+                payload: payload.clone(),
+                created_at_ms: 11,
+                status: 0,
+            })),
+            _ => Ok(None),
+        }
     }
 }
 

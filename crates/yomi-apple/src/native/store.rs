@@ -54,6 +54,7 @@ impl NativeStore {
     ///
     /// SQLite rolls the open transaction back on the next open, matching
     /// crash recovery. The store is [`StorageError::Closed`] afterwards.
+    #[cfg(feature = "crash-harness")]
     pub fn crash_close(&mut self) -> Result<(), StorageError> {
         let Some(conn) = self.conn.take() else {
             return Err(StorageError::Closed);
@@ -63,6 +64,7 @@ impl NativeStore {
     }
 
     /// `BEGIN IMMEDIATE`, run `body`, then [`crash_close`] without `COMMIT`.
+    #[cfg(feature = "crash-harness")]
     pub fn crash_before_commit(
         &mut self,
         body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<(), StorageError>,

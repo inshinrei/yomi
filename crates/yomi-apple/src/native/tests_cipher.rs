@@ -30,6 +30,38 @@ fn encrypted_file_hides_the_sqlite_header() {
 }
 
 #[test]
+fn encrypted_v3_enqueue_round_trips() {
+    let path = scratch("outbox");
+    let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    let target = yomi_id::EntityKey {
+        kind: yomi_id::EntityKind(1),
+        local_raw: 9,
+    };
+    let payload = yomi_id::LocalPayload::encode(1, target, &[]).unwrap();
+    let seq = store
+        .write_tx(|tx| {
+            tx.put_entity(1, 9, b"optimistic")?;
+            yomi_outbox::OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, 1_798_500_000_000)
+        })
+        .unwrap();
+    store.quiesce(1_000).unwrap();
+    let store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.entity_bytes(1, 9))
+            .unwrap()
+            .as_deref(),
+        Some(&b"optimistic"[..])
+    );
+    let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
+    assert_eq!(row.created_at_ms, 1_798_500_000_000);
+    assert_eq!(row.payload, payload.as_bytes());
+}
+
+#[test]
 fn right_key_reads_committed_rows() {
     let path = scratch("right");
     let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();

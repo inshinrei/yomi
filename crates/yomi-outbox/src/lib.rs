@@ -13,21 +13,21 @@ use yomi_storage::{OutboxInsert, StorageError, StorageTx};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutboxConfig {
     pub lease_ms: u64,
-    pub max_attempts: u8,
     pub base_backoff_ms: u64,
     pub max_backoff_ms: u64,
-    pub dead_letter_max_rows: usize,
     pub dead_letter_max_age_ms: u64,
+    pub dead_letter_max_rows: usize,
+    pub max_attempts: u8,
 }
 
 impl OutboxConfig {
     pub const DEFAULT: Self = Self {
         lease_ms: 30_000,
-        max_attempts: 5,
         base_backoff_ms: 1_000,
         max_backoff_ms: 30_000,
-        dead_letter_max_rows: 200,
         dead_letter_max_age_ms: 90 * 24 * 60 * 60 * 1_000,
+        dead_letter_max_rows: 200,
+        max_attempts: 5,
     };
 }
 
@@ -42,8 +42,10 @@ impl OutboxWorker {
         payload: &Payload,
         now_ms: u64,
     ) -> Result<u64, StorageError> {
-        let decoded = Payload::decode(payload.as_bytes()).map_err(|_| StorageError::Constraint)?;
-        if decoded.0 != op_kind || decoded.1 != target {
+        if payload.op_kind() != op_kind || payload.target() != target {
+            return Err(StorageError::Constraint);
+        }
+        if payload.as_bytes().len() > yomi_id::PAYLOAD_CAP {
             return Err(StorageError::Constraint);
         }
         tx.insert_outbox(&OutboxInsert {
@@ -59,20 +61,20 @@ impl OutboxWorker {
 const _: () = {
     assert!(core::mem::size_of::<OutboxStatus>() == 1);
     assert!(core::mem::align_of::<OutboxStatus>() == 1);
+    assert!(core::mem::size_of::<OutboxEntryMeta>() == 56);
+    assert!(core::mem::align_of::<OutboxEntryMeta>() == 8);
 };
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(core::mem::size_of::<OutboxEntryMeta>() <= 64);
-    assert!(core::mem::align_of::<OutboxEntryMeta>() == 8);
     assert!(core::mem::size_of::<OutboxConfig>() == 48);
     assert!(core::mem::align_of::<OutboxConfig>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
-    assert!(core::mem::size_of::<OutboxEntryMeta>() <= 56);
-    assert!(core::mem::align_of::<OutboxEntryMeta>() == 8);
+    assert!(core::mem::size_of::<OutboxConfig>() == 40);
+    assert!(core::mem::align_of::<OutboxConfig>() == 8);
 };
 
 #[cfg(test)]
@@ -89,26 +91,32 @@ mod tests {
 
     #[test]
     fn pending_meta_round_trips_target() {
-        let meta = OutboxEntryMeta::pending(3, key(1, 9), 11, 0, 11).unwrap();
+        let meta = OutboxEntryMeta::pending(3, key(1, 9), 11, 0, 11);
         assert_eq!(meta.seq_id(), 3);
         assert_eq!(meta.target(), key(1, 9));
         assert_eq!(meta.created_at_ms(), 11);
         assert_eq!(meta.status(), OutboxStatus::Pending);
         assert_eq!(meta.waiting_on(), None);
         assert_eq!(meta.attempts(), 0);
-        let size = core::mem::size_of::<OutboxEntryMeta>();
-        let align = core::mem::align_of::<OutboxEntryMeta>();
-        assert_eq!(align, 8);
-        if cfg!(target_pointer_width = "64") {
-            assert!(size <= 64, "{size}");
-        } else {
-            assert!(size <= 56, "{size}");
-        }
     }
 
     #[test]
-    fn created_at_above_u32_is_rejected() {
-        assert!(OutboxEntryMeta::pending(1, key(1, 1), u64::from(u32::MAX) + 1, 0, 0).is_none());
+    fn real_epoch_created_at_is_kept() {
+        let now = 1_798_500_000_000;
+        let meta = OutboxEntryMeta::pending(1, key(1, 1), now, 0, now);
+        assert_eq!(meta.created_at_ms(), now);
+        assert_eq!(meta.next_retry_at_ms(), now);
+    }
+
+    #[test]
+    fn set_waiting_on_keeps_status_and_key_together() {
+        let mut meta = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+        meta.set_waiting_on(Some(key(2, 8)));
+        assert_eq!(meta.status(), OutboxStatus::WaitingRemote);
+        assert_eq!(meta.waiting_on(), Some(key(2, 8)));
+        meta.set_waiting_on(None);
+        assert_eq!(meta.status(), OutboxStatus::Pending);
+        assert_eq!(meta.waiting_on(), None);
     }
 
     #[test]
@@ -125,6 +133,8 @@ mod tests {
     #[test]
     fn payload_carries_only_entity_keys() {
         let payload = LocalPayload::encode(4, key(1, 2), &[key(3, 8)]).unwrap();
+        assert_eq!(payload.op_kind(), 4);
+        assert_eq!(payload.target(), key(1, 2));
         let (op, target, keys) = LocalPayload::decode(payload.as_bytes()).unwrap();
         assert_eq!(op, 4);
         assert_eq!(target, key(1, 2));

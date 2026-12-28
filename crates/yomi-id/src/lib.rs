@@ -20,7 +20,7 @@ mod scope;
 pub use codec::{CodecBoundary, CodecError, EncodeWait};
 pub use local::{EntityKey, EntityKind, LocalId};
 pub use map::{ALIAS_CAP, BindOutcome, COLD_CAP, IdMap, PAIR_CAP, TEXT_BYTE_CAP};
-pub use payload::LocalPayload;
+pub use payload::{LocalPayload, PAYLOAD_CAP};
 #[cfg(feature = "race-harness")]
 pub use race::{ack_i64, poll_i64, read_i64};
 pub use remote::{BorrowedRemote, CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId, RemoteTextError};

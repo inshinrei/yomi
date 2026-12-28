@@ -51,6 +51,8 @@ const _: () = {
     assert!(size_of::<MigrationPlan<'static>>() == 16 && align_of::<MigrationPlan<'static>>() == 8);
     assert!(size_of::<IdRow>() == 56 && align_of::<IdRow>() == 8);
     assert!(size_of::<RemoteKey>() == 48 && align_of::<RemoteKey>() == 8);
+    assert!(size_of::<OutboxInsert<'static>>() == 40 && align_of::<OutboxInsert<'static>>() == 8);
+    assert!(size_of::<OutboxRow>() == 56 && align_of::<OutboxRow>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -60,4 +62,6 @@ const _: () = {
     assert!(size_of::<MigrationPlan<'static>>() == 8 && align_of::<MigrationPlan<'static>>() == 4);
     assert!(size_of::<IdRow>() == 48 && align_of::<IdRow>() == 8);
     assert!(size_of::<RemoteKey>() == 40 && align_of::<RemoteKey>() == 8);
+    assert!(size_of::<OutboxInsert<'static>>() == 32 && align_of::<OutboxInsert<'static>>() == 8);
+    assert!(size_of::<OutboxRow>() == 48 && align_of::<OutboxRow>() == 8);
 };

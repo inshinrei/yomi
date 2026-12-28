@@ -52,7 +52,7 @@ pub const DOMAIN_OUTBOX_SQL: &str = concat!(
     "    waiting_kind INTEGER CHECK (waiting_kind IS NULL OR (waiting_kind >= 0 AND waiting_kind <= 65535)),\n",
     "    waiting_local INTEGER,\n",
     "    op_kind INTEGER NOT NULL CHECK (op_kind >= 0 AND op_kind <= 65535),\n",
-    "    payload BLOB NOT NULL,\n",
+    "    payload BLOB NOT NULL CHECK (length(payload) <= 1024),\n",
     "    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),\n",
     "    lease_until_ms INTEGER NOT NULL CHECK (lease_until_ms >= 0),\n",
     "    next_retry_at_ms INTEGER NOT NULL CHECK (next_retry_at_ms >= 0),\n",
@@ -63,7 +63,7 @@ pub const DOMAIN_OUTBOX_SQL: &str = concat!(
     "        OR (waiting_kind IS NOT NULL AND waiting_local IS NOT NULL)\n",
     "    )\n",
     ") STRICT;\n",
-    "CREATE INDEX outbox_ready ON outbox (created_at_ms, seq_id) WHERE status = 0;\n",
+    "CREATE INDEX outbox_ready ON outbox (created_at_ms, seq_id, next_retry_at_ms) WHERE status = 0;\n",
     "CREATE INDEX outbox_waiting_remote ON outbox (waiting_kind, waiting_local, seq_id) WHERE status = 2;\n",
     "CREATE INDEX outbox_failed ON outbox (created_at_ms, seq_id) WHERE status = 3;\n",
 );
@@ -167,7 +167,7 @@ pub const COUNT_ENTITY_SQL: &str = "SELECT count(*) FROM entity";
 
 pub const OUTBOX_READY_SQL: &str = "\
 SELECT seq_id FROM outbox
-WHERE status = 0 AND created_at_ms >= 0 AND next_retry_at_ms <= ?1
+WHERE status = 0 AND next_retry_at_ms <= ?1
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";
 
@@ -184,7 +184,7 @@ ORDER BY created_at_ms ASC, seq_id ASC";
 pub const OUTBOX_READY_PLAN_SQL: &str = "\
 EXPLAIN QUERY PLAN
 SELECT seq_id FROM outbox
-WHERE status = 0 AND created_at_ms >= 0 AND next_retry_at_ms <= ?1
+WHERE status = 0 AND next_retry_at_ms <= ?1
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";
 
