@@ -123,8 +123,46 @@ async fn scenario() -> String {
     }
     let _ = again_b.quiesce(5_000);
 
+    match outbox_line().await {
+        Ok(()) => {}
+        Err(line) => return line,
+    }
+
     match bench_line().await {
         Ok(line) | Err(line) => line,
+    }
+}
+
+async fn outbox_line() -> Result<(), String> {
+    let mut store = open_profile("outbox")
+        .await
+        .map_err(|err| format!("fail open outbox {err:?}"))?;
+    prepare(&mut store).map_err(|err| format!("fail migrate outbox {err:?}"))?;
+    let target = yomi_id::EntityKey {
+        kind: yomi_id::EntityKind(1),
+        local_raw: 9,
+    };
+    let payload = yomi_id::LocalPayload::encode(1, target, &[])
+        .map_err(|_| "fail outbox payload".to_string())?;
+    let seq = store
+        .write_tx(|tx| {
+            tx.put_entity(1, 9, b"optimistic")?;
+            yomi_outbox::OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, 11)
+        })
+        .map_err(|err| format!("fail outbox write {err:?}"))?;
+    let entity = store
+        .read_tx(|rx| rx.entity_bytes(1, 9))
+        .map_err(|err| format!("fail outbox read {err:?}"))?;
+    let row = store
+        .read_tx(|rx| rx.outbox_row(seq))
+        .map_err(|err| format!("fail outbox row {err:?}"))?;
+    let _ = store.quiesce(5_000);
+    if entity.as_deref() != Some(&b"optimistic"[..]) {
+        return Err("fail outbox entity".to_string());
+    }
+    match row {
+        Some(found) if found.payload == payload.as_bytes() => Ok(()),
+        _ => Err("fail outbox row missing".to_string()),
     }
 }
 
