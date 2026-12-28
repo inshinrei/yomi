@@ -21,6 +21,8 @@ if [[ ! -d /Applications/Safari.app ]]; then
   echo "missing Safari" >&2
   exit 2
 fi
+sw_vers || true
+osascript -e 'tell application "Safari" to return version' || true
 
 root=$(mktemp -d "${TMPDIR:-/tmp}/yomi-safari-private.XXXXXX")
 server=""
@@ -308,7 +310,10 @@ if [[ -z $new_title ]]; then
   window_titles >&2 || true
   exit 1
 fi
-if ! osascript >/dev/null - "$url" "$new_title" 2>"$root/open-err" << 'APP'
+echo "private window title: $new_title"
+focused=0
+for _ in 1 2 3 4 5; do
+  if osascript >/dev/null - "$url" "$new_title" 2>"$root/open-err" << 'APP'
 on run argv
   set pageUrl to item 1 of argv
   set targetLabel to item 2 of argv
@@ -326,7 +331,7 @@ on run argv
         if privateFront is false then
           set menuNames to name of menu items of menu "Window" of menu bar 1
           repeat with menuName in menuNames
-            if (menuName as text) is "Move Tab to New Private Window" then
+            if (menuName as text) is "Move Tab to New Private Window" or (menuName as text) is "Lock All Private Windows" then
               set privateFront to true
               exit repeat
             end if
@@ -343,9 +348,17 @@ on run argv
   end timeout
 end run
 APP
-then
+  then
+    focused=1
+    break
+  fi
+  sleep 0.5
+done
+if [[ $focused -ne 1 ]]; then
   echo "safari private probe could not focus the private window" >&2
   cat "$root/open-err" >&2 || true
+  echo "window menu:" >&2
+  window_titles >&2 || true
   exit 1
 fi
 

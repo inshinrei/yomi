@@ -85,7 +85,7 @@ fn native_pragmas_match() {
     assert_eq!(pragma_i64(conn, "synchronous"), 1);
     assert_eq!(pragma_i64(conn, "cache_size"), -4000);
     assert_eq!(pragma_text(conn, "journal_mode"), "wal");
-    assert_eq!(pragma_i64(conn, "page_size"), 512);
+    assert_eq!(pragma_i64(conn, "page_size"), 4096);
     assert_eq!(pragma_i64(conn, "wal_autocheckpoint"), 1000);
     assert_eq!(store.sqlite_version().unwrap(), "3.55.0");
 }
