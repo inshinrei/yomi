@@ -3,8 +3,8 @@ set -euo pipefail
 
 # GitHub's macOS image ships an Apple clang with no wasm32 backend. sqlite-wasm-rs
 # compiles C with --target=wasm32-unknown-unknown. Apple ar then drops those objects.
-# The fallback formula is llvm@21, and the installed clang must be 21.1.8.
-# A later 21.x bottle fails this step instead of moving the wasm32 toolchain.
+# The wasm32 C compiler is clang 21.1.8 exactly. A system clang that can
+# target wasm32 but is not that version is not used. 21.1.80 does not match.
 
 if [[ "$(uname -s)" != Darwin ]]; then
   exit 0
@@ -19,9 +19,17 @@ record() {
   "$1" --version
 }
 
+pinned_clang() {
+  [[ $1 =~ clang\ version\ 21\.1\.8([^0-9.]|$) ]]
+}
+
 if echo 'int yomi_wasm_cc_probe(void) { return 0; }' | clang --target=wasm32-unknown-unknown -c -x c -o "$obj" -; then
-  record "$(command -v clang)"
-  exit 0
+  sys=$(command -v clang)
+  sys_version=$("$sys" --version 2>&1)
+  if pinned_clang "$sys_version"; then
+    record "$sys"
+    exit 0
+  fi
 fi
 
 if ! command -v brew >/dev/null 2>&1; then
@@ -37,14 +45,11 @@ ar=$prefix/bin/llvm-ar
 ranlib=$prefix/bin/llvm-ranlib
 echo 'int yomi_wasm_cc_probe(void) { return 0; }' | "$clang" --target=wasm32-unknown-unknown -c -x c -o "$obj" -
 version=$("$clang" --version 2>&1)
-case $version in
-  *"clang version 21.1.8"*) ;;
-  *)
-    echo "llvm clang 21.1.8 required, got:" >&2
-    printf '%s\n' "$version" >&2
-    exit 1
-    ;;
-esac
+if ! pinned_clang "$version"; then
+  echo "llvm clang 21.1.8 required, got:" >&2
+  printf '%s\n' "$version" >&2
+  exit 1
+fi
 record "$clang"
 
 if [[ -z ${GITHUB_ENV:-} ]]; then

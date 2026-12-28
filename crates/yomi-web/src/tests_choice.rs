@@ -344,8 +344,24 @@ fn private_browsing_degrades_only_when_ephemeral_is_allowed() {
         Err(StorageError::EphemeralFallbackRequired)
     );
     let insecure = "SecurityError: The operation is insecure.";
+    assert_eq!(classify_opfs(insecure), InstallFail::Other);
+    assert_eq!(
+        boot(Intent::SahpoolOrEphemeral, classify_opfs(insecure)),
+        Ok(Backend::Memory)
+    );
     assert_eq!(
         boot(Intent::SahpoolOnly, classify_opfs(insecure)),
+        Err(StorageError::EphemeralFallbackRequired)
+    );
+    let unknown =
+        "UnknownError: The operation failed for an unknown transient reason (e.g. out of memory).";
+    assert_eq!(classify_opfs(unknown), InstallFail::Other);
+    assert_eq!(
+        boot(Intent::SahpoolOrEphemeral, classify_opfs(unknown)),
+        Ok(Backend::Memory)
+    );
+    assert_eq!(
+        boot(Intent::SahpoolOnly, classify_opfs(unknown)),
         Err(StorageError::EphemeralFallbackRequired)
     );
 }

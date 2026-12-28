@@ -8,6 +8,8 @@ use yomi_storage::{
 };
 use yomi_web::{Intent, OpenRequest, ProfileId, WebStore};
 
+const P99_LIMIT_MS: f64 = 12.0;
+
 thread_local! {
     static HELD: RefCell<Option<WebStore>> = const { RefCell::new(None) };
 }
@@ -118,26 +120,29 @@ async fn scenario() -> String {
     if let Err(err) = prepare(&mut bench) {
         return format!("fail migrate bench {err:?}");
     }
+    let mut next = 1u64;
+    for _ in 0..4u64 {
+        if let Err(err) = write_batch(&mut bench, next) {
+            return format!("fail bench warmup {err:?}");
+        }
+        next += 500;
+    }
     let mut samples = Vec::with_capacity(100);
-    for batch in 0..100u64 {
-        let start = js_sys::Date::now();
-        let wrote = bench.write_tx(|tx| {
-            for offset in 1..=500u64 {
-                let local = batch * 500 + offset;
-                tx.insert_id(&row(local, local as i64))?;
-            }
-            Ok(())
-        });
-        let elapsed = js_sys::Date::now() - start;
-        if let Err(err) = wrote {
+    for _ in 0..100u64 {
+        let start = now_ms();
+        if let Err(err) = write_batch(&mut bench, next) {
             return format!("fail bench write {err:?}");
         }
-        samples.push(elapsed);
+        samples.push(now_ms() - start);
+        next += 500;
     }
     let Some(p99) = percentile_ms(&samples, 99) else {
         return "fail bench p99".to_string();
     };
     let _ = bench.quiesce(5_000);
+    if p99 > P99_LIMIT_MS {
+        return format!("fail bench p99_ms {p99:.3} over {P99_LIMIT_MS:.0}");
+    }
     format!("ok persistent p99_ms {p99:.3} n {}", samples.len())
 }
 
@@ -286,6 +291,33 @@ fn prepare(store: &mut WebStore) -> Result<(), StorageError> {
 
 fn write_remote(store: &mut WebStore, local: u64, remote: i64) -> Result<(), StorageError> {
     store.write_tx(|tx| tx.insert_id(&row(local, remote)))
+}
+
+fn write_batch(store: &mut WebStore, start: u64) -> Result<(), StorageError> {
+    store.write_tx(|tx| {
+        for offset in 0..500u64 {
+            let local = start + offset;
+            tx.insert_id(&row(local, local as i64))?;
+        }
+        Ok(())
+    })
+}
+
+fn now_ms() -> f64 {
+    let global = js_sys::global();
+    let Ok(performance) = js_sys::Reflect::get(&global, &JsValue::from_str("performance")) else {
+        return js_sys::Date::now();
+    };
+    let Ok(now) = js_sys::Reflect::get(&performance, &JsValue::from_str("now")) else {
+        return js_sys::Date::now();
+    };
+    let Ok(fun) = now.dyn_into::<js_sys::Function>() else {
+        return js_sys::Date::now();
+    };
+    fun.call0(&performance)
+        .ok()
+        .and_then(|value| value.as_f64())
+        .unwrap_or_else(js_sys::Date::now)
 }
 
 fn read_remote(store: &WebStore, local: u64) -> Result<Option<i64>, StorageError> {

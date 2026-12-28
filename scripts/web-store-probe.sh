@@ -78,7 +78,7 @@ cp "$page/index.html" "$page/worker.js" "$bg/"
 export PROBE_DIR=$bg
 export PROBE_CHROME=$chrome
 python3 - << 'PY'
-import json, os, signal, socket, struct, subprocess, tempfile, threading, time
+import json, os, re, shutil, signal, socket, struct, subprocess, tempfile, threading, time
 import urllib.parse
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -110,11 +110,17 @@ log_path = os.path.join(root, "chrome.log")
 def stop_chrome(proc):
     if proc.poll() is not None:
         return
-    os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
         proc.wait(timeout=5)
 
 def run_page(page, need, seconds):
@@ -141,71 +147,70 @@ def run_page(page, need, seconds):
         stderr=log,
         start_new_session=True,
     )
+    try:
+        def get(path, method="GET"):
+            req = urllib.request.Request(f"http://127.0.0.1:{debug_port}{path}", method=method)
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                return resp.read()
 
-    def get(path, method="GET"):
-        req = urllib.request.Request(f"http://127.0.0.1:{debug_port}{path}", method=method)
-        with urllib.request.urlopen(req, timeout=2) as resp:
-            return resp.read()
+        deadline = time.time() + 20
+        version = None
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise SystemExit(f"chrome exited {proc.returncode}")
+            try:
+                version = get("/json/version")
+                break
+            except Exception:
+                time.sleep(0.1)
+        if version is None:
+            raise SystemExit("chrome devtools did not open")
 
-    deadline = time.time() + 20
-    version = None
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            raise SystemExit(f"chrome exited {proc.returncode}")
-        try:
-            version = get("/json/version")
-            break
-        except Exception:
-            time.sleep(0.1)
-    if version is None:
+        target = None
+        for method in ("PUT", "GET"):
+            try:
+                target = json.loads(get("/json/new?" + page, method))
+                break
+            except Exception:
+                target = None
+        if not isinstance(target, dict) or "webSocketDebuggerUrl" not in target:
+            raise SystemExit(f"devtools target missing: {target!r}")
+
+        ws_url = target["webSocketDebuggerUrl"]
+        parsed = urllib.parse.urlparse(ws_url)
+        sock = ws_connect(parsed.hostname, parsed.port, parsed.path)
+        next_id = 1
+
+        def evaluate(expression):
+            nonlocal next_id
+            message = {
+                "id": next_id,
+                "method": "Runtime.evaluate",
+                "params": {"expression": expression, "returnByValue": True},
+            }
+            next_id += 1
+            ws_send(sock, json.dumps(message))
+            while True:
+                payload = json.loads(ws_recv(sock))
+                if payload.get("id") == message["id"]:
+                    return payload
+
+        text = ""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise SystemExit(f"chrome exited {proc.returncode}")
+            payload = evaluate("document.getElementById('out') ? document.getElementById('out').textContent : ''")
+            value = payload.get("result", {}).get("result", {}).get("value", "")
+            text = value if isinstance(value, str) else ""
+            if text.startswith("fail") or "\nfail" in text:
+                break
+            if all(part in text for part in need):
+                break
+            time.sleep(0.25)
+        return text
+    finally:
         stop_chrome(proc)
-        raise SystemExit("chrome devtools did not open")
-
-    target = None
-    for method in ("PUT", "GET"):
-        try:
-            target = json.loads(get("/json/new?" + page, method))
-            break
-        except Exception:
-            target = None
-    if not isinstance(target, dict) or "webSocketDebuggerUrl" not in target:
-        stop_chrome(proc)
-        raise SystemExit(f"devtools target missing: {target!r}")
-
-    ws_url = target["webSocketDebuggerUrl"]
-    parsed = urllib.parse.urlparse(ws_url)
-    sock = ws_connect(parsed.hostname, parsed.port, parsed.path)
-    next_id = 1
-
-    def evaluate(expression):
-        nonlocal next_id
-        message = {
-            "id": next_id,
-            "method": "Runtime.evaluate",
-            "params": {"expression": expression, "returnByValue": True},
-        }
-        next_id += 1
-        ws_send(sock, json.dumps(message))
-        while True:
-            payload = json.loads(ws_recv(sock))
-            if payload.get("id") == message["id"]:
-                return payload
-
-    text = ""
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            raise SystemExit(f"chrome exited {proc.returncode}")
-        payload = evaluate("document.getElementById('out') ? document.getElementById('out').textContent : ''")
-        value = payload.get("result", {}).get("result", {}).get("value", "")
-        text = value if isinstance(value, str) else ""
-        if text.startswith("fail") or "\nfail" in text:
-            break
-        if all(part in text for part in need):
-            break
-        time.sleep(0.25)
-    stop_chrome(proc)
-    return text
 
 def recv_exact(sock, n):
     buf = b""
@@ -284,15 +289,18 @@ need = (
     "row 111 Persistent",
     "isolated false",
 )
-text = run_page(page, need, 180)
-print(text)
-restart_need = (
-    "restart 111 Persistent 222 Persistent",
-    "isolated false",
-)
-restart = run_page(page + "?restart=1", restart_need, 120)
-print(restart)
-httpd.shutdown()
+try:
+    text = run_page(page, need, 180)
+    print(text)
+    restart_need = (
+        "restart 111 Persistent 222 Persistent",
+        "isolated false",
+    )
+    restart = run_page(page + "?restart=1", restart_need, 120)
+    print(restart)
+finally:
+    shutil.rmtree(profile, ignore_errors=True)
+    httpd.shutdown()
 
 def failed(body, required):
     missing = [part for part in required if part not in body]
@@ -300,7 +308,15 @@ def failed(body, required):
 
 bad, missing = failed(text, need)
 if bad:
-    raise SystemExit("probe failed: " + ", ".join(missing))
+    detail = ", ".join(missing)
+    fail_line = next((line for line in text.splitlines() if line.startswith("fail")), "")
+    if fail_line:
+        detail = detail + ", " + fail_line if detail else fail_line
+    raise SystemExit("probe failed: " + detail)
+found = re.search(r"p99_ms ([0-9]+(?:\.[0-9]+)?)", text)
+if found is None or float(found.group(1)) > 12:
+    shown = found.group(1) if found else "missing"
+    raise SystemExit(f"probe failed: p99_ms {shown} over 12")
 bad, missing = failed(restart, restart_need)
 if bad:
     raise SystemExit("restart failed: " + ", ".join(missing))
