@@ -25,6 +25,28 @@ impl NativeStore {
             .map_err(map_err)
     }
 
+    /// Pages in the WAL before a passive checkpoint. `open` leaves the
+    /// default of 1000. `0` pauses that checkpoint; `quiesce` still truncates.
+    pub fn set_wal_autocheckpoint(&self, pages: u32) -> Result<(), StorageError> {
+        let conn = self.conn.as_ref().ok_or(StorageError::Closed)?;
+        let sql = pragma_assign("wal_autocheckpoint", u64::from(pages));
+        conn.execute_batch(&sql).map_err(map_err)
+    }
+
+    /// Copy committed WAL frames back into the database without truncating
+    /// the log file, so later commits overwrite that space.
+    pub fn wal_checkpoint_passive(&self) -> Result<(), StorageError> {
+        let conn = self.conn.as_ref().ok_or(StorageError::Closed)?;
+        let busy: i64 = conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))
+            .map_err(map_err)?;
+        if busy == 0 {
+            Ok(())
+        } else {
+            Err(StorageError::BusyTimeout)
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn connection(&self) -> Result<&Connection, StorageError> {
         self.conn.as_ref().ok_or(StorageError::Closed)

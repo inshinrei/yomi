@@ -14,6 +14,10 @@ const ROWS: u64 = 500;
 const WARMUP: usize = 4;
 const SAMPLES: usize = 100;
 const P99_LIMIT_PS: u64 = 4_000_000_000;
+// Timed commits overwrite a log that already holds one more cycle than the
+// sample window. Otherwise the first 1000 pages extend the file and the
+// passive checkpoint fsync lands inside the p99 window.
+const PRESIZE: usize = WARMUP + SAMPLES + 8;
 
 fn main() {
     std::process::exit(run());
@@ -41,13 +45,20 @@ fn run() -> i32 {
         eprintln!("migrate failed");
         return 1;
     }
-    let mut next = 0u64;
+    let mut next = match presize_wal(&mut store) {
+        Ok(next) => next,
+        Err(code) => return code,
+    };
     for _ in 0..WARMUP {
         next = match write_rows(&mut store, next) {
             Ok(next) => next,
             Err(code) => return code,
         };
     }
+    let Some(mark) = wal_meta(scratch.path()) else {
+        eprintln!("wal mark failed");
+        return 4;
+    };
     let mut samples = [0u64; SAMPLES];
     for sample in &mut samples {
         let start = now();
@@ -56,6 +67,10 @@ fn run() -> i32 {
             Err(code) => return code,
         };
         *sample = elapsed_ps(start);
+    }
+    if wal_meta(scratch.path()) != Some(mark) {
+        eprintln!("wal grew or checkpointed inside the timed window");
+        return 4;
     }
     let version = match store.sqlite_version() {
         Ok(version) => version,
@@ -80,6 +95,34 @@ fn run() -> i32 {
         return 3;
     }
     0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn presize_wal(store: &mut NativeStore) -> Result<u64, i32> {
+    if store.set_wal_autocheckpoint(0).is_err() {
+        eprintln!("wal autocheckpoint failed");
+        return Err(4);
+    }
+    let mut next = 0u64;
+    for _ in 0..PRESIZE {
+        next = write_rows(store, next)?;
+    }
+    if store.wal_checkpoint_passive().is_err() {
+        eprintln!("wal checkpoint failed");
+        return Err(4);
+    }
+    Ok(next)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::disallowed_types, clippy::disallowed_methods)]
+fn wal_meta(path: &Path) -> Option<(u64, u32)> {
+    let mut file = std::fs::File::open(suffix(path, "-wal")).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut hdr = [0u8; 16];
+    std::io::Read::read_exact(&mut file, &mut hdr).ok()?;
+    let seq = u32::from_be_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]);
+    Some((len, seq))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
