@@ -79,7 +79,7 @@ fn schema_too_new_encrypted_hot_wal_keeps_checkpointed_files() {
     store
         .connection()
         .unwrap()
-        .execute_batch("PRAGMA user_version = 2")
+        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
         .unwrap();
     checkpoint(store.connection().unwrap());
     store.write_tx(|tx| tx.insert_id(&int_row(2, 8))).unwrap();
@@ -101,7 +101,7 @@ fn schema_too_new_encrypted_hot_wal_keeps_wal_only_version() {
     store
         .connection()
         .unwrap()
-        .execute_batch("PRAGMA user_version = 2")
+        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
         .unwrap();
     store.write_tx(|tx| tx.insert_id(&int_row(2, 8))).unwrap();
     let main_only = scratch("too-new-wal-main");
@@ -113,7 +113,7 @@ fn schema_too_new_encrypted_hot_wal_keeps_wal_only_version() {
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
-        1
+        i64::from(SCHEMA_VERSION)
     );
     drop(stale);
     let frozen = freeze_hot(&path, "too-new-wal");
@@ -189,8 +189,8 @@ fn assert_too_new_leaves_files(path: &Path) {
     assert_eq!(
         must_err(NativeStore::open_with_key(path, SCHEMA_VERSION, Some(&KEY))),
         StorageError::SchemaTooNew {
-            disk: 2,
-            supported: 1
+            disk: SCHEMA_VERSION + 1,
+            supported: SCHEMA_VERSION
         }
     );
     assert_same(path, &main);

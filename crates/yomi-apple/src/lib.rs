@@ -4,4 +4,4 @@
 mod native;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::NativeStore;
+pub use native::{NativeBlobs, NativeStore};

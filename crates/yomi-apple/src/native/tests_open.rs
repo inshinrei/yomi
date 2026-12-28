@@ -32,15 +32,16 @@ fn sha256_abc() {
 fn schema_too_new_keeps_the_delete_mode_hash() {
     let path = scratch("delete-mode");
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("PRAGMA user_version = 2").unwrap();
+    conn.execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+        .unwrap();
     conn.close().unwrap();
     let before = file_hash(&path);
     let err = must_err(NativeStore::open(&path, SCHEMA_VERSION));
     assert_eq!(
         err,
         StorageError::SchemaTooNew {
-            disk: 2,
-            supported: 1
+            disk: SCHEMA_VERSION + 1,
+            supported: SCHEMA_VERSION
         }
     );
     assert_eq!(file_hash(&path), before);
@@ -61,15 +62,16 @@ fn schema_too_new_keeps_the_checkpointed_wal_hash() {
         Ok(())
     })
     .unwrap();
-    conn.execute_batch("PRAGMA user_version = 2").unwrap();
+    conn.execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+        .unwrap();
     conn.close().unwrap();
     let before = file_hash(&path);
     let err = must_err(NativeStore::open(&path, SCHEMA_VERSION));
     assert_eq!(
         err,
         StorageError::SchemaTooNew {
-            disk: 2,
-            supported: 1
+            disk: SCHEMA_VERSION + 1,
+            supported: SCHEMA_VERSION
         }
     );
     assert_eq!(file_hash(&path), before);
@@ -107,8 +109,9 @@ fn migrations_are_forward_and_idempotent() {
         .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
         .unwrap();
     let conn = store.connection().unwrap();
-    assert_eq!(pragma_i64(conn, "user_version"), 1);
+    assert_eq!(pragma_i64(conn, "user_version"), i64::from(SCHEMA_VERSION));
     assert_eq!(count_named(conn, "id_map"), 1);
+    assert_eq!(count_named(conn, "blob_meta"), 1);
 }
 
 #[test]

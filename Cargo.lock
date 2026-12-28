@@ -430,6 +430,7 @@ dependencies = [
  "rusqlite",
  "sqlite3mc-src",
  "yomi-id",
+ "yomi-prim",
  "yomi-storage",
 ]
 
@@ -500,6 +501,9 @@ dependencies = [
 [[package]]
 name = "yomi-storage"
 version = "0.0.0"
+dependencies = [
+ "yomi-prim",
+]
 
 [[package]]
 name = "yomi-web"
@@ -509,6 +513,7 @@ dependencies = [
  "sqlite-wasm-rs",
  "sqlite-wasm-vfs",
  "yomi-id",
+ "yomi-prim",
  "yomi-storage",
 ]
 

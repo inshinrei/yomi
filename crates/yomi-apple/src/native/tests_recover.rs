@@ -21,7 +21,8 @@ fn schema_too_new_hot_wal_leaves_every_file() {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
         .unwrap();
     conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-    conn.execute_batch("PRAGMA user_version = 2").unwrap();
+    conn.execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+        .unwrap();
     conn.execute_batch("COMMIT").unwrap();
     let frozen = scratch("hot-wal");
     copy_file(&path, &frozen);
@@ -36,8 +37,8 @@ fn schema_too_new_hot_wal_leaves_every_file() {
     assert_eq!(
         must_err(NativeStore::open(&frozen, SCHEMA_VERSION)),
         StorageError::SchemaTooNew {
-            disk: 2,
-            supported: 1
+            disk: SCHEMA_VERSION + 1,
+            supported: SCHEMA_VERSION
         }
     );
     assert_eq!(read_file(&frozen), main);
@@ -48,8 +49,8 @@ fn schema_too_new_hot_wal_leaves_every_file() {
     assert_eq!(
         must_err(NativeStore::open(&frozen, SCHEMA_VERSION)),
         StorageError::SchemaTooNew {
-            disk: 2,
-            supported: 1
+            disk: SCHEMA_VERSION + 1,
+            supported: SCHEMA_VERSION
         }
     );
     assert!(absent(&suffix(&frozen, "-shm")));
@@ -59,7 +60,7 @@ fn schema_too_new_hot_wal_leaves_every_file() {
 
 #[test]
 fn hot_journal_too_new_leaves_the_files() {
-    let frozen = hot_journal("journal-new", 2, 0);
+    let frozen = hot_journal("journal-new", (SCHEMA_VERSION + 1) as i32, 0);
     let main = read_file(&frozen);
     let journal = read_file(&suffix(&frozen, "-journal"));
     assert_eq!(header_version(&main), 0);
@@ -72,8 +73,8 @@ fn hot_journal_too_new_leaves_the_files() {
     assert_eq!(
         must_err(NativeStore::open(&frozen, SCHEMA_VERSION)),
         StorageError::SchemaTooNew {
-            disk: 2,
-            supported: 1
+            disk: SCHEMA_VERSION + 1,
+            supported: SCHEMA_VERSION
         }
     );
     assert_eq!(read_file(&frozen), main);

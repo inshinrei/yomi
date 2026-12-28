@@ -3,6 +3,8 @@
 mod choice;
 
 #[cfg(target_arch = "wasm32")]
+mod blob;
+#[cfg(target_arch = "wasm32")]
 mod cipher;
 #[cfg(target_arch = "wasm32")]
 mod open_db;
@@ -17,6 +19,8 @@ pub use choice::{
     Backend, Intent, OpenRequest, Probe, ProbeFail, ProfileId, Refusal, reject_disabled_key, select,
 };
 
+#[cfg(target_arch = "wasm32")]
+pub use blob::WebBlobs;
 #[cfg(target_arch = "wasm32")]
 pub use store::WebStore;
 
@@ -51,5 +55,6 @@ const _: () = {
 #[cfg(target_arch = "wasm32")]
 const _: () = {
     use core::mem::{align_of, size_of};
-    assert!(size_of::<store::WebStore>() == 80 && align_of::<store::WebStore>() == 8);
+    assert!(size_of::<store::WebStore>() == 88 && align_of::<store::WebStore>() == 8);
+    assert!(size_of::<blob::WebBlobs<'_, ()>>() == 8 && align_of::<blob::WebBlobs<'_, ()>>() == 4);
 };

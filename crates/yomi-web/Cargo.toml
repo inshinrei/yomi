@@ -12,6 +12,7 @@ encryption-sqlite3mc = ["sqlite-wasm-rs/sqlite3mc"]
 
 [dependencies]
 yomi-id = { path = "../yomi-id" }
+yomi-prim = { path = "../yomi-prim" }
 yomi-storage = { path = "../yomi-storage" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
