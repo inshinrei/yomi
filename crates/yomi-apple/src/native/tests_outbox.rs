@@ -79,7 +79,14 @@ fn ready_waiting_and_failed_plans_use_partial_indexes() {
     let path = scratch("outbox-plan");
     let mut store = migrated(&path);
     fill_outbox(&mut store, 12_000);
-    assert_plan(&store, OUTBOX_READY_SQL, "COVERING INDEX outbox_ready");
+    let ready = explain(&store, OUTBOX_READY_SQL);
+    assert!(
+        ready.contains("USING COVERING INDEX outbox_ready"),
+        "{ready}"
+    );
+    assert!(!ready.contains("SCAN outbox\n"), "{ready}");
+    assert!(!ready.contains("SCAN TABLE outbox"), "{ready}");
+    assert!(!ready.contains("TEMP B-TREE"), "{ready}");
     assert_plan(&store, OUTBOX_WAITING_SQL, "outbox_waiting_remote");
     assert_plan(&store, OUTBOX_FAILED_SQL, "outbox_failed");
 }
@@ -156,16 +163,45 @@ fn fill_outbox(store: &mut NativeStore, rows: u64) {
             Ok(())
         })
         .unwrap();
+    let conn = store.connection().unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut seq = 1u64;
+    while seq <= rows {
+        match seq % 4 {
+            1 => {
+                conn.execute(
+                    "UPDATE outbox SET next_retry_at_ms = created_at_ms + 1000000 WHERE seq_id = ?1",
+                    [seq as i64],
+                )
+                .unwrap();
+            }
+            2 => {
+                conn.execute(
+                    "UPDATE outbox SET status = 2, waiting_kind = 1, waiting_local = ?2 WHERE seq_id = ?1",
+                    rusqlite::params![seq as i64, seq as i64],
+                )
+                .unwrap();
+            }
+            3 => {
+                conn.execute(
+                    "UPDATE outbox SET status = 3 WHERE seq_id = ?1",
+                    [seq as i64],
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+        seq += 1;
+    }
+    conn.execute_batch("COMMIT").unwrap();
 }
 
 fn assert_plan(store: &NativeStore, sql: &str, index: &str) {
     let plan = explain(store, sql);
     assert!(plan.contains(index), "{plan}");
-    assert!(
-        plan.contains("SEARCH") || plan.contains("USING COVERING INDEX"),
-        "{plan}"
-    );
+    assert!(plan.contains("USING COVERING INDEX"), "{plan}");
     assert!(!plan.contains("SCAN outbox\n"), "{plan}");
+    assert!(!plan.contains("SCAN TABLE outbox"), "{plan}");
     assert!(!plan.contains("TEMP B-TREE"), "{plan}");
 }
 

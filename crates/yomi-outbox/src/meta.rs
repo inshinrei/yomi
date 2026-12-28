@@ -104,22 +104,44 @@ impl OutboxEntryMeta {
         }
     }
 
-    pub fn set_waiting_on(&mut self, waiting_on: Option<EntityKey>) {
+    pub fn set_waiting_on(&mut self, waiting_on: Option<EntityKey>) -> Result<(), WaitingError> {
         match waiting_on {
             None => {
-                self.waiting_kind = 0;
-                self.waiting_local = 0;
                 if self.status == OutboxStatus::WaitingRemote {
+                    self.waiting_kind = 0;
+                    self.waiting_local = 0;
                     self.status = OutboxStatus::Pending;
+                    Ok(())
+                } else if self.status == OutboxStatus::Pending {
+                    Ok(())
+                } else {
+                    Err(WaitingError::Status)
                 }
             }
             Some(key) => {
+                if self.status != OutboxStatus::Pending
+                    && self.status != OutboxStatus::WaitingRemote
+                {
+                    return Err(WaitingError::Status);
+                }
                 self.waiting_kind = key.kind.0;
                 self.waiting_local = key.local_raw;
                 self.status = OutboxStatus::WaitingRemote;
+                Ok(())
             }
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn force_status(&mut self, status: OutboxStatus) {
+        self.status = status;
+    }
+}
+
+/// `set_waiting_on` rejected a status that cannot park or unpark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitingError {
+    Status,
 }
 
 const _: () = {

@@ -3,7 +3,7 @@
 
 mod meta;
 
-pub use meta::{OutboxEntryMeta, OutboxStatus};
+pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};
@@ -34,6 +34,21 @@ impl OutboxConfig {
 pub struct OutboxWorker;
 
 impl OutboxWorker {
+    /// Decode-free enqueue checks: sealed payload header and cap.
+    pub fn check_enqueue(
+        target: EntityKey,
+        op_kind: u16,
+        payload: &Payload,
+    ) -> Result<(), StorageError> {
+        if payload.op_kind() != op_kind || payload.target() != target {
+            return Err(StorageError::Constraint);
+        }
+        if payload.as_bytes().len() > yomi_id::PAYLOAD_CAP {
+            return Err(StorageError::Constraint);
+        }
+        Ok(())
+    }
+
     /// Enqueue inside the same SQLite `write_tx` as the optimistic domain row.
     pub fn enqueue_in_tx(
         tx: &mut dyn StorageTx,
@@ -42,12 +57,7 @@ impl OutboxWorker {
         payload: &Payload,
         now_ms: u64,
     ) -> Result<u64, StorageError> {
-        if payload.op_kind() != op_kind || payload.target() != target {
-            return Err(StorageError::Constraint);
-        }
-        if payload.as_bytes().len() > yomi_id::PAYLOAD_CAP {
-            return Err(StorageError::Constraint);
-        }
+        Self::check_enqueue(target, op_kind, payload)?;
         tx.insert_outbox(&OutboxInsert {
             target_kind: target.kind.0,
             target_local: target.local_raw,
@@ -111,12 +121,31 @@ mod tests {
     #[test]
     fn set_waiting_on_keeps_status_and_key_together() {
         let mut meta = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
-        meta.set_waiting_on(Some(key(2, 8)));
+        meta.set_waiting_on(Some(key(2, 8))).unwrap();
         assert_eq!(meta.status(), OutboxStatus::WaitingRemote);
         assert_eq!(meta.waiting_on(), Some(key(2, 8)));
-        meta.set_waiting_on(None);
+        meta.set_waiting_on(Some(key(2, 9))).unwrap();
+        assert_eq!(meta.status(), OutboxStatus::WaitingRemote);
+        assert_eq!(meta.waiting_on(), Some(key(2, 9)));
+        meta.set_waiting_on(None).unwrap();
         assert_eq!(meta.status(), OutboxStatus::Pending);
         assert_eq!(meta.waiting_on(), None);
+    }
+
+    #[test]
+    fn set_waiting_on_rejects_leased_and_failed() {
+        for status in [OutboxStatus::Leased, OutboxStatus::Failed] {
+            let mut meta = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+            meta.force_status(status);
+            assert_eq!(
+                meta.set_waiting_on(Some(key(2, 8))),
+                Err(super::WaitingError::Status)
+            );
+            assert_eq!(meta.status(), status);
+            assert_eq!(meta.waiting_on(), None);
+            assert_eq!(meta.set_waiting_on(None), Err(super::WaitingError::Status));
+            assert_eq!(meta.status(), status);
+        }
     }
 
     #[test]
