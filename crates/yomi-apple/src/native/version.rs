@@ -362,7 +362,7 @@ fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> Result<bool, S
     Ok(read_some(file, buf)? == buf.len())
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let mut bytes = path.as_os_str().as_bytes().to_vec();

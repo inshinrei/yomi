@@ -8,6 +8,18 @@ fn open_flags() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
 }
 
+fn open_sahpool(flags: OpenFlags, vfs: &str) -> Result<Connection, StorageError> {
+    #[cfg(feature = "encryption-sqlite3mc")]
+    let owned = {
+        let mut name = String::from("multipleciphers-");
+        name.push_str(vfs);
+        name
+    };
+    #[cfg(feature = "encryption-sqlite3mc")]
+    let vfs = owned.as_str();
+    Connection::open_with_flags_and_vfs(DB_NAME, flags, vfs).map_err(map_err)
+}
+
 pub(crate) fn open_connection(
     backend: Backend,
     vfs: &str,
@@ -17,9 +29,7 @@ pub(crate) fn open_connection(
     crate::choice::reject_disabled_key(key)?;
     let flags = open_flags();
     let conn = match backend {
-        Backend::Sahpool => {
-            Connection::open_with_flags_and_vfs(DB_NAME, flags, vfs).map_err(map_err)?
-        }
+        Backend::Sahpool => open_sahpool(flags, vfs)?,
         Backend::Memory => Connection::open_in_memory_with_flags(flags).map_err(map_err)?,
     };
     crate::cipher::apply_key(&conn, key)?;

@@ -1,5 +1,6 @@
 mod cipher;
 mod open;
+mod preflight;
 mod sql;
 mod store;
 mod version;

@@ -30,6 +30,7 @@ pub(crate) fn open_connection(
             if !cfg!(feature = "encryption-sqlite3mc") {
                 return Err(StorageError::Corrupt);
             }
+            super::preflight::accept_opaque(path, current, key)?;
             OpenFlags::SQLITE_OPEN_READ_WRITE
         }
         version::DiskState::Missing => {
@@ -48,7 +49,7 @@ fn open_flags(path: &Path, flags: OpenFlags) -> Result<Connection, StorageError>
     Connection::open_with_flags(path, flags).map_err(|_| StorageError::Io)
 }
 
-fn accept(version: i64, current: u32) -> Result<(), StorageError> {
+pub(crate) fn accept(version: i64, current: u32) -> Result<(), StorageError> {
     if !(0..=i64::from(USER_VERSION_LIMIT)).contains(&version) {
         return Err(StorageError::Corrupt);
     }

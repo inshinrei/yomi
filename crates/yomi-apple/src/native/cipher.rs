@@ -20,8 +20,10 @@ pub(crate) fn apply_key(conn: &Connection, key: Option<&[u8]>) -> Result<(), Sto
     if !cfg!(feature = "encryption-sqlite3mc") {
         return Err(StorageError::Io);
     }
-    let sql = hexkey_sql(bytes);
-    conn.execute_batch(&sql).map_err(map_err)?;
+    let mut sql = hexkey_sql(bytes);
+    let applied = conn.execute_batch(&sql).map_err(map_err);
+    wipe_sql(&mut sql);
+    applied?;
     let _ = read_user_version(conn)?;
     Ok(())
 }
@@ -34,6 +36,18 @@ fn hexkey_sql(bytes: &[u8]) -> String {
     }
     sql.push('\'');
     sql
+}
+
+fn wipe_sql(sql: &mut String) {
+    let mut bytes = core::mem::take(sql).into_bytes();
+    wipe_bytes(&mut bytes);
+}
+
+fn wipe_bytes(bytes: &mut [u8]) {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    for slot in AtomicU8::from_mut_slice(bytes) {
+        slot.store(0, Ordering::SeqCst);
+    }
 }
 
 fn hex_digit(nibble: u8) -> char {

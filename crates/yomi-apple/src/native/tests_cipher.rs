@@ -72,6 +72,56 @@ fn wrong_or_missing_key_fails_closed() {
 }
 
 #[test]
+fn schema_too_new_encrypted_hot_wal_keeps_checkpointed_files() {
+    let path = scratch("too-new-main-src");
+    let mut store = migrated_keyed(&path);
+    checkpoint(store.connection().unwrap());
+    store
+        .connection()
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 2")
+        .unwrap();
+    checkpoint(store.connection().unwrap());
+    store.write_tx(|tx| tx.insert_id(&int_row(2, 8))).unwrap();
+    let frozen = freeze_hot(&path, "too-new-main");
+    drop(store);
+    assert_too_new_leaves_files(&frozen);
+}
+
+#[test]
+fn schema_too_new_encrypted_hot_wal_keeps_wal_only_version() {
+    let path = scratch("too-new-wal-src");
+    let mut store = migrated_keyed(&path);
+    checkpoint(store.connection().unwrap());
+    store
+        .connection()
+        .unwrap()
+        .execute_batch("PRAGMA wal_autocheckpoint = 0")
+        .unwrap();
+    store
+        .connection()
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 2")
+        .unwrap();
+    store.write_tx(|tx| tx.insert_id(&int_row(2, 8))).unwrap();
+    let main_only = scratch("too-new-wal-main");
+    copy_file(&path, &main_only);
+    let stale = NativeStore::open_with_key(&main_only, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    assert_eq!(
+        stale
+            .connection()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(stale);
+    let frozen = freeze_hot(&path, "too-new-wal");
+    drop(store);
+    assert_too_new_leaves_files(&frozen);
+}
+
+#[test]
 fn encrypted_quiesce_drops_fcntl_locks() {
     let path = scratch("enc-lock");
     let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
@@ -89,6 +139,55 @@ fn encrypted_quiesce_drops_fcntl_locks() {
             .map(|row| row.remote_int),
         Some(7)
     );
+}
+
+fn migrated_keyed(path: &Path) -> NativeStore {
+    let mut store = NativeStore::open_with_key(path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    store.write_tx(|tx| tx.insert_id(&int_row(1, 42))).unwrap();
+    store
+}
+
+fn checkpoint(conn: &rusqlite::Connection) {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        let _: i64 = row.get(0)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn freeze_hot(path: &Path, name: &str) -> PathBuf {
+    let frozen = scratch(name);
+    copy_file(path, &frozen);
+    copy_file(&suffix(path, "-wal"), &suffix(&frozen, "-wal"));
+    copy_file(&suffix(path, "-shm"), &suffix(&frozen, "-shm"));
+    frozen
+}
+
+fn assert_too_new_leaves_files(path: &Path) {
+    let main = read_file(path);
+    let wal = read_file(&suffix(path, "-wal"));
+    let shm = read_file(&suffix(path, "-shm"));
+    assert!(!wal.is_empty());
+    assert!(!shm.is_empty());
+    assert_eq!(
+        must_err(NativeStore::open_with_key(path, SCHEMA_VERSION, Some(&KEY))),
+        StorageError::SchemaTooNew {
+            disk: 2,
+            supported: 1
+        }
+    );
+    assert_same(path, &main);
+    assert_same(&suffix(path, "-wal"), &wal);
+    assert_same(&suffix(path, "-shm"), &shm);
+}
+
+fn assert_same(path: &Path, before: &[u8]) {
+    let after = read_file(path);
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after, before);
 }
 
 fn int_row(local: u64, remote: i64) -> IdRow {
@@ -130,4 +229,9 @@ fn suffix(path: &Path, tail: &str) -> PathBuf {
 #[allow(clippy::disallowed_methods)]
 fn read_file(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap()
+}
+
+#[allow(clippy::disallowed_methods)]
+fn copy_file(from: &Path, to: &Path) {
+    std::fs::copy(from, to).unwrap();
 }
