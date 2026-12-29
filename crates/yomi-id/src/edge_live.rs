@@ -25,19 +25,65 @@ impl<'a, 't> DiskView<'a, 't> {
         self.error.take()
     }
 
-    fn fail<T>(&mut self, err: PersistError) -> Result<T, PersistError> {
-        if self.error.is_none() {
-            self.error = Some(err);
+    fn capture<T>(&mut self, result: Result<T, PersistError>) -> Result<T, PersistError> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                if self.error.is_none() {
+                    self.error = Some(err);
+                }
+                Err(err)
+            }
         }
-        Err(err)
+    }
+
+    fn refuse(&self) -> Result<(), PersistError> {
+        match self.error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn note(&mut self) -> Result<(), PersistError> {
         if self.changes >= JOURNAL_CAP {
-            return self.fail(PersistError::Constraint);
+            return Err(PersistError::Constraint);
         }
         self.changes += 1;
         Ok(())
+    }
+
+    fn resolve_inner<T: Copy>(
+        &mut self,
+        cap: &CodecCap,
+        kind: EntityKind,
+        remote: RemoteId<T>,
+    ) -> Result<BindOutcome<T>, PersistError> {
+        let remote = crate::edge_bind::canonical_remote(self.edge, self.tx, remote)?;
+        crate::edge_bind::hydrate_holder(self.edge, self.tx, kind, &remote)?;
+        let outcome = self.edge.ids.resolve_or_mint(cap, kind, remote);
+        if let BindOutcome::Minted(local) = outcome {
+            self.note()?;
+            let woke = crate::edge_bind::persist_bound(self.edge, self.tx, kind, local.raw())?;
+            self.edge.handed = self.edge.handed.max(self.edge.ids.next_local());
+            self.edge.woke = self.edge.woke.saturating_add(woke);
+        }
+        Ok(outcome)
+    }
+
+    fn bind_inner<T, F>(
+        &mut self,
+        kind: EntityKind,
+        optimistic: LocalId<T>,
+        remote: RemoteId<T>,
+        prefer_visible: F,
+    ) -> Result<BindOutcome<T>, PersistError>
+    where
+        T: Copy,
+        F: Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
+    {
+        self.note()?;
+        self.edge
+            .bind_in_tx(self.tx, kind, optimistic, remote, prefer_visible)
     }
 }
 
@@ -48,25 +94,9 @@ impl IdDecode for DiskView<'_, '_> {
         kind: EntityKind,
         remote: RemoteId<T>,
     ) -> Result<BindOutcome<T>, PersistError> {
-        let remote = match crate::edge_bind::canonical_remote(self.edge, self.tx, remote) {
-            Ok(remote) => remote,
-            Err(err) => return self.fail(err),
-        };
-        if let Err(err) = crate::edge_bind::hydrate_holder(self.edge, self.tx, kind, &remote) {
-            return self.fail(err);
-        }
-        let outcome = self.edge.ids.resolve_or_mint(cap, kind, remote);
-        if let BindOutcome::Minted(local) = outcome {
-            self.note()?;
-            match crate::edge_bind::persist_bound(self.edge, self.tx, kind, local.raw()) {
-                Ok(woke) => {
-                    self.edge.handed = self.edge.handed.max(self.edge.ids.next_local());
-                    self.edge.woke = self.edge.woke.saturating_add(woke);
-                }
-                Err(err) => return self.fail(err),
-            }
-        }
-        Ok(outcome)
+        self.refuse()?;
+        let result = self.resolve_inner(cap, kind, remote);
+        self.capture(result)
     }
 
     fn bind_or_collapse<T, F>(
@@ -81,13 +111,8 @@ impl IdDecode for DiskView<'_, '_> {
         T: Copy,
         F: Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
     {
-        self.note()?;
-        match self
-            .edge
-            .bind_in_tx(self.tx, kind, optimistic, remote, prefer_visible)
-        {
-            Ok(outcome) => Ok(outcome),
-            Err(err) => self.fail(err),
-        }
+        self.refuse()?;
+        let result = self.bind_inner(kind, optimistic, remote, prefer_visible);
+        self.capture(result)
     }
 }

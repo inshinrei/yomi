@@ -174,16 +174,31 @@ fn hydrate_io_error_propagates_and_leaves_the_lease() {
     });
     assert_eq!(err, Err(StorageError::Io));
 
-    let decode_err = yomi_outbox::edge_commit(&mut failing, &mut worker, &mut cold, 13, |body| {
-        body.decode::<ChatCodec>(&70i64.to_le_bytes())?;
-        Ok(())
-    });
-    assert_eq!(decode_err, Err(StorageError::Io));
-
     let after = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
     assert_eq!(after.status, 1);
     assert_eq!(after.attempts, 0);
     assert_eq!(after.lease_gen, lease_gen);
     assert_eq!(after.waiting_kind, None);
     assert_eq!(after.waiting_local, None);
+}
+
+#[test]
+fn decode_io_error_returns_io() {
+    let path = scratch("decode-io");
+    let mut store = migrated(&path);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let chat = edge.mint_local::<()>(CHAT);
+    let mut worker = OutboxWorker::with_defaults();
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.bind_ack::<ChatCodec>(CHAT, chat, &70i64.to_le_bytes(), |id, _| id)?;
+        Ok(())
+    })
+    .unwrap();
+    let mut cold = yomi_outbox::open_edge(&store).unwrap();
+    let mut failing = FailLookup { store: &mut store };
+    let err = yomi_outbox::edge_commit(&mut failing, &mut worker, &mut cold, 13, |body| {
+        body.decode::<ChatCodec>(&70i64.to_le_bytes())?;
+        Ok(())
+    });
+    assert_eq!(err, Err(StorageError::Io));
 }

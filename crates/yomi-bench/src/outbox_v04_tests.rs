@@ -281,6 +281,37 @@ fn decode_collapse_then_resolve_keeps_the_stored_child() {
             .map(|row| row.parent_local),
         Some(winner.raw())
     );
+
+    let path = scratch("decode-child-cold");
+    let mut store = migrated(&path);
+    let mut warm = yomi_outbox::open_edge(&store).unwrap();
+    let winner = warm.mint_local::<()>(CHAT);
+    let dropped = warm.mint_local::<()>(CHAT);
+    let child = warm.mint_local::<()>(MSG);
+    bind(&mut store, &mut worker, &mut warm, CHAT, winner, 10, false).unwrap();
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        (MSG, child, CHAT, dropped.raw(), 3),
+    );
+    let mut cold = yomi_outbox::open_edge(&store).unwrap();
+    let mut raw = [0u8; 24];
+    raw[0..8].copy_from_slice(&dropped.raw().to_le_bytes());
+    raw[8..16].copy_from_slice(&dropped.raw().to_le_bytes());
+    raw[16..24].copy_from_slice(&3i64.to_le_bytes());
+    let payload = yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
+        body.decode::<CollapseThenResolve>(&raw)
+    })
+    .expect("cold collapse then resolve must see the retargeted child");
+    assert_eq!(payload.target().local_raw, child.raw());
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.id_by_local(MSG.0, child.raw()))
+            .unwrap()
+            .map(|row| row.parent_local),
+        Some(winner.raw())
+    );
 }
 
 #[test]
@@ -315,6 +346,27 @@ fn decode_collapse_then_bind_the_dropped_local() {
             .unwrap()
             .is_some()
     );
+
+    let path = scratch("decode-rebind-cold");
+    let mut store = migrated(&path);
+    let mut warm = yomi_outbox::open_edge(&store).unwrap();
+    let winner = warm.mint_local::<()>(CHAT);
+    let dropped = warm.mint_local::<()>(CHAT);
+    bind(&mut store, &mut worker, &mut warm, CHAT, winner, 10, false).unwrap();
+    bind(&mut store, &mut worker, &mut warm, CHAT, dropped, 11, false).unwrap();
+    let mut cold = yomi_outbox::open_edge(&store).unwrap();
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
+        body.decode::<CollapseThenBind>(&dropped.raw().to_le_bytes())?;
+        Ok(())
+    })
+    .expect("cold collapse then bind of the dropped local");
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.alias_winner(CHAT.0, dropped.raw()))
+            .unwrap(),
+        Some(winner.raw())
+    );
+    assert_eq!(cold.ids().canonical(CHAT, dropped).raw(), winner.raw());
 }
 
 #[test]

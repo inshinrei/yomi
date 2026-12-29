@@ -10,36 +10,11 @@ pub(crate) fn persist_outcome<T: Copy>(
 ) -> Result<usize, PersistError> {
     match outcome {
         BindOutcome::Minted(local) => persist_bound(edge, tx, kind, local.raw()),
-        BindOutcome::Existing(local) => {
-            if pair_matches_disk(edge, tx, kind, local.raw())? {
-                Ok(0)
-            } else {
-                persist_bound(edge, tx, kind, local.raw())
-            }
-        }
+        BindOutcome::Existing(local) => persist_bound(edge, tx, kind, local.raw()),
         BindOutcome::Collapsed { winner, dropped } => {
             persist_collapse(edge, tx, kind.0, dropped.raw(), winner.raw())
         }
     }
-}
-
-fn pair_matches_disk(
-    edge: &mut IdEdge,
-    tx: &mut dyn EdgeTx,
-    kind: EntityKind,
-    local: u64,
-) -> Result<bool, PersistError> {
-    let Some(remote) = edge
-        .ids
-        .bound_remote(&edge.cap, kind, LocalId::<()>::from_raw(local))
-    else {
-        return Ok(false);
-    };
-    let mut cols = cols_from_borrowed(&edge.cap, remote)?;
-    if cols.shape == 3 {
-        cols.parent_local = canonical_parent(edge, tx, cols.parent_kind, cols.parent_local)?;
-    }
-    Ok(tx.id_by_local(kind.0, local)?.as_ref() == Some(&cols))
 }
 
 pub(crate) fn persist_collapse(
@@ -230,13 +205,24 @@ fn retarget_children(
             if let Some(holder) = tx.id_by_remote(kind, &next)?
                 && holder != local
             {
+                hydrate_local(edge, tx, EntityKind(kind), holder)?;
                 woke += apply_collapse(edge, tx, kind, local, holder)?;
+                admit(&mut edge.ids, &edge.cap, local)?;
+                admit(&mut edge.ids, &edge.cap, holder)?;
+                if !edge
+                    .ids
+                    .hydrate_alias(&edge.cap, EntityKind(kind), local, holder)
+                {
+                    return Err(PersistError::Constraint);
+                }
+                edge.ids.retarget_scoped(kind, local, holder);
                 queue.push((kind, local, holder));
                 continue;
             }
             let _ = tx.delete_id(kind, local)?;
             tx.insert_id(kind, local, &next)?;
         }
+        edge.ids.retarget_scoped(parent_kind, dropped, winner);
     }
     Ok(woke)
 }

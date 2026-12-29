@@ -333,6 +333,79 @@ fn scoped_grandchild_parent_follows_a_collapsed_child() {
 }
 
 #[test]
+fn cold_scoped_grandchild_parent_follows_a_collapsed_child() {
+    let path = scratch("cold-grandchild");
+    let mut store = migrated(&path);
+    let mut warm = yomi_outbox::open_edge(&store).unwrap();
+    let parent_winner = warm.mint_local::<()>(CHAT);
+    let parent_dropped = warm.mint_local::<()>(CHAT);
+    let child_dropped = warm.mint_local::<()>(MSG);
+    let child_winner = warm.mint_local::<()>(MSG);
+    let grandchild = warm.mint_local::<()>(EntityKind(3));
+    let mut worker = OutboxWorker::with_defaults();
+    bind(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        CHAT,
+        parent_winner,
+        5,
+        false,
+    )
+    .unwrap();
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        (MSG, child_dropped, CHAT, parent_dropped.raw(), 9),
+    );
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        (MSG, child_winner, CHAT, parent_winner.raw(), 9),
+    );
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        (EntityKind(3), grandchild, MSG, child_dropped.raw(), 3),
+    );
+    let mut cold = yomi_outbox::open_edge(&store).unwrap();
+    bind(
+        &mut store,
+        &mut worker,
+        &mut cold,
+        CHAT,
+        parent_dropped,
+        5,
+        true,
+    )
+    .expect("cold collapse must retarget a disk-only child holder");
+    let row = store
+        .read_tx(|rx| rx.id_by_local(EntityKind(3).0, grandchild.raw()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.parent_local, child_winner.raw());
+    assert_eq!(
+        cold.ids().canonical(MSG, child_dropped).raw(),
+        child_winner.raw()
+    );
+    let cap = yomi_id::CodecCap::new();
+    if let Some(remote) = cold.ids().bound_remote(&cap, EntityKind(3), grandchild) {
+        assert_eq!(cap.scoped(&remote).unwrap().1, row.parent_local);
+    }
+    let child = store
+        .read_tx(|rx| rx.id_by_local(MSG.0, child_winner.raw()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.parent_local, parent_winner.raw());
+    if let Some(remote) = cold.ids().bound_remote(&cap, MSG, child_winner) {
+        assert_eq!(cap.scoped(&remote).unwrap().1, child.parent_local);
+    }
+}
+
+#[test]
 fn cold_scoped_bind_persists_the_canonical_parent() {
     let path = scratch("canon-parent");
     let mut store = migrated(&path);
