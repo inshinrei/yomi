@@ -3,8 +3,41 @@
 use std::path::{Path, PathBuf};
 
 use yomi_apple::NativeStore;
-use yomi_id::{BindAsk, BindOutcome, EntityKind, IdEdge, LocalId};
+use yomi_id::{
+    BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKind, IdEdge, IdMap,
+    LocalId,
+};
 use yomi_outbox::{OutboxWaits, OutboxWorker};
+
+struct AckCodec;
+
+impl CodecBoundary for AckCodec {
+    type DomainPayload = ();
+    type WireBytes = ();
+
+    fn encode_outbound(
+        _cap: &CodecCap,
+        _ids: &IdMap,
+        _payload: &Self::DomainPayload,
+    ) -> Result<Self::WireBytes, EncodeWait> {
+        Ok(())
+    }
+
+    fn decode_inbound(
+        cap: &CodecCap,
+        ids: &mut IdMap,
+        raw: &[u8],
+    ) -> Result<Self::DomainPayload, CodecError> {
+        let id = i64::from_le_bytes(raw.try_into().map_err(|_| CodecError::Decode)?);
+        let _ = ids.resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(id));
+        Ok(())
+    }
+
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
+        let id = i64::from_le_bytes(ack.try_into().map_err(|_| CodecError::Decode)?);
+        Ok(cap.remote_i64(id))
+    }
+}
 use yomi_storage::{ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
 
 const CHAT: EntityKind = EntityKind(1);
@@ -16,17 +49,8 @@ fn bind(
     optimistic: LocalId<()>,
     remote: i64,
 ) -> Result<BindOutcome<()>, yomi_storage::StorageError> {
-    let remote = edge.remote_i64(remote);
-    yomi_outbox::edge_commit(store, worker, edge, 12, |edge, tx| {
-        edge.bind_in_tx(
-            tx,
-            BindAsk {
-                kind: CHAT,
-                optimistic,
-                remote,
-                prefer_visible: |_, holder| holder,
-            },
-        )
+    yomi_outbox::edge_commit(store, worker, edge, 12, |body| {
+        body.bind_ack::<AckCodec>(CHAT, optimistic, &remote.to_le_bytes(), |_, holder| holder)
     })
 }
 
@@ -34,7 +58,7 @@ fn bind(
 fn crash_before_commit_leaves_bind_and_map_unapplied() {
     let path = scratch("codec-crash");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let payload = yomi_id::LocalPayload::encode(
         1,
@@ -60,18 +84,15 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
         })
         .unwrap();
     let mut worker = OutboxWorker::with_defaults();
-    let remote = edge.remote_i64::<()>(70);
     store
         .crash_before_commit(|tx| {
             let mut waits = OutboxWaits::new(&mut worker, tx, 12);
-            edge.bind_in_tx(
+            edge.bind_ack_in_tx::<AckCodec, _, _>(
                 &mut waits,
-                BindAsk {
-                    kind: CHAT,
-                    optimistic: chat,
-                    remote,
-                    prefer_visible: |id, _| id,
-                },
+                CHAT,
+                chat,
+                &70i64.to_le_bytes(),
+                |id, _| id,
             )
             .map_err(yomi_storage::persist_err)?;
             Ok(())
@@ -94,21 +115,12 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
 fn persist_rollback_leaves_memory_and_storage_unbound() {
     let path = scratch("codec-rollback");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
-    let remote = edge.remote_i64::<()>(70);
     let err: Result<(), yomi_storage::StorageError> =
-        yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 10, |edge, tx| {
-            edge.bind_in_tx(
-                tx,
-                BindAsk {
-                    kind: CHAT,
-                    optimistic: chat,
-                    remote,
-                    prefer_visible: |id, _| id,
-                },
-            )?;
+        yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 10, |body| {
+            body.bind_ack::<AckCodec>(CHAT, chat, &70i64.to_le_bytes(), |id, _| id)?;
             Err(yomi_id::PersistError::Constraint)
         });
     assert!(err.is_err());
@@ -126,11 +138,11 @@ fn persist_rollback_leaves_memory_and_storage_unbound() {
 fn cold_bind_collapses_when_remote_is_only_on_disk() {
     let path = scratch("codec-cold-bind");
     let mut store = migrated(&path);
-    let mut warm = IdEdge::new();
+    let mut warm = IdEdge::open(0);
     let holder = warm.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
     bind(&mut store, &mut worker, &mut warm, holder, 5).unwrap();
-    let mut cold = IdEdge::new();
+    let mut cold = IdEdge::open(0);
     store
         .write_tx(|tx| {
             let mut waits = OutboxWaits::new(&mut worker, tx, 11);
@@ -158,27 +170,29 @@ fn cold_bind_collapses_when_remote_is_only_on_disk() {
 fn cold_resolve_or_mint_reuses_the_persisted_holder() {
     let path = scratch("codec-cold-resolve");
     let mut store = migrated(&path);
-    let mut warm = IdEdge::new();
+    let mut warm = IdEdge::open(0);
     let holder = warm.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
     bind(&mut store, &mut worker, &mut warm, holder, 9).unwrap();
-    let mut cold = IdEdge::new();
-    let remote = cold.remote_i64::<()>(9);
-    let outcome = store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(&mut worker, tx, 11);
-            cold.resolve_in_tx(&mut waits, CHAT, remote)
-                .map_err(yomi_storage::persist_err)
-        })
-        .unwrap();
-    assert_eq!(outcome, BindOutcome::Existing(holder));
+    let mut cold = IdEdge::open(0);
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 11, |body| {
+        body.decode::<AckCodec>(&9i64.to_le_bytes())?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        cold.ids()
+            .require_remote(&CodecCap::new(), CHAT, holder)
+            .is_ok()
+    );
+    let _ = holder;
 }
 
 #[test]
 fn restart_does_not_reissue_persisted_locals() {
     let path = scratch("codec-high-water");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let payload = yomi_id::LocalPayload::encode(
         1,
@@ -207,7 +221,7 @@ fn restart_does_not_reissue_persisted_locals() {
     let mut store = migrated(&path);
     let high = store.read_tx(|rx| rx.id_high_water()).unwrap();
     assert!(high >= chat.raw());
-    let mut cold = IdEdge::new();
+    let mut cold = IdEdge::open(0);
     let mut worker = OutboxWorker::with_defaults();
     store
         .write_tx(|tx| {
@@ -223,7 +237,7 @@ fn restart_does_not_reissue_persisted_locals() {
 fn unissued_bind_is_an_error() {
     let path = scratch("codec-unissued");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let ghost = LocalId::<()>::from_raw(9);
     let mut worker = OutboxWorker::with_defaults();
     let err = bind(&mut store, &mut worker, &mut edge, ghost, 1);

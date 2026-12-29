@@ -61,9 +61,9 @@ fn backoff_and_failure_decision_allocate_nothing() {
         let offline = failure_decision(cfg, state, true, false, None, 11, 0);
         assert_eq!(offline.status, 0);
         assert_eq!(offline.attempts, 0);
-        let park = park_decision(1, 1, target, false, 11);
+        let park = park_decision(1, 1, target, false);
         assert_eq!(park.waiting_local, Some(9));
-        let requeue = park_decision(1, 1, target, true, 11);
+        let requeue = park_decision(1, 1, target, true);
         assert_eq!(requeue.waiting_kind, None);
     }
     drop(guard);

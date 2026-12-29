@@ -235,7 +235,9 @@ impl StoragePort for WebStore {
         };
         in_tx(conn, BEGIN_IMMEDIATE, || {
             let mut writer = Writer::prepare(conn)?;
-            body(&mut writer)
+            let result = body(&mut writer)?;
+            writer.flush_high()?;
+            Ok(result)
         })
     }
 

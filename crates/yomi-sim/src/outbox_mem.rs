@@ -199,7 +199,9 @@ impl yomi_storage::IdWrite for MemOutbox {
     }
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
-        self.high = self.high.max(local);
+        if local > self.high {
+            self.high = local;
+        }
         Ok(())
     }
 
@@ -237,7 +239,10 @@ impl yomi_storage::IdWrite for MemOutbox {
             {
                 row.waiting_local = Some(winner);
             }
-            if let Some(next) =
+            if yomi_storage::holds_claim_bytes(row.status) {
+                continue;
+            }
+            if let yomi_storage::PayloadRewrite::Bytes(next) =
                 yomi_storage::rewrite_payload(&row.payload, kind, dropped, winner, keep)?
             {
                 row.payload = next;
@@ -247,16 +252,24 @@ impl yomi_storage::IdWrite for MemOutbox {
     }
 
     fn evict_alias(&mut self) -> Result<(), StorageError> {
-        if self.aliases.len() as u64 <= yomi_storage::ALIAS_RETENTION {
+        let mut count = self.aliases.len() as u64;
+        if count <= yomi_storage::ALIAS_RETENTION {
             return Ok(());
         }
-        let Some(oldest) = self.aliases.iter().min_by_key(|alias| alias.3).copied() else {
-            return Ok(());
-        };
-        if self.alias_pinned(oldest.0, oldest.1)? {
-            return Ok(());
+        let mut ordered = self.aliases.clone();
+        ordered.sort_by_key(|alias| alias.3);
+        let mut drop = Vec::new();
+        for alias in ordered {
+            if count <= yomi_storage::ALIAS_RETENTION {
+                break;
+            }
+            if self.alias_pinned(alias.0, alias.1)? {
+                continue;
+            }
+            drop.push(alias.3);
+            count -= 1;
         }
-        self.aliases.retain(|alias| alias.3 != oldest.3);
+        self.aliases.retain(|alias| !drop.contains(&alias.3));
         Ok(())
     }
 }
@@ -264,6 +277,9 @@ impl yomi_storage::IdWrite for MemOutbox {
 impl MemOutbox {
     fn alias_pinned(&self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
         for row in &self.rows {
+            if !yomi_storage::pins_alias(row.status) {
+                continue;
+            }
             if row.target_kind == kind && row.target_local == dropped {
                 return Ok(true);
             }

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use yomi_apple::NativeStore;
 use yomi_id::{
-    BindAsk, CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKey, EntityKind, IdEdge, IdMap,
-    LocalId, LocalPayload,
+    CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKey, EntityKind, IdEdge, IdMap, LocalId,
+    LocalPayload,
 };
 use yomi_outbox::{OutboxWaits, OutboxWorker};
 use yomi_storage::{ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
@@ -43,6 +43,10 @@ impl CodecBoundary for StuckCodec {
         let (op, target, keys) = LocalPayload::decode(raw)?;
         LocalPayload::encode(op, target, &keys)
     }
+
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
+        ack_remote(cap, ack)
+    }
 }
 
 struct BindOnDecode;
@@ -66,38 +70,62 @@ impl CodecBoundary for BindOnDecode {
     fn decode_inbound(
         cap: &CodecCap,
         ids: &mut IdMap,
-        _raw: &[u8],
+        raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
-        let local = LocalId::<()>::from_raw(1);
-        let _ = ids.bind_or_collapse(cap, CHAT, local, cap.remote_i64(44), |id, _| id);
+        if raw.len() == 8 {
+            let remote = i64::from_le_bytes(raw.try_into().unwrap());
+            let _ = ids.resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(remote));
+        } else {
+            let local = LocalId::<()>::from_raw(1);
+            let _ = ids.bind_or_collapse(cap, CHAT, local, cap.remote_i64(44), |id, _| id);
+        }
         LocalPayload::encode(1, key(CHAT, 1), &[])
     }
+
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
+        ack_remote(cap, ack)
+    }
+}
+
+fn ack_remote<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
+    if ack.len() == 8 {
+        let id = i64::from_le_bytes(ack.try_into().map_err(|_| CodecError::Decode)?);
+        return Ok(cap.remote_i64(id));
+    }
+    if ack.len() == 19 && ack[0] == 3 {
+        let parent_kind = EntityKind(u16::from_le_bytes(ack[1..3].try_into().unwrap()));
+        let parent_local = u64::from_le_bytes(ack[3..11].try_into().unwrap());
+        let id = i64::from_le_bytes(ack[11..19].try_into().unwrap());
+        return Ok(cap.remote_scoped(parent_kind, parent_local, id));
+    }
+    Err(CodecError::Decode)
+}
+
+fn ack_i64(id: i64) -> [u8; 8] {
+    id.to_le_bytes()
+}
+
+fn ack_scoped(parent_kind: EntityKind, parent_local: u64, id: i64) -> [u8; 19] {
+    let mut ack = [0u8; 19];
+    ack[0] = 3;
+    ack[1..3].copy_from_slice(&parent_kind.0.to_le_bytes());
+    ack[3..11].copy_from_slice(&parent_local.to_le_bytes());
+    ack[11..19].copy_from_slice(&id.to_le_bytes());
+    ack
 }
 
 #[test]
 fn hydrated_dep_that_stays_pending_is_a_constraint() {
     let path = scratch("stuck");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
-    let remote = edge.remote_i64::<()>(7);
-    store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(&mut worker, tx, 10);
-            edge.bind_in_tx(
-                &mut waits,
-                BindAsk {
-                    kind: CHAT,
-                    optimistic: chat,
-                    remote,
-                    prefer_visible: |id, _| id,
-                },
-            )
-            .map_err(yomi_storage::persist_err)?;
-            Ok(())
-        })
-        .unwrap();
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 10, |body| {
+        body.bind_ack::<StuckCodec>(CHAT, chat, &ack_i64(7), |id, _| id)?;
+        Ok(())
+    })
+    .unwrap();
     let payload = LocalPayload::encode(2, key(MSG, 1), &[key(CHAT, chat.raw())]).unwrap();
     let seq = store
         .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(MSG, 1), 2, &payload, 11))
@@ -116,7 +144,7 @@ fn hydrated_dep_that_stays_pending_is_a_constraint() {
 fn claimed_row_keeps_req_id_after_collapse_and_eviction() {
     let path = scratch("req-id");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let winner = edge.mint_local::<()>(CHAT);
     let dropped = edge.mint_local::<()>(CHAT);
     let payload = LocalPayload::encode(1, key(CHAT, dropped.raw()), &[]).unwrap();
@@ -190,7 +218,7 @@ fn v4_payload_key_raises_high_water() {
 fn queued_payload_encodes_after_its_alias_is_evicted() {
     let path = scratch("alias-age");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let winner = edge.mint_local::<()>(CHAT);
     let dropped = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
@@ -225,7 +253,7 @@ fn queued_payload_encodes_after_its_alias_is_evicted() {
     let (_, _, keys) = LocalPayload::decode(&row.payload).unwrap();
     assert_eq!(keys, [key(CHAT, winner.raw())]);
     let stored = LocalPayload::encode(2, key(MSG, 1), &keys).unwrap();
-    let mut cold = IdEdge::new();
+    let mut cold = IdEdge::open(0);
     let encoded = store
         .write_tx(|tx| {
             let claimed = worker.claim_next(tx, 12, true)?.unwrap();
@@ -241,7 +269,7 @@ fn queued_payload_encodes_after_its_alias_is_evicted() {
 fn restart_keeps_an_unbound_local_for_ack_and_inbound_resolve() {
     let path = scratch("unbound-restart");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let payload = LocalPayload::encode(1, key(CHAT, chat.raw()), &[]).unwrap();
     store
@@ -249,40 +277,19 @@ fn restart_keeps_an_unbound_local_for_ack_and_inbound_resolve() {
         .unwrap();
     store.quiesce(1_000).unwrap();
     let mut store = migrated(&path);
-    let mut cold = IdEdge::new();
+    let mut cold = IdEdge::open(0);
     let mut worker = OutboxWorker::with_defaults();
-    let remote = cold.remote_i64::<()>(70);
-    store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(&mut worker, tx, 11);
-            cold.restore(&mut waits)
-                .map_err(yomi_storage::persist_err)?;
-            let outcome = cold
-                .bind_in_tx(
-                    &mut waits,
-                    BindAsk {
-                        kind: CHAT,
-                        optimistic: chat,
-                        remote,
-                        prefer_visible: |id, _| id,
-                    },
-                )
-                .map_err(yomi_storage::persist_err)?;
-            assert_eq!(outcome, yomi_id::BindOutcome::Existing(chat));
-            Ok(())
-        })
-        .unwrap();
-    let mut inbound = IdEdge::new();
-    let remote = inbound.remote_i64::<()>(70);
-    let outcome = store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(&mut worker, tx, 12);
-            inbound
-                .resolve_in_tx(&mut waits, CHAT, remote)
-                .map_err(yomi_storage::persist_err)
-        })
-        .unwrap();
+    let outcome = yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 11, |body| {
+        body.bind_ack::<BindOnDecode>(CHAT, chat, &ack_i64(70), |id, _| id)
+    })
+    .unwrap();
     assert_eq!(outcome, yomi_id::BindOutcome::Existing(chat));
+    let mut inbound = IdEdge::open(0);
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut inbound, 12, |body| {
+        body.decode::<BindOnDecode>(&ack_i64(70))?;
+        Ok(())
+    })
+    .unwrap();
     let next = inbound.mint_local::<()>(CHAT);
     assert!(next.raw() > chat.raw());
 }
@@ -291,7 +298,7 @@ fn restart_keeps_an_unbound_local_for_ack_and_inbound_resolve() {
 fn decode_inbound_persists_and_wakes_in_the_same_tx() {
     let path = scratch("decode-wake");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let payload = LocalPayload::encode(2, key(MSG, 1), &[key(CHAT, chat.raw())]).unwrap();
     let seq = store
@@ -301,12 +308,12 @@ fn decode_inbound_persists_and_wakes_in_the_same_tx() {
     store
         .write_tx(|tx| {
             let claimed = worker.claim_next(tx, 11, true)?.unwrap();
-            worker.park_waiting_remote(tx, seq, claimed.2, key(CHAT, chat.raw()), 11)?;
+            worker.park_waiting_remote(tx, seq, claimed.2, key(CHAT, chat.raw()))?;
             Ok(())
         })
         .unwrap();
-    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |edge, tx| {
-        edge.decode_in_tx::<BindOnDecode>(tx, b"x")?;
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.decode::<BindOnDecode>(b"x")?;
         Ok(())
     })
     .unwrap();
@@ -330,31 +337,17 @@ fn decode_inbound_persists_and_wakes_in_the_same_tx() {
 fn scoped_child_parent_survives_reopen() {
     let path = scratch("scoped");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let winner = edge.mint_local::<()>(CHAT);
     let dropped = edge.mint_local::<()>(CHAT);
     let child = edge.mint_local::<()>(MSG);
     let mut worker = OutboxWorker::with_defaults();
     bind(&mut store, &mut worker, &mut edge, winner, 5, false);
-    let child_remote = edge.remote_scoped::<()>(CHAT, dropped.raw(), 9);
-    store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(&mut worker, tx, 11);
-            edge.restore(&mut waits)
-                .map_err(yomi_storage::persist_err)?;
-            edge.bind_in_tx(
-                &mut waits,
-                BindAsk {
-                    kind: MSG,
-                    optimistic: child,
-                    remote: child_remote,
-                    prefer_visible: |id, _| id,
-                },
-            )
-            .map_err(yomi_storage::persist_err)?;
-            Ok(())
-        })
-        .unwrap();
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 11, |body| {
+        body.bind_ack::<BindOnDecode>(MSG, child, &ack_scoped(CHAT, dropped.raw(), 9), |id, _| id)?;
+        Ok(())
+    })
+    .unwrap();
     bind(&mut store, &mut worker, &mut edge, dropped, 5, true);
     store.quiesce(1_000).unwrap();
     let store = migrated(&path);
@@ -373,27 +366,15 @@ fn bind(
     remote: i64,
     prefer_holder: bool,
 ) {
-    let remote = edge.remote_i64(remote);
-    store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(worker, tx, 12);
-            edge.bind_in_tx(
-                &mut waits,
-                BindAsk {
-                    kind: CHAT,
-                    optimistic,
-                    remote,
-                    prefer_visible: if prefer_holder {
-                        |_, holder| holder
-                    } else {
-                        |id, _| id
-                    },
-                },
-            )
-            .map_err(yomi_storage::persist_err)?;
-            Ok(())
-        })
-        .unwrap();
+    yomi_outbox::edge_commit(store, worker, edge, 12, |body| {
+        if prefer_holder {
+            body.bind_ack::<BindOnDecode>(CHAT, optimistic, &ack_i64(remote), |_, holder| holder)?;
+        } else {
+            body.bind_ack::<BindOnDecode>(CHAT, optimistic, &ack_i64(remote), |id, _| id)?;
+        }
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn migrated(path: &Path) -> NativeStore {

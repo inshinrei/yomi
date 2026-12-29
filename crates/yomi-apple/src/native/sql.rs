@@ -204,10 +204,17 @@ pub(crate) struct Writer<'conn> {
     delete: CachedStatement<'conn>,
     domain: Option<DomainWrite<'conn>>,
     outbox: Option<OutboxWrite<'conn>>,
+    high: u64,
+    pending: u64,
+    mark: bool,
 }
 
 impl<'conn> Writer<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
+        let (mark, high) = match fetch_high_water(conn) {
+            Ok(high) => (true, high),
+            Err(_) => (false, 0),
+        };
         Ok(Self {
             conn,
             local: conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?,
@@ -216,7 +223,23 @@ impl<'conn> Writer<'conn> {
             delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
             domain: None,
             outbox: None,
+            high,
+            pending: high,
+            mark,
         })
+    }
+
+    pub(crate) fn flush_high(&mut self) -> Result<(), StorageError> {
+        if !self.mark || self.pending <= self.high {
+            return Ok(());
+        }
+        self.conn
+            .prepare_cached(NOTE_HIGH_WATER_SQL)
+            .map_err(map_err)?
+            .execute(params![put_u64(self.pending)])
+            .map_err(map_err)?;
+        self.high = self.pending;
+        Ok(())
     }
 
     pub(crate) fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
@@ -312,7 +335,7 @@ impl IdWrite for Writer<'_> {
     }
 
     fn id_high_water(&mut self) -> Result<u64, StorageError> {
-        fetch_high_water(self.conn)
+        Ok(self.high.max(self.pending))
     }
 
     fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
@@ -329,18 +352,9 @@ impl IdWrite for Writer<'_> {
     }
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(map_row_err)?;
-        if version < 5 {
-            return Ok(());
+        if self.mark && local > self.pending {
+            self.pending = local;
         }
-        self.conn
-            .prepare_cached(NOTE_HIGH_WATER_SQL)
-            .map_err(map_err)?
-            .execute(params![put_u64(local)])
-            .map_err(map_err)?;
         Ok(())
     }
 

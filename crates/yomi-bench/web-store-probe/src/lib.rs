@@ -3,6 +3,7 @@
 mod blob;
 #[cfg(feature = "encryption-sqlite3mc")]
 mod cipher;
+mod codec;
 
 use std::cell::RefCell;
 
@@ -11,6 +12,8 @@ use yomi_storage::{
     DurabilityMode, ID_MIGRATIONS, IdRow, RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
 };
 use yomi_web::{Intent, OpenRequest, ProfileId, WebStore};
+
+use codec::ProbeCodec;
 
 const P99_LIMIT_MS: f64 = 12.0;
 // Sahpool's first slot flushes sit outside the timed window. The 12 ms
@@ -168,13 +171,13 @@ async fn outbox_line() -> Result<(), String> {
         _ => return Err("fail outbox row missing".to_string()),
     }
     let mut worker = yomi_outbox::OutboxWorker::with_defaults();
-    let mut edge = yomi_id::IdEdge::new();
+    let mut edge = yomi_id::IdEdge::open(0);
     store
         .write_tx(|tx| {
             let claimed = worker
                 .claim_next(tx, 11, true)?
                 .ok_or(yomi_storage::StorageError::Constraint)?;
-            worker.park_waiting_remote(tx, seq, claimed.2, dep, 11)?;
+            worker.park_waiting_remote(tx, seq, claimed.2, dep)?;
             Ok(())
         })
         .map_err(|err| format!("fail outbox wait {err:?}"))?;
@@ -188,17 +191,12 @@ async fn outbox_line() -> Result<(), String> {
     store
         .write_tx(|tx| {
             let mut waits = yomi_outbox::OutboxWaits::new(&mut worker, tx, 12);
-            edge.restore(&mut waits)
-                .map_err(yomi_storage::persist_err)?;
-            let remote = edge.remote_i64::<()>(80);
-            edge.bind_in_tx(
+            edge.bind_ack_in_tx::<ProbeCodec, _, _>(
                 &mut waits,
-                yomi_id::BindAsk {
-                    kind: dep.kind,
-                    optimistic: yomi_id::LocalId::<()>::from_raw(8),
-                    remote,
-                    prefer_visible: |id, _| id,
-                },
+                dep.kind,
+                yomi_id::LocalId::<()>::from_raw(8),
+                &80i64.to_le_bytes(),
+                |id, _| id,
             )
             .map_err(yomi_storage::persist_err)?;
             Ok(())

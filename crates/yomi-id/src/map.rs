@@ -307,6 +307,12 @@ impl IdMap {
             .store(true, Ordering::Relaxed);
     }
 
+    pub(crate) fn drop_pair(&mut self, kind: u16, local: u64) {
+        if let Some(index) = self.find_local(kind, local) {
+            self.detach(index);
+        }
+    }
+
     pub(crate) fn rebind(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
         self.forget_cold(kind, local, &remote);
         if let Some(index) = self.find_local(kind, local) {

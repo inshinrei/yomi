@@ -91,7 +91,6 @@ fn encrypted_park_and_wake_round_trip() {
                     kind: yomi_id::EntityKind(1),
                     local_raw: 9,
                 },
-                11,
             )?;
             tx.insert_id(&yomi_storage::IdRow {
                 kind: 1,

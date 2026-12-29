@@ -10,7 +10,7 @@ mod waits;
 mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
-pub use drive::{abort_edge, edge_commit};
+pub use drive::{EdgeBody, abort_edge, edge_commit};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
 pub use waits::OutboxWaits;
 pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
@@ -66,22 +66,48 @@ impl OutboxWorker {
         now_ms: u64,
     ) -> Result<u64, StorageError> {
         Self::check_enqueue(target, op_kind, payload)?;
-        let target = canonical_key(tx, target)?;
-        let (_, _, keys) =
-            Payload::decode(payload.as_bytes()).map_err(|_| StorageError::Constraint)?;
-        let mut canon = alloc::vec::Vec::new();
-        for key in keys {
-            canon.push(canonical_key(tx, key)?);
-            tx.note_local(key.local_raw)?;
+        let canon_target = canonical_key(tx, target)?;
+        let mut changed = canon_target != target;
+        let mut high = target.local_raw.max(canon_target.local_raw);
+        let mut walk_err = None;
+        Payload::walk(payload.as_bytes(), |key| {
+            high = high.max(key.local_raw);
+            match canonical_key(tx, key) {
+                Ok(canon) if canon != key => changed = true,
+                Ok(_) => {}
+                Err(err) => walk_err = Some(err),
+            }
+        })
+        .map_err(|_| StorageError::Constraint)?;
+        if let Some(err) = walk_err {
+            return Err(err);
         }
-        tx.note_local(target.local_raw)?;
-        let payload =
-            Payload::encode(op_kind, target, &canon).map_err(|_| StorageError::Constraint)?;
+        tx.note_local(high)?;
+        if !changed {
+            return tx.insert_outbox(&OutboxInsert {
+                target_kind: canon_target.kind.0,
+                target_local: canon_target.local_raw,
+                op_kind,
+                payload: payload.as_bytes(),
+                now_ms,
+            });
+        }
+        let mut canon = alloc::vec::Vec::new();
+        Payload::walk(payload.as_bytes(), |key| {
+            canon.push(key);
+        })
+        .map_err(|_| StorageError::Constraint)?;
+        let mut next = alloc::vec::Vec::with_capacity(canon.len());
+        for key in canon {
+            next.push(canonical_key(tx, key)?);
+        }
+        let rewritten =
+            Payload::encode(op_kind, canon_target, &next).map_err(|_| StorageError::Constraint)?;
         tx.insert_outbox(&OutboxInsert {
-            target_kind: target.kind.0,
-            target_local: target.local_raw,
+            target_kind: canon_target.kind.0,
+            target_local: canon_target.local_raw,
             op_kind,
-            payload: payload.as_bytes(),
+            payload: rewritten.as_bytes(),
             now_ms,
         })
     }

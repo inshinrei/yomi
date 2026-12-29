@@ -118,15 +118,13 @@ fn alias_ord_plans_use_the_ord_index() {
 }
 
 #[test]
-fn scoped_parent_update_searches_the_parent_index() {
+fn scoped_children_search_the_parent_index() {
     let path = scratch("parent-plan");
     let store = migrated(&path);
-    let plan = explain(&store, yomi_storage::RETARGET_PARENT_SQL);
-    assert!(plan.contains("SEARCH"), "{plan}");
-    assert!(plan.contains("id_map_parent"), "{plan}");
-    assert!(!plan.contains("SCAN id_map"), "{plan}");
     let kids = explain(&store, yomi_storage::SCOPED_CHILDREN_SQL);
+    assert!(kids.contains("SEARCH"), "{kids}");
     assert!(kids.contains("id_map_parent"), "{kids}");
+    assert!(!kids.contains("SCAN id_map"), "{kids}");
 }
 
 #[test]
@@ -141,53 +139,67 @@ fn alias_rejects_dropped_equal_to_winner() {
 fn alias_retention_keeps_a_parked_dropped_key() {
     let path = scratch("alias-retain");
     let mut store = migrated(&path);
+    let mut edge = yomi_id::IdEdge::open(0);
+    let dropped = edge.mint_local::<()>(yomi_id::EntityKind(1));
+    let winner = edge.mint_local::<()>(yomi_id::EntityKind(1));
+    let payload = LocalPayload::encode(1, key(1, dropped.raw()), &[]).unwrap();
     let seq = store
-        .write_tx(|tx| {
-            tx.insert_outbox(&OutboxInsert {
-                target_kind: 1,
-                target_local: 1,
-                op_kind: 1,
-                payload: payload_bytes().as_slice(),
-                now_ms: 11,
-            })
-        })
+        .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(1, dropped.raw()), 1, &payload, 11))
         .unwrap();
     let mut worker = OutboxWorker::with_defaults();
     store
         .write_tx(|tx| {
             let claimed = worker.claim_next(tx, 11, true)?.unwrap();
-            worker.park_waiting_remote(tx, seq, claimed.2, key(1, 1), 11)?;
-            let mut dropped = 1u64;
-            while dropped <= 1_025 {
-                tx.insert_alias(1, dropped, dropped + 50_000)?;
-                dropped += 1;
-            }
+            worker.park_waiting_remote(tx, seq, claimed.2, key(1, dropped.raw()))?;
             Ok(())
         })
         .unwrap();
-    store
-        .write_tx(|tx| {
-            tx.insert_id(&int_row(1, 50_002, 2))?;
-            tx.insert_alias(1, 2, 50_002)?;
-            tx.retarget_alias(1, 2, 50_002)?;
-            tx.rewrite_outbox_local(1, 1, 50_001)?;
-            let _ = worker.on_remote_bound(tx, key(1, 50_001), 12)?;
-            let mut spins = 0u32;
-            while tx.alias_count()? > yomi_storage::ALIAS_RETENTION && spins < 8 {
-                tx.evict_alias()?;
-                spins += 1;
-            }
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.bind_ack::<yomi_id::IntAckCodec>(
+            yomi_id::EntityKind(1),
+            winner,
+            &5i64.to_le_bytes(),
+            |id, _| id,
+        )?;
+        body.bind_ack::<yomi_id::IntAckCodec>(
+            yomi_id::EntityKind(1),
+            dropped,
+            &5i64.to_le_bytes(),
+            |_, holder| holder,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    for n in 0..1_100u64 {
+        let optimistic = edge.mint_local::<()>(yomi_id::EntityKind(3));
+        let holder = edge.mint_local::<()>(yomi_id::EntityKind(3));
+        yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 13, |body| {
+            body.bind_ack::<yomi_id::IntAckCodec>(
+                yomi_id::EntityKind(3),
+                holder,
+                &(10_000 + n as i64).to_le_bytes(),
+                |id, _| id,
+            )?;
+            body.bind_ack::<yomi_id::IntAckCodec>(
+                yomi_id::EntityKind(3),
+                optimistic,
+                &(10_000 + n as i64).to_le_bytes(),
+                |_, holder| holder,
+            )?;
             Ok(())
         })
         .unwrap();
+    }
+    let count = store.write_tx(|tx| tx.alias_count()).unwrap();
+    assert!(count <= yomi_storage::ALIAS_RETENTION, "{count}");
     let state = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
     assert_eq!(state.status, 0);
     assert_eq!(state.waiting_local, None);
     let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
-    assert_eq!(row.target_local, 1);
+    assert_eq!(row.target_local, dropped.raw());
     assert_eq!(
         yomi_id::LocalId::<()>::from_raw(row.target_local).to_req_id(),
-        "1"
+        dropped.raw().to_string()
     );
 }
 
@@ -210,7 +222,7 @@ fn quiesce_after_park_and_wake_releases_fcntl_locks() {
     store
         .write_tx(|tx| {
             let claimed = worker.claim_next(tx, 11, true)?.unwrap();
-            worker.park_waiting_remote(tx, seq, claimed.2, key(1, 9), 11)?;
+            worker.park_waiting_remote(tx, seq, claimed.2, key(1, 9))?;
             tx.insert_id(&int_row(1, 9, 90))?;
             worker.on_remote_bound(tx, key(1, 9), 12)?;
             Ok(())

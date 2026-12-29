@@ -51,21 +51,17 @@ fn persist_and_wake(
     row: &IdRow,
     now_ms: u64,
 ) -> Result<(), yomi_storage::StorageError> {
-    let mut edge = yomi_id::IdEdge::new();
+    let mut edge = yomi_id::IdEdge::open(tx.id_high_water()?);
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
-    edge.restore(&mut waits)
-        .map_err(yomi_storage::persist_err)?;
-    let remote = edge.remote_i64::<()>(row.remote_int);
-    edge.bind_in_tx(
+    edge.bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
         &mut waits,
-        yomi_id::BindAsk {
-            kind: EntityKind(row.kind),
-            optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
-            remote,
-            prefer_visible: |id, _| id,
-        },
+        EntityKind(row.kind),
+        yomi_id::LocalId::<()>::from_raw(row.local),
+        &row.remote_int.to_le_bytes(),
+        |id, _| id,
     )
     .map_err(yomi_storage::persist_err)?;
+    let _ = edge.take_woke();
     Ok(())
 }
 
@@ -76,32 +72,25 @@ fn persist_collapse(
     dropped: EntityKey,
     now_ms: u64,
 ) -> Result<usize, yomi_storage::StorageError> {
-    let mut edge = yomi_id::IdEdge::new();
+    let mut edge = yomi_id::IdEdge::open(tx.id_high_water()?);
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
-    edge.restore(&mut waits)
-        .map_err(yomi_storage::persist_err)?;
-    let remote = edge.remote_i64::<()>(winner.remote_int);
-    edge.bind_in_tx(
+    edge.bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
         &mut waits,
-        yomi_id::BindAsk {
-            kind: EntityKind(winner.kind),
-            optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
-            remote: remote.clone(),
-            prefer_visible: |id, _| id,
-        },
+        EntityKind(winner.kind),
+        yomi_id::LocalId::<()>::from_raw(winner.local),
+        &winner.remote_int.to_le_bytes(),
+        |id, _| id,
     )
     .map_err(yomi_storage::persist_err)?;
-    edge.bind_in_tx(
+    edge.bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
         &mut waits,
-        yomi_id::BindAsk {
-            kind: dropped.kind,
-            optimistic: yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
-            remote,
-            prefer_visible: |_, holder| holder,
-        },
+        dropped.kind,
+        yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
+        &winner.remote_int.to_le_bytes(),
+        |_, holder| holder,
     )
     .map_err(yomi_storage::persist_err)?;
-    Ok(2)
+    Ok(edge.take_woke())
 }
 
 fn state(store: &NativeStore, seq: u64) -> yomi_storage::OutboxState {
@@ -132,7 +121,7 @@ fn sqlite_create_chat_then_message_parks_until_bind() {
     assert_eq!(send_seq, send);
     store
         .write_tx(|tx| {
-            worker.park_waiting_remote(tx, send, send_gen, key(1, chat), 11)?;
+            worker.park_waiting_remote(tx, send, send_gen, key(1, chat))?;
             Ok(())
         })
         .unwrap();
@@ -166,7 +155,7 @@ fn sqlite_lost_wakeup_requeues_when_dep_is_already_bound() {
         .write_tx(|tx| tx.insert_id(&int_row(1, 9, 90)))
         .unwrap();
     let outcome = store
-        .write_tx(|tx| worker.park_waiting_remote(tx, seq, lease_gen, key(1, 9), 10))
+        .write_tx(|tx| worker.park_waiting_remote(tx, seq, lease_gen, key(1, 9)))
         .unwrap();
     assert_eq!(outcome, LeaseOutcome::Applied);
     let row = state(&store, seq);
@@ -185,7 +174,7 @@ fn sqlite_stale_park_changes_zero_rows() {
     let mut second = OutboxWorker::with_defaults();
     let (_, lease_gen2) = claim(&mut store, &mut second, 30_000);
     let outcome = store
-        .write_tx(|tx| first.park_waiting_remote(tx, seq, lease_gen1, key(1, 9), 30_000))
+        .write_tx(|tx| first.park_waiting_remote(tx, seq, lease_gen1, key(1, 9)))
         .unwrap();
     assert_eq!(outcome, LeaseOutcome::Stale);
     let row = state(&store, seq);
@@ -203,14 +192,14 @@ fn sqlite_collapse_wakes_dropped_and_winner_waiters() {
     let (_, dropped_gen) = claim(&mut store, &mut worker, 11);
     store
         .write_tx(|tx| {
-            worker.park_waiting_remote(tx, dropped, dropped_gen, key(1, 4), 11)?;
+            worker.park_waiting_remote(tx, dropped, dropped_gen, key(1, 4))?;
             Ok(())
         })
         .unwrap();
     let (_, winner_gen) = claim(&mut store, &mut worker, 11);
     store
         .write_tx(|tx| {
-            worker.park_waiting_remote(tx, winner_wait, winner_gen, key(1, 5), 11)?;
+            worker.park_waiting_remote(tx, winner_wait, winner_gen, key(1, 5))?;
             Ok(())
         })
         .unwrap();
@@ -231,7 +220,7 @@ fn sqlite_crash_before_commit_keeps_bind_and_wake_together() {
     let (_, lease_gen) = claim(&mut store, &mut worker, 10);
     store
         .write_tx(|tx| {
-            worker.park_waiting_remote(tx, seq, lease_gen, key(1, 9), 10)?;
+            worker.park_waiting_remote(tx, seq, lease_gen, key(1, 9))?;
             Ok(())
         })
         .unwrap();
@@ -255,7 +244,7 @@ fn sqlite_committed_bind_wakes_the_parked_row() {
     let (_, lease_gen) = claim(&mut store, &mut worker, 10);
     store
         .write_tx(|tx| {
-            worker.park_waiting_remote(tx, seq, lease_gen, key(1, 9), 10)?;
+            worker.park_waiting_remote(tx, seq, lease_gen, key(1, 9))?;
             Ok(())
         })
         .unwrap();

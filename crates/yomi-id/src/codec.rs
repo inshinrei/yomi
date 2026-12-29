@@ -26,6 +26,40 @@ pub trait CodecBoundary {
         ids: &mut IdMap,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError>;
+
+    /// Ack bytes to a remote. Only a codec holding [`CodecCap`] builds `RemoteId`.
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<crate::RemoteId<T>, CodecError>;
+}
+
+/// Codec whose ack is a little-endian `i64` remote.
+pub struct IntAckCodec;
+
+impl CodecBoundary for IntAckCodec {
+    type DomainPayload = ();
+    type WireBytes = ();
+
+    fn encode_outbound(
+        _cap: &CodecCap,
+        _ids: &IdMap,
+        _payload: &Self::DomainPayload,
+    ) -> Result<Self::WireBytes, EncodeWait> {
+        Ok(())
+    }
+
+    fn decode_inbound(
+        cap: &CodecCap,
+        ids: &mut IdMap,
+        raw: &[u8],
+    ) -> Result<Self::DomainPayload, CodecError> {
+        let id = i64::from_le_bytes(raw.try_into().map_err(|_| CodecError::Decode)?);
+        let _ = ids.resolve_or_mint(cap, crate::EntityKind(1), cap.remote_i64::<()>(id));
+        Ok(())
+    }
+
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<crate::RemoteId<T>, CodecError> {
+        let id = i64::from_le_bytes(ack.try_into().map_err(|_| CodecError::Decode)?);
+        Ok(cap.remote_i64(id))
+    }
 }
 
 #[cfg(test)]
@@ -56,6 +90,14 @@ mod tests {
             _raw: &[u8],
         ) -> Result<Self::DomainPayload, CodecError> {
             Ok(())
+        }
+
+        fn remote_from_ack<T>(
+            cap: &CodecCap,
+            ack: &[u8],
+        ) -> Result<crate::RemoteId<T>, CodecError> {
+            let id = i64::from_le_bytes(ack.try_into().map_err(|_| CodecError::Decode)?);
+            Ok(cap.remote_i64(id))
         }
     }
 

@@ -21,8 +21,12 @@ impl<'a> OutboxWaits<'a> {
         }
     }
 
-    fn tx(&mut self) -> &mut dyn StorageTx {
+    pub(crate) fn tx_mut(&mut self) -> &mut dyn StorageTx {
         self.ids.tx_mut()
+    }
+
+    pub(crate) fn worker_mut(&mut self) -> &mut OutboxWorker {
+        self.worker
     }
 }
 
@@ -90,13 +94,9 @@ impl WaitPort for OutboxWaits<'_> {
         lease_gen: u64,
         dep: EntityKey,
     ) -> Result<ParkWrite, PersistError> {
-        let Self {
-            ids,
-            worker,
-            now_ms,
-        } = self;
+        let Self { ids, worker, .. } = self;
         match worker
-            .park_waiting_remote(ids.tx_mut(), seq_id, lease_gen, dep, *now_ms)
+            .park_waiting_remote(ids.tx_mut(), seq_id, lease_gen, dep)
             .map_err(map_err)?
         {
             LeaseOutcome::Applied => Ok(ParkWrite::Applied),
@@ -117,7 +117,7 @@ impl WaitPort for OutboxWaits<'_> {
 
     fn lease_held(&mut self, seq_id: u64, lease_gen: u64) -> Result<bool, PersistError> {
         let state = self
-            .tx()
+            .tx_mut()
             .outbox_state(seq_id)
             .map_err(map_err)?
             .ok_or(PersistError::Constraint)?;
@@ -126,7 +126,7 @@ impl WaitPort for OutboxWaits<'_> {
 
     fn row_pending(&mut self, seq_id: u64) -> Result<bool, PersistError> {
         let state = self
-            .tx()
+            .tx_mut()
             .outbox_state(seq_id)
             .map_err(map_err)?
             .ok_or(PersistError::Constraint)?;

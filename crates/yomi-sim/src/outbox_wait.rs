@@ -51,21 +51,17 @@ fn persist_and_wake(
     row: &IdRow,
     now_ms: u64,
 ) -> usize {
-    let mut edge = yomi_id::IdEdge::new();
+    let mut edge = yomi_id::IdEdge::open(tx.id_high_water().unwrap());
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
-    edge.restore(&mut waits).unwrap();
-    let remote = edge.remote_i64::<()>(row.remote_int);
-    edge.bind_in_tx(
+    edge.bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
         &mut waits,
-        yomi_id::BindAsk {
-            kind: EntityKind(row.kind),
-            optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
-            remote,
-            prefer_visible: |id, _| id,
-        },
+        EntityKind(row.kind),
+        yomi_id::LocalId::<()>::from_raw(row.local),
+        &row.remote_int.to_le_bytes(),
+        |id, _| id,
     )
     .unwrap();
-    1
+    edge.take_woke()
 }
 
 fn persist_collapse(
@@ -75,33 +71,27 @@ fn persist_collapse(
     dropped: EntityKey,
     now_ms: u64,
 ) -> usize {
-    let mut edge = yomi_id::IdEdge::new();
+    let mut edge = yomi_id::IdEdge::open(tx.id_high_water().unwrap());
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
-    edge.restore(&mut waits).unwrap();
-    let remote = edge.remote_i64::<()>(winner.remote_int);
-    edge.bind_in_tx(
+    edge.bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
         &mut waits,
-        yomi_id::BindAsk {
-            kind: EntityKind(winner.kind),
-            optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
-            remote: remote.clone(),
-            prefer_visible: |id, _| id,
-        },
+        EntityKind(winner.kind),
+        yomi_id::LocalId::<()>::from_raw(winner.local),
+        &winner.remote_int.to_le_bytes(),
+        |id, _| id,
     )
     .unwrap();
     let outcome = edge
-        .bind_in_tx(
+        .bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
             &mut waits,
-            yomi_id::BindAsk {
-                kind: dropped.kind,
-                optimistic: yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
-                remote,
-                prefer_visible: |_, holder| holder,
-            },
+            dropped.kind,
+            yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
+            &winner.remote_int.to_le_bytes(),
+            |_, holder| holder,
         )
         .unwrap();
     assert!(matches!(outcome, yomi_id::BindOutcome::Collapsed { .. }));
-    2
+    edge.take_woke()
 }
 
 #[cfg(test)]
@@ -125,7 +115,7 @@ mod tests {
         assert_eq!(send_seq, send);
         assert_eq!(
             worker
-                .park_waiting_remote(&mut store, send, send_gen, chat_key, 11)
+                .park_waiting_remote(&mut store, send, send_gen, chat_key)
                 .unwrap(),
             LeaseOutcome::Applied
         );
@@ -154,7 +144,7 @@ mod tests {
         store.insert_id(&int_row(CHAT, 9, 90)).unwrap();
         assert_eq!(
             worker
-                .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 9), 10)
+                .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 9))
                 .unwrap(),
             LeaseOutcome::Applied
         );
@@ -176,7 +166,7 @@ mod tests {
         assert_ne!(lease_gen1, lease_gen2);
         assert_eq!(
             first
-                .park_waiting_remote(&mut store, seq, lease_gen1, key(CHAT, 9), 30_000)
+                .park_waiting_remote(&mut store, seq, lease_gen1, key(CHAT, 9))
                 .unwrap(),
             LeaseOutcome::Stale
         );
@@ -193,11 +183,11 @@ mod tests {
         let mut worker = OutboxWorker::with_defaults();
         let (_, dropped_gen) = claim(&mut worker, &mut store, 11);
         worker
-            .park_waiting_remote(&mut store, dropped, dropped_gen, key(CHAT, 4), 11)
+            .park_waiting_remote(&mut store, dropped, dropped_gen, key(CHAT, 4))
             .unwrap();
         let (_, winner_gen) = claim(&mut worker, &mut store, 11);
         worker
-            .park_waiting_remote(&mut store, winner_wait, winner_gen, key(CHAT, 5), 11)
+            .park_waiting_remote(&mut store, winner_wait, winner_gen, key(CHAT, 5))
             .unwrap();
         let woke = persist_collapse(
             &mut worker,
@@ -221,11 +211,11 @@ mod tests {
         let mut worker = OutboxWorker::with_defaults();
         let (_, parked_gen) = claim(&mut worker, &mut store, 12);
         worker
-            .park_waiting_remote(&mut store, parked, parked_gen, key(CHAT, 8), 12)
+            .park_waiting_remote(&mut store, parked, parked_gen, key(CHAT, 8))
             .unwrap();
         let (_, other_gen) = claim(&mut worker, &mut store, 12);
         worker
-            .park_waiting_remote(&mut store, other_wait, other_gen, key(CHAT, 9), 12)
+            .park_waiting_remote(&mut store, other_wait, other_gen, key(CHAT, 9))
             .unwrap();
         let (_, leased_gen) = claim(&mut worker, &mut store, 12);
         persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 8, 80), 13);
@@ -244,13 +234,13 @@ mod tests {
         let mut worker = OutboxWorker::with_defaults();
         let (_, older_gen) = claim(&mut worker, &mut store, 20);
         worker
-            .park_waiting_remote(&mut store, older, older_gen, key(CHAT, 1), 20)
+            .park_waiting_remote(&mut store, older, older_gen, key(CHAT, 1))
             .unwrap();
         let (ready_seq, _ready_gen) = claim(&mut worker, &mut store, 20);
         assert_eq!(ready_seq, ready);
         let (_, newer_gen) = claim(&mut worker, &mut store, 20);
         worker
-            .park_waiting_remote(&mut store, newer, newer_gen, key(CHAT, 1), 20)
+            .park_waiting_remote(&mut store, newer, newer_gen, key(CHAT, 1))
             .unwrap();
         persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 1, 1), 21);
         let first = worker.claim_next(&mut store, 21, true).unwrap().unwrap();
@@ -269,7 +259,7 @@ mod tests {
         let (_, lease_gen) = claim(&mut worker, &mut store, 11);
         assert_eq!(
             worker
-                .park_waiting_remote(&mut store, self_wait, lease_gen, key(CHAT, 7), 11)
+                .park_waiting_remote(&mut store, self_wait, lease_gen, key(CHAT, 7))
                 .unwrap(),
             LeaseOutcome::Applied
         );
@@ -290,7 +280,7 @@ mod tests {
         store.insert_id(&int_row(CHAT, 4, 40)).unwrap();
         assert_eq!(
             worker
-                .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 3), 10)
+                .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 3))
                 .unwrap(),
             LeaseOutcome::Applied
         );
@@ -305,7 +295,7 @@ mod tests {
         let mut worker = OutboxWorker::with_defaults();
         let (_, lease_gen) = claim(&mut worker, &mut store, 10);
         worker
-            .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 3), 10)
+            .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 3))
             .unwrap();
         let woke = persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 3, 3), 11);
         assert_eq!(woke, 1);

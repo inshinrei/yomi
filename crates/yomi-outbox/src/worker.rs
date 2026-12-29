@@ -124,7 +124,6 @@ impl OutboxWorker {
         seq_id: u64,
         lease_gen: u64,
         dep: EntityKey,
-        now_ms: u64,
     ) -> Result<LeaseOutcome, StorageError> {
         let state = tx.outbox_state(seq_id)?.ok_or(StorageError::Constraint)?;
         if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
@@ -144,7 +143,7 @@ impl OutboxWorker {
         let bound = tx
             .id_by_local(canonical.kind.0, canonical.local_raw)?
             .is_some();
-        let park = park_decision(seq_id, lease_gen, canonical, bound, now_ms);
+        let park = park_decision(seq_id, lease_gen, canonical, bound);
         match tx.park_outbox(&park)? {
             LeaseWrite::Stale => Ok(LeaseOutcome::Stale),
             LeaseWrite::Applied => {
@@ -185,13 +184,7 @@ impl OutboxWorker {
 }
 
 /// Park when the dependency is still unbound; otherwise requeue as Pending.
-pub fn park_decision(
-    seq_id: u64,
-    lease_gen: u64,
-    dep: EntityKey,
-    bound: bool,
-    _now_ms: u64,
-) -> OutboxPark {
+pub fn park_decision(seq_id: u64, lease_gen: u64, dep: EntityKey, bound: bool) -> OutboxPark {
     if bound {
         OutboxPark {
             seq_id,

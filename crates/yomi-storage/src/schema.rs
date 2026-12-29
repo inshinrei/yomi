@@ -215,8 +215,10 @@ SELECT winner FROM id_alias WHERE kind = ?1 AND dropped = ?2";
 pub const RETARGET_ALIAS_SQL: &str = "\
 UPDATE id_alias INDEXED BY id_alias_winner SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
 
-/// Alias rows kept after collapse. Eviction deletes one oldest unpinned row.
+/// Alias rows kept after collapse. Eviction deletes unpinned excess by `ord`.
 pub const ALIAS_RETENTION: u64 = 1_024;
+
+pub const LIST_ALIAS_SQL: &str = "SELECT kind, dropped FROM id_alias ORDER BY ord ASC";
 
 pub const ID_HIGH_WATER_SQL: &str = "SELECT high FROM id_high_water WHERE id = 1";
 
@@ -238,10 +240,6 @@ AND (SELECT count(*) FROM id_alias) > ?3";
 
 pub const SCOPED_CHILDREN_SQL: &str = "\
 SELECT kind, local, remote_int FROM id_map
-WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
-
-pub const RETARGET_PARENT_SQL: &str = "\
-UPDATE id_map SET parent_local = ?3
 WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
 
 /// Never-claimed rows may change `target_local`. Claimed rows keep reqId.

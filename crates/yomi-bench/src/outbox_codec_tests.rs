@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use yomi_apple::NativeStore;
 use yomi_id::{
-    BindAsk, BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeLease, EncodeWait, EntityKey,
+    BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeLease, EncodeWait, EntityKey,
     EntityKind, IdEdge, IdMap, LocalId, LocalPayload,
 };
 use yomi_outbox::{OutboxWaits, OutboxWorker};
@@ -38,6 +38,17 @@ impl CodecBoundary for ChatCodec {
     ) -> Result<Self::DomainPayload, CodecError> {
         let (op, target, keys) = LocalPayload::decode(raw)?;
         LocalPayload::encode(op, target, &keys)
+    }
+
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
+        if ack.len() == 8 {
+            let id = i64::from_le_bytes(ack.try_into().unwrap());
+            return Ok(cap.remote_i64(id));
+        }
+        let parent_kind = yomi_id::EntityKind(u16::from_le_bytes(ack[1..3].try_into().unwrap()));
+        let parent_local = u64::from_le_bytes(ack[3..11].try_into().unwrap());
+        let id = i64::from_le_bytes(ack[11..19].try_into().unwrap());
+        Ok(cap.remote_scoped(parent_kind, parent_local, id))
     }
 }
 
@@ -75,21 +86,12 @@ fn bind(
     remote: i64,
     prefer_holder: bool,
 ) -> BindOutcome<()> {
-    let remote = edge.remote_i64(remote);
-    yomi_outbox::edge_commit(&mut *store, worker, edge, 12, |edge, tx| {
-        edge.bind_in_tx(
-            tx,
-            BindAsk {
-                kind: CHAT,
-                optimistic,
-                remote,
-                prefer_visible: if prefer_holder {
-                    |_, holder| holder
-                } else {
-                    |id, _| id
-                },
-            },
-        )
+    yomi_outbox::edge_commit(&mut *store, worker, edge, 12, |body| {
+        if prefer_holder {
+            body.bind_ack::<ChatCodec>(CHAT, optimistic, &remote.to_le_bytes(), |_, holder| holder)
+        } else {
+            body.bind_ack::<ChatCodec>(CHAT, optimistic, &remote.to_le_bytes(), |id, _| id)
+        }
     })
     .unwrap()
 }
@@ -98,7 +100,7 @@ fn bind(
 fn create_chat_then_message_encodes_through_codec_and_idmap() {
     let path = scratch("codec-accept");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let message = edge.mint_local::<()>(MSG);
     let chat_payload = LocalPayload::encode(1, key(CHAT, chat.raw()), &[]).unwrap();
@@ -149,7 +151,7 @@ fn create_chat_then_message_encodes_through_codec_and_idmap() {
 fn cold_idmap_hydrates_instead_of_requeue_loop() {
     let path = scratch("codec-cold");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let chat = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
     bind(&mut store, &mut worker, &mut edge, chat, 70, false);
@@ -157,7 +159,7 @@ fn cold_idmap_hydrates_instead_of_requeue_loop() {
     let send = store
         .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(MSG, 1), 2, &send_payload, 11))
         .unwrap();
-    let mut cold = IdEdge::new();
+    let mut cold = IdEdge::open(0);
     let encoded = encode(&mut store, &mut worker, &mut cold, send, &send_payload, 11);
     assert!(matches!(encoded, EncodeLease::Ready(_)));
 }
@@ -166,7 +168,7 @@ fn cold_idmap_hydrates_instead_of_requeue_loop() {
 fn collapse_alias_survives_reopen() {
     let path = scratch("codec-alias");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::new();
+    let mut edge = IdEdge::open(0);
     let winner = edge.mint_local::<()>(CHAT);
     let dropped = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
@@ -189,7 +191,7 @@ fn collapse_alias_survives_reopen() {
     let row = store.read_tx(|rx| rx.outbox_row(send)).unwrap().unwrap();
     let (_, _, keys) = LocalPayload::decode(&row.payload).unwrap();
     assert_eq!(keys, [key(CHAT, winner.raw())]);
-    let mut cold = IdEdge::new();
+    let mut cold = IdEdge::open(0);
     let stored = LocalPayload::encode(2, key(MSG, 1), &keys).unwrap();
     let encoded = encode(&mut store, &mut worker, &mut cold, send, &stored, 12);
     assert!(matches!(encoded, EncodeLease::Ready(_)));

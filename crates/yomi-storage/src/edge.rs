@@ -4,7 +4,7 @@ use yomi_id::{EntityKey, EntityKind, IdPersist, LocalPayload, PersistError, Remo
 
 use crate::error::StorageError;
 use crate::port::StorageTx;
-use crate::row::{IdRow, RemoteKey, RemoteShape, remote_shape};
+use crate::row::{IdRow, RemoteKey, remote_shape};
 
 /// Transaction adapter. The codec edge talks to storage only through [`IdPersist`].
 pub struct TxIds<'a> {
@@ -114,13 +114,20 @@ pub fn map_err(err: StorageError) -> PersistError {
     }
 }
 
+/// Result of rewriting dropped locals in a live payload.
+pub enum PayloadRewrite {
+    Same,
+    Bytes(Vec<u8>),
+    Pin,
+}
+
 pub fn rewrite_payload(
     bytes: &[u8],
     kind: u16,
     dropped: u64,
     winner: u64,
     keep_target: bool,
-) -> Result<Option<Vec<u8>>, StorageError> {
+) -> Result<PayloadRewrite, StorageError> {
     let (op, target, keys) = LocalPayload::decode(bytes).map_err(|_| StorageError::Corrupt)?;
     let mut changed = false;
     let target = if keep_target {
@@ -133,10 +140,12 @@ pub fn rewrite_payload(
         .map(|key| rewrite_key(key, kind, dropped, winner, &mut changed))
         .collect();
     if !changed {
-        return Ok(None);
+        return Ok(PayloadRewrite::Same);
     }
-    let payload = LocalPayload::encode(op, target, &keys).map_err(|_| StorageError::Corrupt)?;
-    Ok(Some(payload.as_bytes().to_vec()))
+    match LocalPayload::encode(op, target, &keys) {
+        Ok(payload) => Ok(PayloadRewrite::Bytes(payload.as_bytes().to_vec())),
+        Err(_) => Ok(PayloadRewrite::Pin),
+    }
 }
 
 pub fn payload_refs(bytes: &[u8], kind: u16, local: u64) -> Result<bool, StorageError> {
@@ -159,8 +168,19 @@ pub fn payload_high(bytes: &[u8]) -> Result<u64, StorageError> {
 }
 
 /// A row that has been claimed keeps the target local that forms its reqId.
+/// Failed rows are dead letters and do not pin aliases.
 pub fn keeps_req_id(lease_gen: u64, attempts: u8, status: u8) -> bool {
-    lease_gen > 0 || attempts > 0 || status == 1 || status == 3
+    status != 3 && (lease_gen > 0 || attempts > 0 || status == 1)
+}
+
+/// A leased row still holds the claim bytes, so disk keys stay put.
+pub fn holds_claim_bytes(status: u8) -> bool {
+    status == 1
+}
+
+/// Failed rows do not pin aliases.
+pub fn pins_alias(status: u8) -> bool {
+    status != 3
 }
 
 fn rewrite_key(
@@ -215,7 +235,3 @@ fn key_from_cols(kind: u16, cols: &RemoteCols) -> Result<RemoteKey, StorageError
         remote_text: cols.remote_text.clone(),
     })
 }
-
-const _: () = {
-    let _ = RemoteShape::Int64;
-};

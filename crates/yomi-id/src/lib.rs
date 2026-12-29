@@ -6,6 +6,7 @@ extern crate alloc;
 mod alias;
 mod codec;
 mod edge;
+mod edge_bind;
 mod edge_live;
 mod evict;
 mod hash;
@@ -21,8 +22,8 @@ mod remote;
 mod route;
 mod scope;
 
-pub use codec::{CodecBoundary, CodecError, EncodeWait};
-pub use edge::{BindAsk, EncodeLease, IdEdge};
+pub use codec::{CodecBoundary, CodecError, EncodeWait, IntAckCodec};
+pub use edge::{EncodeLease, IdEdge};
 pub use local::{EntityKey, EntityKind, LocalId};
 pub use map::{ALIAS_CAP, BindOutcome, COLD_CAP, IdMap, PAIR_CAP, TEXT_BYTE_CAP};
 pub use payload::{LocalPayload, PAYLOAD_CAP};
