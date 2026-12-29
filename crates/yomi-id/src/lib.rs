@@ -30,12 +30,12 @@ pub use edge::{EncodeLease, IdEdge};
 pub use local::{EntityKey, EntityKind, LocalId};
 pub use map::{ALIAS_CAP, BindOutcome, COLD_CAP, IdMap, PAIR_CAP, TEXT_BYTE_CAP};
 pub use payload::{LocalPayload, PAYLOAD_CAP};
-pub use persist::{EdgeTx, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
+pub use persist::{EdgeTx, HighWater, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
 #[cfg(feature = "race-harness")]
 pub use race::{ack_i64, poll_i64, read_i64};
 pub use remote::{BorrowedRemote, CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId, RemoteTextError};
 pub use route::RouteParamProjection;
-pub use session::{EdgeSession, drive_edge};
+pub use session::{EdgeSession, abort_edge, drive_edge};
 
 #[cfg(test)]
 extern crate std;

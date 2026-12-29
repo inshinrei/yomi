@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use yomi_id::{EntityKey, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
+use yomi_id::{EntityKey, HighWater, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
 use yomi_storage::{StorageError, StorageTx, TxIds};
 
 use crate::{LeaseOutcome, OutboxWorker};
@@ -38,6 +38,12 @@ impl<'a> OutboxWaits<'a> {
     }
 }
 
+impl HighWater for OutboxWaits<'_> {
+    fn high_water(&mut self) -> Result<u64, PersistError> {
+        self.ids.high_water()
+    }
+}
+
 impl IdPersist for OutboxWaits<'_> {
     fn id_by_local(&mut self, kind: u16, local: u64) -> Result<Option<RemoteCols>, PersistError> {
         self.ids.id_by_local(kind, local)
@@ -68,9 +74,6 @@ impl IdPersist for OutboxWaits<'_> {
     }
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), PersistError> {
         self.ids.retarget_alias(kind, from, to)
-    }
-    fn high_water(&mut self) -> Result<u64, PersistError> {
-        self.ids.high_water()
     }
     fn note_local(&mut self, local: u64) -> Result<(), PersistError> {
         self.ids.note_local(local)

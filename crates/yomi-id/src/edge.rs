@@ -1,4 +1,4 @@
-use crate::persist::{EdgeTx, IdPersist, ParkWrite, PersistError};
+use crate::persist::{EdgeTx, HighWater, IdPersist, ParkWrite, PersistError};
 use crate::{BindOutcome, CodecBoundary, CodecCap, EncodeWait, EntityKind, IdMap, LocalId};
 
 /// Cap and map owned at the codec edge. Hosts never name `CodecCap`.
@@ -19,13 +19,13 @@ pub enum EncodeLease<W> {
 }
 
 impl IdEdge {
-    /// Load the persisted high-water mark from identity persistence.
+    /// Load the persisted high-water mark from a one-method reader.
     ///
-    /// The mark is read through [`IdPersist`], not supplied as a `u64`.
-    /// `yomi-id` cannot seal `IdPersist` across crates: this crate cannot
+    /// The mark is read through [`HighWater`], not supplied as a `u64`.
+    /// `yomi-id` cannot seal `HighWater` across crates: this crate cannot
     /// name the storage types, so a foreign impl can still lie. Hosts open
     /// through the outbox driver, which reads the store.
-    pub fn open(persist: &mut dyn IdPersist) -> Result<Self, PersistError> {
+    pub fn open(persist: &mut dyn HighWater) -> Result<Self, PersistError> {
         let high_water = persist.high_water()?;
         let cap = CodecCap::new();
         let mut ids = IdMap::new();
@@ -59,7 +59,7 @@ impl IdEdge {
     }
 
     /// Reload issued locals from the persisted high-water mark.
-    pub(crate) fn restore(&mut self, tx: &mut dyn IdPersist) -> Result<(), PersistError> {
+    pub(crate) fn restore(&mut self, tx: &mut dyn HighWater) -> Result<(), PersistError> {
         let high = tx.high_water()?;
         self.ids.restore_high_water(&self.cap, high);
         self.handed = self.handed.max(self.ids.next_local());
@@ -133,16 +133,13 @@ impl IdEdge {
     }
 
     /// Drop uncommitted map mutations. `next_local` never falls below a handed-out local.
-    pub(crate) fn abort(&mut self, high_water: u64) {
-        let keep = self
-            .ids
-            .next_local()
-            .max(self.handed)
-            .max(high_water.saturating_add(1));
+    pub(crate) fn abort(&mut self) {
+        let keep = self.ids.next_local().max(self.handed);
         self.ids = IdMap::new();
         self.ids
             .restore_high_water(&self.cap, keep.saturating_sub(1));
         self.handed = keep;
+        self.woke = 0;
     }
 
     /// Encode a claimed payload. Hydrate each dep at most once, then park or requeue.

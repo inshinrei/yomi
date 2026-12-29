@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 
-use yomi_id::{EntityKey, EntityKind, IdPersist, LocalPayload, PersistError, RemoteCols};
+use yomi_id::{
+    EntityKey, EntityKind, HighWater, IdPersist, LocalPayload, PersistError, RemoteCols,
+};
 
 use crate::error::StorageError;
 use crate::port::StorageTx;
@@ -18,6 +20,12 @@ impl<'a> TxIds<'a> {
 
     pub fn tx_mut(&mut self) -> &mut dyn StorageTx {
         self.tx
+    }
+}
+
+impl HighWater for TxIds<'_> {
+    fn high_water(&mut self) -> Result<u64, PersistError> {
+        self.tx.id_high_water().map_err(map_err)
     }
 }
 
@@ -62,10 +70,6 @@ impl IdPersist for TxIds<'_> {
 
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), PersistError> {
         self.tx.retarget_alias(kind, from, to).map_err(map_err)
-    }
-
-    fn high_water(&mut self) -> Result<u64, PersistError> {
-        self.tx.id_high_water().map_err(map_err)
     }
 
     fn note_local(&mut self, local: u64) -> Result<(), PersistError> {

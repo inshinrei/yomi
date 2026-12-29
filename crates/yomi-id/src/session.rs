@@ -3,67 +3,71 @@ use crate::persist::{EdgeTx, PersistError};
 use crate::{BindOutcome, CodecBoundary, EncodeLease, EntityKind, LocalId};
 
 /// Scoped codec-edge handle. Constructed only by [`drive_edge`].
-pub struct EdgeSession<'a> {
+pub struct EdgeSession<'a, T: EdgeTx> {
     edge: &'a mut IdEdge,
+    tx: &'a mut T,
 }
 
-impl EdgeSession<'_> {
-    pub fn mint_local<T>(&mut self, kind: EntityKind) -> LocalId<T> {
+impl<T: EdgeTx> EdgeSession<'_, T> {
+    pub fn tx(&mut self) -> &mut T {
+        self.tx
+    }
+
+    pub fn mint_local<U>(&mut self, kind: EntityKind) -> LocalId<U> {
         self.edge.mint_local(kind)
     }
 
-    pub fn bind_ack<C, T, F>(
+    pub fn bind_ack<C, U, F>(
         &mut self,
-        tx: &mut dyn EdgeTx,
         kind: EntityKind,
-        optimistic: LocalId<T>,
+        optimistic: LocalId<U>,
         ack: &[u8],
         prefer_visible: F,
-    ) -> Result<BindOutcome<T>, PersistError>
+    ) -> Result<BindOutcome<U>, PersistError>
     where
         C: CodecBoundary,
-        T: Copy,
-        F: Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
+        U: Copy,
+        F: Fn(LocalId<U>, LocalId<U>) -> LocalId<U>,
     {
         self.edge
-            .bind_ack_in_tx::<C, T, F>(tx, kind, optimistic, ack, prefer_visible)
+            .bind_ack_in_tx::<C, U, F>(self.tx, kind, optimistic, ack, prefer_visible)
     }
 
     pub fn decode<C: CodecBoundary>(
         &mut self,
-        tx: &mut dyn EdgeTx,
         raw: &[u8],
     ) -> Result<C::DomainPayload, PersistError> {
-        self.edge.decode_in_tx::<C>(tx, raw)
+        self.edge.decode_in_tx::<C>(self.tx, raw)
     }
 
     pub fn encode_claimed<C: CodecBoundary>(
         &mut self,
-        tx: &mut dyn EdgeTx,
         seq_id: u64,
         lease_gen: u64,
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
         self.edge
-            .encode_claimed::<C>(tx, seq_id, lease_gen, payload)
+            .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload)
     }
 }
 
-/// Restore once and run the driver body, or roll memory back when `tx` is absent.
+/// Restore once and run the driver body.
 #[doc(hidden)]
 pub fn drive_edge<T, R>(
     edge: &mut IdEdge,
-    tx: Option<&mut T>,
-    body: Option<impl FnOnce(&mut EdgeSession<'_>, &mut T) -> Result<R, PersistError>>,
-) -> Result<Option<R>, PersistError>
+    tx: &mut T,
+    body: impl FnOnce(&mut EdgeSession<'_, T>) -> Result<R, PersistError>,
+) -> Result<R, PersistError>
 where
     T: EdgeTx,
 {
-    let (Some(tx), Some(body)) = (tx, body) else {
-        edge.abort(edge.next_local().saturating_sub(1));
-        return Ok(None);
-    };
     edge.restore(tx)?;
-    let mut session = EdgeSession { edge };
-    body(&mut session, tx).map(Some)
+    let mut session = EdgeSession { edge, tx };
+    body(&mut session)
+}
+
+/// Roll memory back after a failed driver transaction.
+#[doc(hidden)]
+pub fn abort_edge(edge: &mut IdEdge) {
+    edge.abort();
 }

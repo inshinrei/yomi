@@ -150,13 +150,52 @@ fn persist_rollback_leaves_memory_and_storage_unbound() {
     let mut store = migrated(&path);
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let chat = edge.mint_local::<()>(CHAT);
+    let payload = yomi_id::LocalPayload::encode(
+        1,
+        yomi_id::EntityKey {
+            kind: CHAT,
+            local_raw: chat.raw(),
+        },
+        &[],
+    )
+    .unwrap();
+    let seq = store
+        .write_tx(|tx| {
+            OutboxWorker::enqueue_in_tx(
+                tx,
+                yomi_id::EntityKey {
+                    kind: CHAT,
+                    local_raw: chat.raw(),
+                },
+                1,
+                &payload,
+                10,
+            )
+        })
+        .unwrap();
     let mut worker = OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let claimed = worker.claim_next(tx, 10, true)?.unwrap();
+            worker.park_waiting_remote(
+                tx,
+                seq,
+                claimed.2,
+                yomi_id::EntityKey {
+                    kind: CHAT,
+                    local_raw: chat.raw(),
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
     let err: Result<(), yomi_storage::StorageError> =
         yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 10, |body| {
             body.bind_ack::<AckCodec>(CHAT, chat, &70i64.to_le_bytes(), |id, _| id)?;
             Err(yomi_id::PersistError::Constraint)
         });
     assert!(err.is_err());
+    assert_eq!(edge.take_woke(), 0, "rollback left a wake count");
     let next = edge.mint_local::<()>(CHAT);
     assert!(next.raw() > chat.raw());
     assert!(
