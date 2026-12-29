@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use yomi_apple::NativeStore;
 use yomi_id::{
-    BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKey, EntityKind, IdMap,
-    LocalId, LocalPayload,
+    BindAsk, BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeLease, EncodeWait, EntityKey,
+    EntityKind, IdEdge, IdMap, LocalId, LocalPayload,
 };
-use yomi_outbox::{BindAsk, EncodeLease, IdCtx, OutboxWorker, bind_and_persist};
+use yomi_outbox::{OutboxWaits, OutboxWorker};
 use yomi_storage::{ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
 
 const CHAT: EntityKind = EntityKind(1);
@@ -51,8 +51,7 @@ fn key(kind: EntityKind, local: u64) -> EntityKey {
 fn encode(
     store: &mut NativeStore,
     worker: &mut OutboxWorker,
-    cap: &CodecCap,
-    ids: &mut IdMap,
+    edge: &mut IdEdge,
     seq: u64,
     payload: &LocalPayload,
     now_ms: u64,
@@ -61,8 +60,42 @@ fn encode(
         .write_tx(|tx| {
             let claimed = worker.claim_next(tx, now_ms, true)?.unwrap();
             assert_eq!(claimed.0.seq_id(), seq);
-            let mut ctx = IdCtx { cap, ids };
-            worker.encode_claimed::<ChatCodec>(tx, &mut ctx, seq, claimed.2, payload, now_ms)
+            let mut waits = OutboxWaits::new(worker, tx, now_ms);
+            edge.encode_claimed::<ChatCodec>(&mut waits, seq, claimed.2, payload)
+                .map_err(yomi_storage::persist_err)
+        })
+        .unwrap()
+}
+
+fn bind(
+    store: &mut NativeStore,
+    worker: &mut OutboxWorker,
+    edge: &mut IdEdge,
+    optimistic: LocalId<()>,
+    remote: i64,
+    prefer_holder: bool,
+) -> BindOutcome<()> {
+    let remote = edge.remote_i64(remote);
+    store
+        .write_tx(|tx| {
+            let mut waits = OutboxWaits::new(worker, tx, 12);
+            let (outcome, ticket) = edge
+                .bind_in_tx(
+                    &mut waits,
+                    BindAsk {
+                        kind: CHAT,
+                        optimistic,
+                        remote,
+                        prefer_visible: if prefer_holder {
+                            |_, holder| holder
+                        } else {
+                            |id, _| id
+                        },
+                    },
+                )
+                .map_err(yomi_storage::persist_err)?;
+            edge.commit(ticket);
+            Ok(outcome)
         })
         .unwrap()
 }
@@ -71,10 +104,9 @@ fn encode(
 fn create_chat_then_message_encodes_through_codec_and_idmap() {
     let path = scratch("codec-accept");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut ids = IdMap::new();
-    let chat = ids.mint_local::<()>(CHAT);
-    let message = ids.mint_local::<()>(MSG);
+    let mut edge = IdEdge::new();
+    let chat = edge.mint_local::<()>(CHAT);
+    let message = edge.mint_local::<()>(MSG);
     let chat_payload = LocalPayload::encode(1, key(CHAT, chat.raw()), &[]).unwrap();
     let send_payload =
         LocalPayload::encode(2, key(MSG, message.raw()), &[key(CHAT, chat.raw())]).unwrap();
@@ -94,51 +126,20 @@ fn create_chat_then_message_encodes_through_codec_and_idmap() {
             Ok(())
         })
         .unwrap();
-    let parked = encode(
-        &mut store,
-        &mut worker,
-        &cap,
-        &mut ids,
-        send,
-        &send_payload,
-        11,
-    );
+    let parked = encode(&mut store, &mut worker, &mut edge, send, &send_payload, 11);
     assert_eq!(parked, EncodeLease::Parked);
     let state = store.read_tx(|rx| rx.outbox_state(send)).unwrap().unwrap();
     assert_eq!(state.status, 2);
     assert_eq!(state.attempts, 0);
     assert_eq!(state.waiting_local, Some(chat.raw()));
 
-    bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut ids,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic: chat,
-            remote: cap.remote_i64::<()>(70),
-            prefer_visible: |id, _| id,
-            now_ms: 12,
-        },
-    )
-    .unwrap();
+    bind(&mut store, &mut worker, &mut edge, chat, 70, false);
     let woken = store.read_tx(|rx| rx.outbox_state(send)).unwrap().unwrap();
     assert_eq!(woken.status, 0);
     assert!(woken.claimable);
     assert_eq!(woken.attempts, 0);
 
-    let ready = encode(
-        &mut store,
-        &mut worker,
-        &cap,
-        &mut ids,
-        send,
-        &send_payload,
-        12,
-    );
+    let ready = encode(&mut store, &mut worker, &mut edge, send, &send_payload, 12);
     assert!(matches!(ready, EncodeLease::Ready(_)));
     assert_eq!(
         store
@@ -154,85 +155,29 @@ fn create_chat_then_message_encodes_through_codec_and_idmap() {
 fn cold_idmap_hydrates_instead_of_requeue_loop() {
     let path = scratch("codec-cold");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut ids = IdMap::new();
-    let chat = ids.mint_local::<()>(CHAT);
+    let mut edge = IdEdge::new();
+    let chat = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
-    bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut ids,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic: chat,
-            remote: cap.remote_i64::<()>(70),
-            prefer_visible: |id, _| id,
-            now_ms: 10,
-        },
-    )
-    .unwrap();
+    bind(&mut store, &mut worker, &mut edge, chat, 70, false);
     let send_payload = LocalPayload::encode(2, key(MSG, 1), &[key(CHAT, chat.raw())]).unwrap();
     let send = store
         .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(MSG, 1), 2, &send_payload, 11))
         .unwrap();
-    let mut cold = IdMap::new();
-    let encoded = encode(
-        &mut store,
-        &mut worker,
-        &cap,
-        &mut cold,
-        send,
-        &send_payload,
-        11,
-    );
+    let mut cold = IdEdge::new();
+    let encoded = encode(&mut store, &mut worker, &mut cold, send, &send_payload, 11);
     assert!(matches!(encoded, EncodeLease::Ready(_)));
-    assert!(cold.require_remote(&cap, CHAT, chat).is_ok());
 }
 
 #[test]
 fn collapse_alias_survives_reopen() {
     let path = scratch("codec-alias");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut ids = IdMap::new();
-    let winner = ids.mint_local::<()>(CHAT);
-    let dropped = ids.mint_local::<()>(CHAT);
+    let mut edge = IdEdge::new();
+    let winner = edge.mint_local::<()>(CHAT);
+    let dropped = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
-    bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut ids,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic: winner,
-            remote: cap.remote_i64::<()>(5),
-            prefer_visible: |id, _| id,
-            now_ms: 10,
-        },
-    )
-    .unwrap();
-    let outcome = bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut ids,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic: dropped,
-            remote: cap.remote_i64::<()>(5),
-            prefer_visible: |_, holder| holder,
-            now_ms: 11,
-        },
-    )
-    .unwrap();
+    bind(&mut store, &mut worker, &mut edge, winner, 5, false);
+    let outcome = bind(&mut store, &mut worker, &mut edge, dropped, 5, true);
     assert_eq!(outcome, BindOutcome::Collapsed { winner, dropped });
     store.quiesce(1_000).unwrap();
     let store = migrated(&path);
@@ -247,16 +192,12 @@ fn collapse_alias_survives_reopen() {
     let send = store
         .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(MSG, 1), 2, &send_payload, 12))
         .unwrap();
-    let mut cold = IdMap::new();
-    let encoded = encode(
-        &mut store,
-        &mut worker,
-        &cap,
-        &mut cold,
-        send,
-        &send_payload,
-        12,
-    );
+    let row = store.read_tx(|rx| rx.outbox_row(send)).unwrap().unwrap();
+    let (_, _, keys) = LocalPayload::decode(&row.payload).unwrap();
+    assert_eq!(keys, [key(CHAT, winner.raw())]);
+    let mut cold = IdEdge::new();
+    let stored = LocalPayload::encode(2, key(MSG, 1), &keys).unwrap();
+    let encoded = encode(&mut store, &mut worker, &mut cold, send, &stored, 12);
     assert!(matches!(encoded, EncodeLease::Ready(_)));
 }
 

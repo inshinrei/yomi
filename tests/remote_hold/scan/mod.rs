@@ -14,19 +14,7 @@ const TYPE_BAN: &[&str] = &[
     "crates/yomi-auth/",
     "crates/yomi-config/",
     "crates/yomi-core/",
-    "crates/yomi-prim/",
-    "crates/yomi-query/",
-    "crates/yomi-sim/",
-    "crates/yomi-storage/",
-    "crates/yomi-web/",
-];
-
-/// Outbox encode/bind glue holds the cap and `RemoteId` only behind it.
-const CAP_BAN: &[&str] = &[
-    "crates/yomi-apple/",
-    "crates/yomi-auth/",
-    "crates/yomi-config/",
-    "crates/yomi-core/",
+    "crates/yomi-outbox/",
     "crates/yomi-prim/",
     "crates/yomi-query/",
     "crates/yomi-sim/",
@@ -119,7 +107,7 @@ pub(crate) fn type_mention(path: &str, bytes: &[u8]) -> Option<&'static str> {
     if mentions(bytes, b"RemoteId") {
         return Some("RemoteId");
     }
-    if CAP_BAN.iter().any(|prefix| path.starts_with(prefix)) && mentions(bytes, b"CodecCap") {
+    if mentions(bytes, b"CodecCap") {
         return Some("CodecCap");
     }
     None
@@ -172,12 +160,11 @@ pub(crate) fn hits(files: &[(&str, &[u8])]) -> Vec<String> {
         };
         let allow = MINT_ALLOW.iter().any(|item| prefix == *item);
         let ban = TYPE_BAN.iter().any(|item| prefix == *item);
-        let cap_ban = CAP_BAN.iter().any(|item| prefix == *item);
         for (rel, bytes) in group {
             if ban && mentions(bytes, b"RemoteId") {
                 hits.push(format!("{rel}: RemoteId"));
             }
-            if cap_ban && mentions(bytes, b"CodecCap") {
+            if ban && mentions(bytes, b"CodecCap") {
                 hits.push(format!("{rel}: CodecCap"));
             }
             if !allow && mint::file_mints(bytes, &bags, index) {

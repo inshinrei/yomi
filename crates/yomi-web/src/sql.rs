@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::vec::Vec;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
@@ -245,6 +246,10 @@ impl IdWrite for Writer<'_> {
                 row.remote_text.as_str(),
             ])
             .map_err(map_err)?;
+        self.note_local(row.local)?;
+        if row.parent_local != 0 {
+            self.note_local(row.parent_local)?;
+        }
         Ok(())
     }
 
@@ -265,10 +270,22 @@ impl IdWrite for Writer<'_> {
     }
 
     fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
+        if dropped == winner {
+            return Err(StorageError::Constraint);
+        }
+        let ord: i64 = self
+            .conn
+            .query_row(yomi_storage::NEXT_ALIAS_ORD_SQL, [], |row| row.get(0))
+            .map_err(map_err)?;
         self.conn
             .prepare_cached(INSERT_ALIAS_SQL)
             .map_err(map_err)?
-            .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
+            .execute(params![
+                i64::from(kind),
+                put_u64(dropped),
+                put_u64(winner),
+                ord
+            ])
             .map_err(map_err)?;
         Ok(())
     }
@@ -290,12 +307,12 @@ impl IdWrite for Writer<'_> {
         fetch_high_water(self.conn)
     }
 
-    fn prune_alias(&mut self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
+    fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
         let removed = self
             .conn
             .prepare_cached(PRUNE_ALIAS_SQL)
             .map_err(map_err)?
-            .execute(params![i64::from(kind), put_u64(dropped)])
+            .execute([])
             .map_err(map_err)?;
         Ok(removed > 0)
     }
@@ -307,13 +324,69 @@ impl IdWrite for Writer<'_> {
     fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
         fetch_oldest_alias(self.conn)
     }
+
+    fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_row_err)?;
+        if version < 5 {
+            return Ok(());
+        }
+        self.conn
+            .prepare_cached(yomi_storage::NOTE_HIGH_WATER_SQL)
+            .map_err(map_err)?
+            .execute(params![put_u64(local)])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn scoped_children(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<Vec<(u16, u64, i64)>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(yomi_storage::SCOPED_CHILDREN_SQL)
+            .map_err(map_err)?;
+        let mut rows = stmt
+            .query(params![i64::from(parent_kind), put_u64(parent_local)])
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(map_err)? {
+            let kind: i64 = row.get(0).map_err(map_row_err)?;
+            let local: i64 = row.get(1).map_err(map_row_err)?;
+            let id: i64 = row.get(2).map_err(map_row_err)?;
+            out.push((u16::try_from(kind).unwrap_or(0), take_u64(local), id));
+        }
+        Ok(out)
+    }
+
+    fn rewrite_outbox_local(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        crate::sql_rewrite::rewrite_live(self.conn, kind, dropped, winner)
+    }
+
+    fn evict_alias(&mut self) -> Result<(), StorageError> {
+        self.conn
+            .prepare_cached(PRUNE_ALIAS_SQL)
+            .map_err(map_err)?
+            .execute([])
+            .map_err(map_err)?;
+        Ok(())
+    }
 }
 
 fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
-    let found: Option<i64> = conn
+    let found: i64 = conn
         .query_row(ID_HIGH_WATER_SQL, [], |row| row.get(0))
         .map_err(map_row_err)?;
-    Ok(found.map(take_u64).unwrap_or(0))
+    Ok(take_u64(found))
 }
 
 fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
@@ -345,6 +418,7 @@ fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>
 
 impl StorageTx for Writer<'_> {
     fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
+        self.note_local(local)?;
         self.domain()?.put_entity(kind, local, bytes)
     }
 
@@ -353,6 +427,7 @@ impl StorageTx for Writer<'_> {
     }
 
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
+        self.note_local(row.target_local)?;
         self.domain()?.insert_outbox(row)
     }
 
@@ -384,9 +459,8 @@ impl StorageTx for Writer<'_> {
         &mut self,
         waiting_kind: u16,
         waiting_local: u64,
-        now_ms: u64,
     ) -> Result<usize, StorageError> {
-        self.outbox_ops()?.wake(waiting_kind, waiting_local, now_ms)
+        self.outbox_ops()?.wake(waiting_kind, waiting_local)
     }
 
     fn prune_outbox_dead_letter(

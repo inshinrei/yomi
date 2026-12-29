@@ -68,10 +68,4 @@ impl IdMap {
     pub fn is_issued(&self, _cap: &CodecCap, local: u64) -> bool {
         self.issued(local)
     }
-
-    pub fn forget_local(&mut self, kind: EntityKind, local: u64) {
-        if let Some(index) = self.find_local(kind.0, local) {
-            self.detach(index);
-        }
-    }
 }

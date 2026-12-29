@@ -32,6 +32,9 @@ mod outbox_codec_tests;
 #[cfg(test)]
 mod outbox_bind_tests;
 
+#[cfg(test)]
+mod outbox_review_tests;
+
 use size_asserts::layout::{
     BudgetAuthState, BudgetBlobId, BudgetCancelGen, BudgetDeltaHeader, BudgetDirtyBitset4,
     BudgetEntityKey, BudgetFrameHeader, BudgetLocalId, BudgetOutboxEntryMeta, BudgetRemoteId,

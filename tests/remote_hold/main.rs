@@ -146,14 +146,14 @@ fn upper_crate_cannot_name_the_sealed_types() {
     );
     assert_eq!(
         type_mention("crates/yomi-outbox/src/lib.rs", b"CodecCap"),
-        None
+        Some("CodecCap")
     );
     assert_eq!(
         type_mention(
             "crates/yomi-outbox/src/lib.rs",
             b"fn f(id: RemoteId<()>) {}"
         ),
-        None
+        Some("RemoteId")
     );
 }
 

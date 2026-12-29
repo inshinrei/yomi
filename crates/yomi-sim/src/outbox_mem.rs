@@ -1,6 +1,6 @@
 use yomi_storage::{
     IdRow, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow, OutboxState,
-    RemoteKey, StorageError, StorageTx,
+    RemoteKey, RemoteShape, StorageError, StorageTx,
 };
 
 #[derive(Clone, Debug)]
@@ -27,8 +27,10 @@ struct MemRow {
 pub struct MemOutbox {
     rows: Vec<MemRow>,
     ids: Vec<IdRow>,
-    aliases: Vec<(u16, u64, u64)>,
+    aliases: Vec<(u16, u64, u64, u64)>,
     next_seq: u64,
+    high: u64,
+    alias_ord: u64,
 }
 
 impl MemOutbox {
@@ -102,6 +104,7 @@ impl yomi_storage::IdWrite for MemOutbox {
             return Err(StorageError::Constraint);
         }
         self.ids.push(row.clone());
+        self.high = self.high.max(row.local).max(row.parent_local);
         Ok(())
     }
 
@@ -134,6 +137,9 @@ impl yomi_storage::IdWrite for MemOutbox {
     }
 
     fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
+        if dropped == winner || dropped == 0 || winner == 0 {
+            return Err(StorageError::Constraint);
+        }
         if let Some(slot) = self
             .aliases
             .iter_mut()
@@ -141,7 +147,8 @@ impl yomi_storage::IdWrite for MemOutbox {
         {
             slot.2 = winner;
         } else {
-            self.aliases.push((kind, dropped, winner));
+            self.alias_ord = self.alias_ord.saturating_add(1);
+            self.aliases.push((kind, dropped, winner, self.alias_ord));
         }
         Ok(())
     }
@@ -164,7 +171,7 @@ impl yomi_storage::IdWrite for MemOutbox {
     }
 
     fn id_high_water(&mut self) -> Result<u64, StorageError> {
-        Ok(mem_high_water(self))
+        Ok(self.high.max(mem_high_water(self)))
     }
 
     fn prune_alias(&mut self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
@@ -187,8 +194,67 @@ impl yomi_storage::IdWrite for MemOutbox {
         Ok(self
             .aliases
             .iter()
-            .min_by_key(|alias| (alias.0, alias.1))
+            .min_by_key(|alias| alias.3)
             .map(|alias| (alias.0, alias.1)))
+    }
+
+    fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
+        self.high = self.high.max(local);
+        Ok(())
+    }
+
+    fn scoped_children(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<Vec<(u16, u64, i64)>, StorageError> {
+        Ok(self
+            .ids
+            .iter()
+            .filter(|row| {
+                row.shape == RemoteShape::Scoped
+                    && row.parent_kind == parent_kind
+                    && row.parent_local == parent_local
+            })
+            .map(|row| (row.kind, row.local, row.remote_int))
+            .collect())
+    }
+
+    fn rewrite_outbox_local(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        for row in &mut self.rows {
+            if row.status == 3 {
+                continue;
+            }
+            if row.target_kind == kind && row.target_local == dropped {
+                row.target_local = winner;
+            }
+            if row.status == 2
+                && row.waiting_kind == Some(kind)
+                && row.waiting_local == Some(dropped)
+            {
+                row.waiting_local = Some(winner);
+            }
+            if let Some(next) = yomi_storage::rewrite_payload(&row.payload, kind, dropped, winner)?
+            {
+                row.payload = next;
+            }
+        }
+        Ok(())
+    }
+
+    fn evict_alias(&mut self) -> Result<(), StorageError> {
+        if self.aliases.len() <= 1_024 {
+            return Ok(());
+        }
+        if let Some(oldest) = self.aliases.iter().map(|alias| alias.3).min() {
+            self.aliases.retain(|alias| alias.3 != oldest);
+        }
+        Ok(())
     }
 }
 
@@ -200,11 +266,13 @@ fn mem_high_water(store: &MemOutbox) -> u64 {
     for alias in &store.aliases {
         high = high.max(alias.1).max(alias.2);
     }
+    high = high.max(store.high);
     high
 }
 
 impl StorageTx for MemOutbox {
-    fn put_entity(&mut self, _kind: u16, _local: u64, _bytes: &[u8]) -> Result<(), StorageError> {
+    fn put_entity(&mut self, _kind: u16, local: u64, _bytes: &[u8]) -> Result<(), StorageError> {
+        self.high = self.high.max(local);
         Ok(())
     }
 
@@ -213,6 +281,7 @@ impl StorageTx for MemOutbox {
     }
 
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
+        self.high = self.high.max(row.target_local);
         self.next_seq = self.next_seq.saturating_add(1);
         self.rows.push(MemRow {
             seq_id: self.next_seq,
@@ -327,7 +396,6 @@ impl StorageTx for MemOutbox {
         &mut self,
         waiting_kind: u16,
         waiting_local: u64,
-        _now_ms: u64,
     ) -> Result<usize, StorageError> {
         let mut woke = 0usize;
         for row in &mut self.rows {

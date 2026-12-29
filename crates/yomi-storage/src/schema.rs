@@ -100,10 +100,23 @@ CREATE TABLE id_alias (
     kind INTEGER NOT NULL CHECK (kind >= 0 AND kind <= 65535),
     dropped INTEGER NOT NULL,
     winner INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
     PRIMARY KEY (kind, dropped),
     CHECK (dropped != winner)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX id_alias_winner ON id_alias (kind, winner);
+CREATE TABLE id_high_water (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    high INTEGER NOT NULL CHECK (high >= 0),
+    alias_ord INTEGER NOT NULL CHECK (alias_ord >= 0)
+) STRICT;
+INSERT INTO id_high_water (id, high, alias_ord) VALUES (1, 0, 0);
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(local) FROM id_map), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(parent_local) FROM id_map), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(local) FROM entity), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(target_local) FROM outbox), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(waiting_local) FROM outbox), 0));
+CREATE INDEX id_map_parent ON id_map (parent_kind, parent_local) WHERE shape = 3;
 ";
 
 pub static ID_MIGRATIONS: [Migration; 5] = [
@@ -192,42 +205,66 @@ INSERT INTO id_map (
 pub const DELETE_ID_SQL: &str = "DELETE FROM id_map WHERE kind = ?1 AND local = ?2";
 
 pub const INSERT_ALIAS_SQL: &str = "\
-INSERT INTO id_alias (kind, dropped, winner) VALUES (?1, ?2, ?3)
+INSERT INTO id_alias (kind, dropped, winner, ord) VALUES (?1, ?2, ?3, ?4)
 ON CONFLICT(kind, dropped) DO UPDATE SET winner = excluded.winner";
 
 pub const SELECT_ALIAS_SQL: &str = "\
 SELECT winner FROM id_alias WHERE kind = ?1 AND dropped = ?2";
 
 pub const RETARGET_ALIAS_SQL: &str = "\
-UPDATE id_alias SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
+UPDATE id_alias INDEXED BY id_alias_winner SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
 
-pub const RETARGET_ALIAS_PLAN_SQL: &str = "\
-EXPLAIN QUERY PLAN
-UPDATE id_alias SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
+pub const RETARGET_ALIAS_PLAN_SQL: &str = "EXPLAIN QUERY PLAN\nUPDATE id_alias INDEXED BY id_alias_winner SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
 
-pub const ID_HIGH_WATER_SQL: &str = "\
-SELECT max(v) FROM (
-    SELECT max(local) AS v FROM id_map
-    UNION ALL
-    SELECT max(dropped) FROM id_alias
-    UNION ALL
-    SELECT max(winner) FROM id_alias
-)";
+pub const ID_HIGH_WATER_SQL: &str = "SELECT high FROM id_high_water WHERE id = 1";
 
-pub const PRUNE_ALIAS_SQL: &str = "\
-DELETE FROM id_alias
-WHERE kind = ?1 AND dropped = ?2
-AND NOT EXISTS (
-    SELECT 1 FROM outbox
-    WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2
-)";
+pub const NOTE_HIGH_WATER_SQL: &str = "\
+UPDATE id_high_water SET high = max(high, ?1) WHERE id = 1";
+
+pub const NEXT_ALIAS_ORD_SQL: &str = "\
+UPDATE id_high_water SET alias_ord = alias_ord + 1 WHERE id = 1 RETURNING alias_ord";
 
 pub const COUNT_ALIAS_SQL: &str = "SELECT count(*) FROM id_alias";
 
 pub const OLDEST_ALIAS_SQL: &str = "\
-SELECT kind, dropped FROM id_alias
-ORDER BY kind ASC, dropped ASC
-LIMIT 1";
+SELECT kind, dropped FROM id_alias ORDER BY ord ASC LIMIT 1";
+
+pub const PRUNE_ALIAS_SQL: &str = "\
+DELETE FROM id_alias
+WHERE ord = (SELECT min(ord) FROM id_alias)
+AND (SELECT count(*) FROM id_alias) > 1024";
+
+pub const SCOPED_CHILDREN_SQL: &str = "\
+SELECT kind, local, remote_int FROM id_map
+WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
+
+pub const SCOPED_CHILDREN_PLAN_SQL: &str = concat!(
+    "EXPLAIN QUERY PLAN\n",
+    "SELECT kind, local, remote_int FROM id_map
+WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2"
+);
+
+pub const RETARGET_PARENT_SQL: &str = "\
+UPDATE id_map SET parent_local = ?3
+WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
+
+pub const RETARGET_PARENT_PLAN_SQL: &str = "\
+EXPLAIN QUERY PLAN
+UPDATE id_map SET parent_local = ?3
+WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
+
+pub const REWRITE_TARGET_SQL: &str = "\
+UPDATE outbox SET target_local = ?3
+WHERE status != 3 AND target_kind = ?1 AND target_local = ?2";
+
+pub const REWRITE_WAITING_SQL: &str = "\
+UPDATE outbox SET waiting_local = ?3
+WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
+
+pub const LIVE_OUTBOX_SQL: &str = "\
+SELECT seq_id, payload FROM outbox WHERE status != 3";
+
+pub const WRITE_PAYLOAD_SQL: &str = "UPDATE outbox SET payload = ?2 WHERE seq_id = ?1";
 
 pub const UPSERT_ENTITY_SQL: &str = "\
 INSERT INTO entity (kind, local, bytes) VALUES (?1, ?2, ?3)

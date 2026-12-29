@@ -168,9 +168,7 @@ async fn outbox_line() -> Result<(), String> {
         _ => return Err("fail outbox row missing".to_string()),
     }
     let mut worker = yomi_outbox::OutboxWorker::with_defaults();
-    let cap = yomi_id::CodecCap::new();
-    let mut ids = yomi_id::IdMap::new();
-    ids.restore_high_water(&cap, 9);
+    let mut edge = yomi_id::IdEdge::new();
     store
         .write_tx(|tx| {
             let claimed = worker
@@ -187,22 +185,28 @@ async fn outbox_line() -> Result<(), String> {
     if parked.status != 2 || parked.waiting_local != Some(8) || parked.attempts != 0 {
         return Err("fail outbox not waiting".to_string());
     }
-    yomi_outbox::bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut yomi_outbox::IdCtx {
-            cap: &cap,
-            ids: &mut ids,
-        },
-        yomi_outbox::BindAsk {
-            kind: dep.kind,
-            optimistic: yomi_id::LocalId::<()>::from_raw(8),
-            remote: cap.remote_i64::<()>(80),
-            prefer_visible: |id, _| id,
-            now_ms: 12,
-        },
-    )
-    .map_err(|err| format!("fail outbox bind {err:?}"))?;
+    store
+        .write_tx(|tx| {
+            tx.note_local(8)?;
+            let mut waits = yomi_outbox::OutboxWaits::new(&mut worker, tx, 12);
+            edge.restore(&mut waits)
+                .map_err(yomi_storage::persist_err)?;
+            let remote = edge.remote_i64::<()>(80);
+            let (_outcome, ticket) = edge
+                .bind_in_tx(
+                    &mut waits,
+                    yomi_id::BindAsk {
+                        kind: dep.kind,
+                        optimistic: yomi_id::LocalId::<()>::from_raw(8),
+                        remote,
+                        prefer_visible: |id, _| id,
+                    },
+                )
+                .map_err(yomi_storage::persist_err)?;
+            edge.commit(ticket);
+            Ok(())
+        })
+        .map_err(|err| format!("fail outbox bind {err:?}"))?;
     let woken = store
         .read_tx(|rx| rx.outbox_state(seq))
         .map_err(|err| format!("fail outbox woken {err:?}"))?

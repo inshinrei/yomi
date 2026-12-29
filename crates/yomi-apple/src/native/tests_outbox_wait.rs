@@ -103,6 +103,18 @@ fn retarget_alias_searches_the_winner_index() {
 }
 
 #[test]
+fn scoped_parent_update_searches_the_parent_index() {
+    let path = scratch("parent-plan");
+    let store = migrated(&path);
+    let plan = explain(&store, yomi_storage::RETARGET_PARENT_SQL);
+    assert!(plan.contains("SEARCH"), "{plan}");
+    assert!(plan.contains("id_map_parent"), "{plan}");
+    assert!(!plan.contains("SCAN id_map"), "{plan}");
+    let kids = explain(&store, yomi_storage::SCOPED_CHILDREN_SQL);
+    assert!(kids.contains("id_map_parent"), "{kids}");
+}
+
+#[test]
 fn alias_rejects_dropped_equal_to_winner() {
     let path = scratch("alias-self");
     let mut store = migrated(&path);
@@ -143,22 +155,19 @@ fn alias_retention_keeps_a_parked_dropped_key() {
             tx.insert_id(&int_row(1, 50_002, 2))?;
             tx.insert_alias(1, 2, 50_002)?;
             tx.retarget_alias(1, 2, 50_002)?;
-            let _ = worker.on_remote_bound(tx, key(1, 2), 12)?;
+            tx.rewrite_outbox_local(1, 1, 50_001)?;
+            let _ = worker.on_remote_bound(tx, key(1, 50_001), 12)?;
             while tx.alias_count()? > 1_024 {
-                let Some((kind, dropped)) = tx.oldest_alias()? else {
-                    break;
-                };
-                if !tx.prune_alias(kind, dropped)? {
-                    break;
-                }
+                tx.evict_alias()?;
             }
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        store.read_tx(|rx| rx.alias_winner(1, 1)).unwrap(),
-        Some(50_001)
-    );
+    let state = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
+    assert_eq!(state.status, 0);
+    assert_eq!(state.waiting_local, None);
+    let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
+    assert_eq!(row.target_local, 50_001);
 }
 
 #[test]

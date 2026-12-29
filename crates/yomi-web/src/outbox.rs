@@ -160,7 +160,6 @@ impl<'conn> OutboxWrite<'conn> {
         &mut self,
         waiting_kind: u16,
         waiting_local: u64,
-        _now_ms: u64,
     ) -> Result<usize, StorageError> {
         self.wake
             .execute(params![i64::from(waiting_kind), put_u64(waiting_local)])

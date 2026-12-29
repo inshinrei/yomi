@@ -53,13 +53,24 @@ fn persist_and_wake(
     row: &IdRow,
     now_ms: u64,
 ) -> usize {
-    if tx.id_by_local(row.kind, row.local).unwrap().is_some() {
-        let _ = tx.delete_id(row.kind, row.local).unwrap();
-    }
-    tx.insert_id(row).unwrap();
-    worker
-        .on_remote_bound(tx, key(row.kind, row.local), now_ms)
-        .unwrap()
+    tx.note_local(row.local).unwrap();
+    let mut edge = yomi_id::IdEdge::new();
+    let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
+    edge.restore(&mut waits).unwrap();
+    let remote = edge.remote_i64::<()>(row.remote_int);
+    let (_outcome, ticket) = edge
+        .bind_in_tx(
+            &mut waits,
+            yomi_id::BindAsk {
+                kind: EntityKind(row.kind),
+                optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
+                remote,
+                prefer_visible: |id, _| id,
+            },
+        )
+        .unwrap();
+    edge.commit(ticket);
+    1
 }
 
 fn persist_collapse(
@@ -69,11 +80,38 @@ fn persist_collapse(
     dropped: EntityKey,
     now_ms: u64,
 ) -> usize {
-    let _ = tx.delete_id(dropped.kind.0, dropped.local_raw).unwrap();
-    tx.insert_alias(dropped.kind.0, dropped.local_raw, winner.local)
+    tx.note_local(winner.local).unwrap();
+    tx.note_local(dropped.local_raw).unwrap();
+    let mut edge = yomi_id::IdEdge::new();
+    let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
+    edge.restore(&mut waits).unwrap();
+    let remote = edge.remote_i64::<()>(winner.remote_int);
+    let (_first, ticket) = edge
+        .bind_in_tx(
+            &mut waits,
+            yomi_id::BindAsk {
+                kind: EntityKind(winner.kind),
+                optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
+                remote: remote.clone(),
+                prefer_visible: |id, _| id,
+            },
+        )
         .unwrap();
-    persist_and_wake(worker, tx, winner, now_ms)
-        + worker.on_remote_bound(tx, dropped, now_ms).unwrap()
+    edge.commit(ticket);
+    let (outcome, ticket) = edge
+        .bind_in_tx(
+            &mut waits,
+            yomi_id::BindAsk {
+                kind: dropped.kind,
+                optimistic: yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
+                remote,
+                prefer_visible: |_, holder| holder,
+            },
+        )
+        .unwrap();
+    edge.commit(ticket);
+    assert!(matches!(outcome, yomi_id::BindOutcome::Collapsed { .. }));
+    2
 }
 
 #[cfg(test)]
@@ -171,7 +209,6 @@ mod tests {
         worker
             .park_waiting_remote(&mut store, winner_wait, winner_gen, key(CHAT, 5), 11)
             .unwrap();
-        store.insert_id(&int_row(CHAT, 4, 1)).unwrap();
         let woke = persist_collapse(
             &mut worker,
             &mut store,
@@ -280,9 +317,6 @@ mod tests {
         worker
             .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 3), 10)
             .unwrap();
-        store.insert_id(&int_row(CHAT, 3, 3)).unwrap();
-        assert_eq!(store.status(seq), Some(2));
-        let _ = store.delete_id(CHAT, 3).unwrap();
         let woke = persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 3, 3), 11);
         assert_eq!(woke, 1);
         assert_eq!(store.status(seq), Some(0));

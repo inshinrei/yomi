@@ -4,16 +4,13 @@
 extern crate alloc;
 
 mod backoff;
-mod bind;
-mod encode;
 mod meta;
-mod wire;
+mod waits;
 mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
-pub use bind::{BindAsk, bind_and_persist, persist_outcome, resolve_and_persist};
-pub use encode::{EncodeLease, IdCtx};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
+pub use waits::OutboxWaits;
 pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
 pub use yomi_id::LocalPayload;
 
@@ -67,6 +64,17 @@ impl OutboxWorker {
         now_ms: u64,
     ) -> Result<u64, StorageError> {
         Self::check_enqueue(target, op_kind, payload)?;
+        let target = canonical_key(tx, target)?;
+        let (_, _, keys) =
+            Payload::decode(payload.as_bytes()).map_err(|_| StorageError::Constraint)?;
+        let mut canon = alloc::vec::Vec::new();
+        for key in keys {
+            canon.push(canonical_key(tx, key)?);
+            tx.note_local(key.local_raw)?;
+        }
+        tx.note_local(target.local_raw)?;
+        let payload =
+            Payload::encode(op_kind, target, &canon).map_err(|_| StorageError::Constraint)?;
         tx.insert_outbox(&OutboxInsert {
             target_kind: target.kind.0,
             target_local: target.local_raw,
@@ -75,6 +83,19 @@ impl OutboxWorker {
             now_ms,
         })
     }
+}
+
+fn canonical_key(tx: &mut dyn StorageTx, key: EntityKey) -> Result<EntityKey, StorageError> {
+    let Some(winner) = tx.alias_winner(key.kind.0, key.local_raw)? else {
+        return Ok(key);
+    };
+    if tx.alias_winner(key.kind.0, winner)?.is_some() {
+        return Err(StorageError::Constraint);
+    }
+    Ok(EntityKey {
+        kind: key.kind,
+        local_raw: winner,
+    })
 }
 
 const _: () = {
@@ -92,7 +113,7 @@ const _: () = {
     assert!(core::mem::align_of::<OutboxWorker>() == 8);
     assert!(core::mem::size_of::<LeaseOutcome>() == 1);
     assert!(core::mem::align_of::<LeaseOutcome>() == 1);
-    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 48);
+    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 40);
     assert!(core::mem::align_of::<yomi_storage::OutboxPark>() == 8);
 };
 
@@ -104,7 +125,7 @@ const _: () = {
     assert!(core::mem::align_of::<OutboxWorker>() == 8);
     assert!(core::mem::size_of::<LeaseOutcome>() == 1);
     assert!(core::mem::align_of::<LeaseOutcome>() == 1);
-    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 48);
+    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 40);
     assert!(core::mem::align_of::<yomi_storage::OutboxPark>() == 8);
 };
 

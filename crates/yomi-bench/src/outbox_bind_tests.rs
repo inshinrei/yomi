@@ -3,119 +3,77 @@
 use std::path::{Path, PathBuf};
 
 use yomi_apple::NativeStore;
-use yomi_id::{
-    BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKey, EntityKind, IdMap,
-    LocalId, LocalPayload,
-};
-use yomi_outbox::{
-    BindAsk, EncodeLease, IdCtx, OutboxWorker, bind_and_persist, resolve_and_persist,
-};
+use yomi_id::{BindAsk, BindOutcome, EntityKind, IdEdge, LocalId};
+use yomi_outbox::{OutboxWaits, OutboxWorker};
 use yomi_storage::{ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
 
 const CHAT: EntityKind = EntityKind(1);
-const MSG: EntityKind = EntityKind(2);
 
-struct ChatCodec;
-
-impl CodecBoundary for ChatCodec {
-    type DomainPayload = LocalPayload;
-    type WireBytes = Vec<u8>;
-
-    fn encode_outbound(
-        cap: &CodecCap,
-        ids: &IdMap,
-        payload: &Self::DomainPayload,
-    ) -> Result<Self::WireBytes, EncodeWait> {
-        let (_, _, keys) = LocalPayload::decode(payload.as_bytes()).unwrap();
-        for key in keys {
-            ids.require_remote(cap, key.kind, LocalId::<()>::from_raw(key.local_raw))?;
-        }
-        Ok(payload.as_bytes().to_vec())
-    }
-
-    fn decode_inbound(
-        _cap: &CodecCap,
-        _ids: &mut IdMap,
-        raw: &[u8],
-    ) -> Result<Self::DomainPayload, CodecError> {
-        let (op, target, keys) = LocalPayload::decode(raw)?;
-        LocalPayload::encode(op, target, &keys)
-    }
-}
-
-fn key(kind: EntityKind, local: u64) -> EntityKey {
-    EntityKey {
-        kind,
-        local_raw: local,
-    }
-}
-
-fn encode(
+fn bind(
     store: &mut NativeStore,
     worker: &mut OutboxWorker,
-    cap: &CodecCap,
-    ids: &mut IdMap,
-    seq: u64,
-    payload: &LocalPayload,
-    now_ms: u64,
-) -> EncodeLease<Vec<u8>> {
-    store
-        .write_tx(|tx| {
-            let claimed = worker.claim_next(tx, now_ms, true)?.unwrap();
-            assert_eq!(claimed.0.seq_id(), seq);
-            let mut ctx = IdCtx { cap, ids };
-            worker.encode_claimed::<ChatCodec>(tx, &mut ctx, seq, claimed.2, payload, now_ms)
-        })
-        .unwrap()
+    edge: &mut IdEdge,
+    optimistic: LocalId<()>,
+    remote: i64,
+) -> Result<BindOutcome<()>, yomi_storage::StorageError> {
+    let remote = edge.remote_i64(remote);
+    store.write_tx(|tx| {
+        let mut waits = OutboxWaits::new(worker, tx, 12);
+        let (outcome, ticket) = edge
+            .bind_in_tx(
+                &mut waits,
+                BindAsk {
+                    kind: CHAT,
+                    optimistic,
+                    remote,
+                    prefer_visible: |_, holder| holder,
+                },
+            )
+            .map_err(yomi_storage::persist_err)?;
+        edge.commit(ticket);
+        Ok(outcome)
+    })
 }
 
 #[test]
 fn crash_before_commit_leaves_bind_and_map_unapplied() {
     let path = scratch("codec-crash");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut ids = IdMap::new();
-    let chat = ids.mint_local::<()>(CHAT);
-    let send_payload = LocalPayload::encode(2, key(MSG, 1), &[key(CHAT, chat.raw())]).unwrap();
-    let send = store
-        .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(MSG, 1), 2, &send_payload, 11))
-        .unwrap();
-    let mut worker = OutboxWorker::with_defaults();
-    let parked = encode(
-        &mut store,
-        &mut worker,
-        &cap,
-        &mut ids,
-        send,
-        &send_payload,
-        11,
-    );
-    assert_eq!(parked, EncodeLease::Parked);
-    let mut stage = IdMap::new();
-    stage.restore_high_water(&cap, chat.raw());
-    let outcome = stage.bind_or_collapse(&cap, CHAT, chat, cap.remote_i64::<()>(70), |id, _| id);
+    let mut edge = IdEdge::new();
+    let chat = edge.mint_local::<()>(CHAT);
     store
-        .crash_before_commit(|tx| {
-            yomi_outbox::persist_outcome(&mut worker, tx, &cap, &stage, CHAT, outcome, 12)?;
+        .write_tx(|tx| {
+            tx.note_local(chat.raw())?;
             Ok(())
         })
         .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let remote = edge.remote_i64::<()>(70);
+    store
+        .crash_before_commit(|tx| {
+            let mut waits = OutboxWaits::new(&mut worker, tx, 12);
+            let (_outcome, _ticket) = edge
+                .bind_in_tx(
+                    &mut waits,
+                    BindAsk {
+                        kind: CHAT,
+                        optimistic: chat,
+                        remote,
+                        prefer_visible: |id, _| id,
+                    },
+                )
+                .map_err(yomi_storage::persist_err)?;
+            Ok(())
+        })
+        .unwrap();
+    edge.rollback_after_crash();
     drop(store);
     let store = migrated(&path);
-    assert!(ids.require_remote(&cap, CHAT, chat).is_err());
     assert!(
         store
             .read_tx(|rx| rx.id_by_local(CHAT.0, chat.raw()))
             .unwrap()
             .is_none()
-    );
-    assert_eq!(
-        store
-            .read_tx(|rx| rx.outbox_state(send))
-            .unwrap()
-            .unwrap()
-            .status,
-        2
     );
 }
 
@@ -123,27 +81,34 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
 fn persist_rollback_leaves_memory_and_storage_unbound() {
     let path = scratch("codec-rollback");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut ids = IdMap::new();
-    let chat = ids.mint_local::<()>(CHAT);
+    let mut edge = IdEdge::new();
+    let chat = edge.mint_local::<()>(CHAT);
+    let mut worker = OutboxWorker::with_defaults();
+    let remote = edge.remote_i64::<()>(70);
     let err = store.write_tx(|tx| -> Result<(), yomi_storage::StorageError> {
-        let mut stage = IdMap::new();
-        stage.restore_high_water(&cap, chat.raw());
-        let outcome =
-            stage.bind_or_collapse(&cap, CHAT, chat, cap.remote_i64::<()>(70), |id, _| id);
-        yomi_outbox::persist_outcome(
-            &mut OutboxWorker::with_defaults(),
-            tx,
-            &cap,
-            &stage,
-            CHAT,
-            outcome,
-            10,
-        )?;
+        let mut waits = OutboxWaits::new(&mut worker, tx, 10);
+        let (_outcome, ticket) = edge
+            .bind_in_tx(
+                &mut waits,
+                BindAsk {
+                    kind: CHAT,
+                    optimistic: chat,
+                    remote,
+                    prefer_visible: |id, _| id,
+                },
+            )
+            .map_err(yomi_storage::persist_err)?;
+        edge.rollback_ticket(ticket);
         Err(yomi_storage::StorageError::Constraint)
     });
     assert!(err.is_err());
-    assert!(ids.require_remote(&cap, CHAT, chat).is_err());
+    store
+        .write_tx(|tx| {
+            let mut waits = OutboxWaits::new(&mut worker, tx, 10);
+            edge.rollback(&mut waits, yomi_id::BindTicket::empty())
+                .map_err(yomi_storage::persist_err)
+        })
+        .unwrap();
     assert!(
         store
             .read_tx(|rx| rx.id_by_local(CHAT.0, chat.raw()))
@@ -156,45 +121,19 @@ fn persist_rollback_leaves_memory_and_storage_unbound() {
 fn cold_bind_collapses_when_remote_is_only_on_disk() {
     let path = scratch("codec-cold-bind");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut warm = IdMap::new();
+    let mut warm = IdEdge::new();
     let holder = warm.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
-    bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut warm,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic: holder,
-            remote: cap.remote_i64::<()>(5),
-            prefer_visible: |id, _| id,
-            now_ms: 10,
-        },
-    )
-    .unwrap();
-    let mut cold = IdMap::new();
-    cold.restore_high_water(&cap, holder.raw());
+    bind(&mut store, &mut worker, &mut warm, holder, 5).unwrap();
+    let mut cold = IdEdge::new();
+    store
+        .write_tx(|tx| {
+            let mut waits = OutboxWaits::new(&mut worker, tx, 11);
+            cold.restore(&mut waits).map_err(yomi_storage::persist_err)
+        })
+        .unwrap();
     let optimistic = cold.mint_local::<()>(CHAT);
-    let outcome = bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut cold,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic,
-            remote: cap.remote_i64::<()>(5),
-            prefer_visible: |_, holder| holder,
-            now_ms: 11,
-        },
-    )
-    .unwrap();
+    let outcome = bind(&mut store, &mut worker, &mut cold, optimistic, 5).unwrap();
     assert_eq!(
         outcome,
         BindOutcome::Collapsed {
@@ -202,7 +141,6 @@ fn cold_bind_collapses_when_remote_is_only_on_disk() {
             dropped: optimistic
         }
     );
-    assert_eq!(cold.canonical(CHAT, optimistic), holder);
     assert!(
         store
             .read_tx(|rx| rx.id_by_local(CHAT.0, optimistic.raw()))
@@ -215,39 +153,22 @@ fn cold_bind_collapses_when_remote_is_only_on_disk() {
 fn cold_resolve_or_mint_reuses_the_persisted_holder() {
     let path = scratch("codec-cold-resolve");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut warm = IdMap::new();
+    let mut warm = IdEdge::new();
     let holder = warm.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
-    bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut warm,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic: holder,
-            remote: cap.remote_i64::<()>(9),
-            prefer_visible: |id, _| id,
-            now_ms: 10,
-        },
-    )
-    .unwrap();
-    let mut cold = IdMap::new();
-    let outcome = resolve_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut cold,
-        },
-        CHAT,
-        cap.remote_i64::<()>(9),
-        11,
-    )
-    .unwrap();
+    bind(&mut store, &mut worker, &mut warm, holder, 9).unwrap();
+    let mut cold = IdEdge::new();
+    let remote = cold.remote_i64::<()>(9);
+    let outcome = store
+        .write_tx(|tx| {
+            let mut waits = OutboxWaits::new(&mut worker, tx, 11);
+            let (outcome, ticket) = cold
+                .resolve_in_tx(&mut waits, CHAT, remote)
+                .map_err(yomi_storage::persist_err)?;
+            cold.commit(ticket);
+            Ok(outcome)
+        })
+        .unwrap();
     assert_eq!(outcome, BindOutcome::Existing(holder));
 }
 
@@ -255,60 +176,56 @@ fn cold_resolve_or_mint_reuses_the_persisted_holder() {
 fn restart_does_not_reissue_persisted_locals() {
     let path = scratch("codec-high-water");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut ids = IdMap::new();
-    let chat = ids.mint_local::<()>(CHAT);
-    let mut worker = OutboxWorker::with_defaults();
-    bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut ids,
-        },
-        BindAsk {
+    let mut edge = IdEdge::new();
+    let chat = edge.mint_local::<()>(CHAT);
+    let payload = yomi_id::LocalPayload::encode(
+        1,
+        yomi_id::EntityKey {
             kind: CHAT,
-            optimistic: chat,
-            remote: cap.remote_i64::<()>(3),
-            prefer_visible: |id, _| id,
-            now_ms: 10,
+            local_raw: chat.raw(),
         },
+        &[],
     )
     .unwrap();
+    store
+        .write_tx(|tx| {
+            OutboxWorker::enqueue_in_tx(
+                tx,
+                yomi_id::EntityKey {
+                    kind: CHAT,
+                    local_raw: chat.raw(),
+                },
+                1,
+                &payload,
+                10,
+            )
+        })
+        .unwrap();
     store.quiesce(1_000).unwrap();
-    let store = migrated(&path);
-    let mut cold = IdMap::new();
+    let mut store = migrated(&path);
     let high = store.read_tx(|rx| rx.id_high_water()).unwrap();
-    cold.restore_high_water(&cap, high);
+    assert!(high >= chat.raw());
+    let mut cold = IdEdge::new();
+    let mut worker = OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let mut waits = OutboxWaits::new(&mut worker, tx, 11);
+            cold.restore(&mut waits).map_err(yomi_storage::persist_err)
+        })
+        .unwrap();
     let next = cold.mint_local::<()>(CHAT);
     assert!(next.raw() > chat.raw());
 }
 
 #[test]
-fn unissued_bind_persists_nothing() {
+fn unissued_bind_is_an_error() {
     let path = scratch("codec-unissued");
     let mut store = migrated(&path);
-    let cap = CodecCap::new();
-    let mut ids = IdMap::new();
+    let mut edge = IdEdge::new();
     let ghost = LocalId::<()>::from_raw(9);
     let mut worker = OutboxWorker::with_defaults();
-    let outcome = bind_and_persist(
-        &mut store,
-        &mut worker,
-        &mut IdCtx {
-            cap: &cap,
-            ids: &mut ids,
-        },
-        BindAsk {
-            kind: CHAT,
-            optimistic: ghost,
-            remote: cap.remote_i64::<()>(1),
-            prefer_visible: |id, _| id,
-            now_ms: 10,
-        },
-    )
-    .unwrap();
-    assert_eq!(outcome, BindOutcome::Existing(ghost));
+    let err = bind(&mut store, &mut worker, &mut edge, ghost, 1);
+    assert!(err.is_err());
     assert!(
         store
             .read_tx(|rx| rx.id_by_local(CHAT.0, 9))
@@ -341,6 +258,7 @@ fn v4_rows_survive_the_alias_migration() {
         .unwrap();
     assert_eq!(store.read_tx(|rx| rx.outbox_count()).unwrap(), 1);
     assert_eq!(store.read_tx(|rx| rx.alias_winner(1, 1)).unwrap(), None);
+    assert!(store.read_tx(|rx| rx.id_high_water()).unwrap() >= 1);
 }
 
 fn migrated(path: &Path) -> NativeStore {

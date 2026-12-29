@@ -131,13 +131,11 @@ impl OutboxWorker {
             return Ok(LeaseOutcome::Stale);
         }
         let mut local = dep.local_raw;
-        let mut hops = 0u8;
-        while hops < 32 {
-            let Some(winner) = tx.alias_winner(dep.kind.0, local)? else {
-                break;
-            };
+        if let Some(winner) = tx.alias_winner(dep.kind.0, local)? {
+            if tx.alias_winner(dep.kind.0, winner)?.is_some() {
+                return Err(StorageError::Constraint);
+            }
             local = winner;
-            hops = hops.saturating_add(1);
         }
         let canonical = EntityKey {
             kind: dep.kind,
@@ -165,7 +163,8 @@ impl OutboxWorker {
         dep: EntityKey,
         now_ms: u64,
     ) -> Result<usize, StorageError> {
-        tx.wake_outbox(dep.kind.0, dep.local_raw, now_ms)
+        let _ = now_ms;
+        tx.wake_outbox(dep.kind.0, dep.local_raw)
     }
 
     pub fn prune_dead_letter(
@@ -191,7 +190,7 @@ pub fn park_decision(
     lease_gen: u64,
     dep: EntityKey,
     bound: bool,
-    now_ms: u64,
+    _now_ms: u64,
 ) -> OutboxPark {
     if bound {
         OutboxPark {
@@ -199,7 +198,6 @@ pub fn park_decision(
             lease_gen,
             waiting_kind: None,
             waiting_local: None,
-            now_ms,
         }
     } else {
         OutboxPark {
@@ -207,7 +205,6 @@ pub fn park_decision(
             lease_gen,
             waiting_kind: Some(dep.kind.0),
             waiting_local: Some(dep.local_raw),
-            now_ms,
         }
     }
 }

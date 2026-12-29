@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod alias;
 mod codec;
+mod edge;
 mod evict;
 mod hash;
 mod hydrate;
@@ -12,6 +13,7 @@ mod local;
 mod map;
 mod outcome;
 mod payload;
+mod persist;
 #[cfg(feature = "race-harness")]
 mod race;
 mod remote;
@@ -19,9 +21,11 @@ mod route;
 mod scope;
 
 pub use codec::{CodecBoundary, CodecError, EncodeWait};
+pub use edge::{BindAsk, BindTicket, EncodeLease, IdEdge};
 pub use local::{EntityKey, EntityKind, LocalId};
 pub use map::{ALIAS_CAP, BindOutcome, COLD_CAP, IdMap, PAIR_CAP, TEXT_BYTE_CAP};
 pub use payload::{LocalPayload, PAYLOAD_CAP};
+pub use persist::{EdgeTx, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
 #[cfg(feature = "race-harness")]
 pub use race::{ack_i64, poll_i64, read_i64};
 pub use remote::{BorrowedRemote, CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId, RemoteTextError};

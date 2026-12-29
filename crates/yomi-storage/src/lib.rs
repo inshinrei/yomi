@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod blob;
+mod edge;
 mod error;
 mod plan;
 mod port;
@@ -14,6 +15,7 @@ pub use blob::{
     BlobHostHook, BlobId, BlobIndex, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql,
     blob_meta_from_sql, evict_blobs, recover_pending, remove_blob,
 };
+pub use edge::{TxIds, map_err, persist_err, rewrite_payload};
 pub use error::{DurabilityMode, StorageError};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{
@@ -25,16 +27,19 @@ pub use schema::{
     BEGIN_DEFERRED, BEGIN_IMMEDIATE, CLEAR_BLOB_PENDING_SQL, COUNT_ALIAS_SQL, COUNT_ENTITY_SQL,
     COUNT_FAILED_SQL, COUNT_OUTBOX_SQL, DELETE_BLOB_SQL, DELETE_ID_SQL, DOMAIN_OUTBOX_SQL,
     EVICT_BLOB_PLAN_SQL, ID_ALIAS_SQL_V5, ID_HIGH_WATER_SQL, ID_MIGRATIONS, ID_TEXT_MAX_BYTES,
-    INSERT_ALIAS_SQL, INSERT_ID_SQL, INSERT_OUTBOX_SQL, MARK_BLOB_PENDING_SQL, OLDEST_ALIAS_SQL,
-    OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_CLAIM_SQL_V4, OUTBOX_DEMOTE_PLAN_SQL,
-    OUTBOX_DEMOTE_SQL, OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_EVICT_SQL,
-    OUTBOX_FAIL_SQL, OUTBOX_FAILED_PLAN_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL, OUTBOX_PARK_SQL,
-    OUTBOX_PROMOTE_SQL, OUTBOX_READY_PLAN_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL,
-    OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL, OUTBOX_WAITING_PLAN_SQL, OUTBOX_WAITING_SQL,
-    OUTBOX_WAKE_SQL, PENDING_BLOB_SQL, PRUNE_ALIAS_SQL, RETARGET_ALIAS_PLAN_SQL,
-    RETARGET_ALIAS_SQL, SCAN_BLOB_SQL, SCHEMA_VERSION, SELECT_ALIAS_SQL, SELECT_BLOB_SQL,
-    SELECT_BY_LOCAL, SELECT_BY_REMOTE, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, TOUCH_BLOB_SQL,
-    UPSERT_BLOB_SQL, UPSERT_ENTITY_SQL, USER_VERSION_PRAGMA, pragma_assign,
+    INSERT_ALIAS_SQL, INSERT_ID_SQL, INSERT_OUTBOX_SQL, LIVE_OUTBOX_SQL, MARK_BLOB_PENDING_SQL,
+    NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OLDEST_ALIAS_SQL, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL,
+    OUTBOX_CLAIM_SQL_V4, OUTBOX_DEMOTE_PLAN_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_DUE_LEASE_PLAN_SQL,
+    OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_FAILED_PLAN_SQL,
+    OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL, OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL,
+    OUTBOX_READY_PLAN_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL,
+    OUTBOX_STATE_SQL, OUTBOX_WAITING_PLAN_SQL, OUTBOX_WAITING_SQL, OUTBOX_WAKE_SQL,
+    PENDING_BLOB_SQL, PRUNE_ALIAS_SQL, RETARGET_ALIAS_PLAN_SQL, RETARGET_ALIAS_SQL,
+    RETARGET_PARENT_PLAN_SQL, RETARGET_PARENT_SQL, REWRITE_TARGET_SQL, REWRITE_WAITING_SQL,
+    SCAN_BLOB_SQL, SCHEMA_VERSION, SCOPED_CHILDREN_PLAN_SQL, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL,
+    SELECT_BLOB_SQL, SELECT_BY_LOCAL, SELECT_BY_REMOTE, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL,
+    TOUCH_BLOB_SQL, UPSERT_BLOB_SQL, UPSERT_ENTITY_SQL, USER_VERSION_PRAGMA, WRITE_PAYLOAD_SQL,
+    pragma_assign,
 };
 
 #[cfg(test)]
@@ -64,7 +69,7 @@ const _: () = {
     assert!(size_of::<OutboxRow>() == 56 && align_of::<OutboxRow>() == 8);
     assert!(size_of::<OutboxState>() == 88 && align_of::<OutboxState>() == 8);
     assert!(size_of::<OutboxFail>() == 40 && align_of::<OutboxFail>() == 8);
-    assert!(size_of::<OutboxPark>() == 48 && align_of::<OutboxPark>() == 8);
+    assert!(size_of::<OutboxPark>() == 40 && align_of::<OutboxPark>() == 8);
     assert!(size_of::<OutboxClaim>() == 112 && align_of::<OutboxClaim>() == 8);
     assert!(size_of::<LeaseWrite>() == 1 && align_of::<LeaseWrite>() == 1);
 };
@@ -80,7 +85,7 @@ const _: () = {
     assert!(size_of::<OutboxRow>() == 48 && align_of::<OutboxRow>() == 8);
     assert!(size_of::<OutboxState>() == 88 && align_of::<OutboxState>() == 8);
     assert!(size_of::<OutboxFail>() == 40 && align_of::<OutboxFail>() == 8);
-    assert!(size_of::<OutboxPark>() == 48 && align_of::<OutboxPark>() == 8);
+    assert!(size_of::<OutboxPark>() == 40 && align_of::<OutboxPark>() == 8);
     assert!(size_of::<OutboxClaim>() == 104 && align_of::<OutboxClaim>() == 8);
     assert!(size_of::<LeaseWrite>() == 1 && align_of::<LeaseWrite>() == 1);
 };

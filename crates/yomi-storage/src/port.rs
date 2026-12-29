@@ -23,6 +23,19 @@ pub trait IdWrite {
     fn prune_alias(&mut self, kind: u16, dropped: u64) -> Result<bool, StorageError>;
     fn alias_count(&mut self) -> Result<u64, StorageError>;
     fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError>;
+    fn note_local(&mut self, local: u64) -> Result<(), StorageError>;
+    fn scoped_children(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<alloc::vec::Vec<(u16, u64, i64)>, StorageError>;
+    fn rewrite_outbox_local(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError>;
+    fn evict_alias(&mut self) -> Result<(), StorageError>;
 }
 
 pub trait StoreRead: IdRead {
@@ -46,12 +59,8 @@ pub trait StorageTx: IdWrite {
     ) -> Result<Option<OutboxClaim>, StorageError>;
     fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError>;
     fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError>;
-    fn wake_outbox(
-        &mut self,
-        waiting_kind: u16,
-        waiting_local: u64,
-        now_ms: u64,
-    ) -> Result<usize, StorageError>;
+    fn wake_outbox(&mut self, waiting_kind: u16, waiting_local: u64)
+    -> Result<usize, StorageError>;
     fn prune_outbox_dead_letter(
         &mut self,
         now_ms: u64,
@@ -127,7 +136,6 @@ pub struct OutboxPark {
     pub lease_gen: u64,
     pub waiting_kind: Option<u16>,
     pub waiting_local: Option<u64>,
-    pub now_ms: u64,
 }
 
 pub trait StoragePort {

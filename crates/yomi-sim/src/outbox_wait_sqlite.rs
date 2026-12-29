@@ -56,11 +56,24 @@ fn persist_and_wake(
     row: &IdRow,
     now_ms: u64,
 ) -> Result<(), yomi_storage::StorageError> {
-    if tx.id_by_local(row.kind, row.local)?.is_some() {
-        let _ = tx.delete_id(row.kind, row.local)?;
-    }
-    tx.insert_id(row)?;
-    worker.on_remote_bound(tx, key(row.kind, row.local), now_ms)?;
+    tx.note_local(row.local)?;
+    let mut edge = yomi_id::IdEdge::new();
+    let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
+    edge.restore(&mut waits)
+        .map_err(yomi_storage::persist_err)?;
+    let remote = edge.remote_i64::<()>(row.remote_int);
+    let (_outcome, ticket) = edge
+        .bind_in_tx(
+            &mut waits,
+            yomi_id::BindAsk {
+                kind: EntityKind(row.kind),
+                optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
+                remote,
+                prefer_visible: |id, _| id,
+            },
+        )
+        .map_err(yomi_storage::persist_err)?;
+    edge.commit(ticket);
     Ok(())
 }
 
@@ -71,15 +84,38 @@ fn persist_collapse(
     dropped: EntityKey,
     now_ms: u64,
 ) -> Result<usize, yomi_storage::StorageError> {
-    let _ = tx.delete_id(dropped.kind.0, dropped.local_raw)?;
-    tx.insert_alias(dropped.kind.0, dropped.local_raw, winner.local)?;
-    if tx.id_by_local(winner.kind, winner.local)?.is_some() {
-        let _ = tx.delete_id(winner.kind, winner.local)?;
-    }
-    tx.insert_id(winner)?;
-    let woke_winner = worker.on_remote_bound(tx, key(winner.kind, winner.local), now_ms)?;
-    let woke_dropped = worker.on_remote_bound(tx, dropped, now_ms)?;
-    Ok(woke_winner + woke_dropped)
+    tx.note_local(winner.local)?;
+    tx.note_local(dropped.local_raw)?;
+    let mut edge = yomi_id::IdEdge::new();
+    let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
+    edge.restore(&mut waits)
+        .map_err(yomi_storage::persist_err)?;
+    let remote = edge.remote_i64::<()>(winner.remote_int);
+    let (_first, ticket) = edge
+        .bind_in_tx(
+            &mut waits,
+            yomi_id::BindAsk {
+                kind: EntityKind(winner.kind),
+                optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
+                remote: remote.clone(),
+                prefer_visible: |id, _| id,
+            },
+        )
+        .map_err(yomi_storage::persist_err)?;
+    edge.commit(ticket);
+    let (_outcome, ticket) = edge
+        .bind_in_tx(
+            &mut waits,
+            yomi_id::BindAsk {
+                kind: dropped.kind,
+                optimistic: yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
+                remote,
+                prefer_visible: |_, holder| holder,
+            },
+        )
+        .map_err(yomi_storage::persist_err)?;
+    edge.commit(ticket);
+    Ok(2)
 }
 
 fn state(store: &NativeStore, seq: u64) -> yomi_storage::OutboxState {
@@ -191,9 +227,6 @@ fn sqlite_collapse_wakes_dropped_and_winner_waiters() {
             worker.park_waiting_remote(tx, winner_wait, winner_gen, key(1, 5), 11)?;
             Ok(())
         })
-        .unwrap();
-    store
-        .write_tx(|tx| tx.insert_id(&int_row(1, 4, 1)))
         .unwrap();
     let woke = store
         .write_tx(|tx| persist_collapse(&mut worker, tx, &int_row(1, 5, 40), key(1, 4), 12))

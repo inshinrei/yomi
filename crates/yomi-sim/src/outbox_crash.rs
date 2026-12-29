@@ -2,6 +2,8 @@ use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{IdRow, OutboxInsert, OutboxRow, RemoteKey, StorageError, StorageTx};
 
+use std::vec::Vec;
+
 /// Crash points on the optimistic-row + outbox `write_tx` path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommitCrash {
@@ -129,6 +131,31 @@ impl yomi_storage::IdWrite for MemTxStore {
     fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
         Ok(None)
     }
+
+    fn note_local(&mut self, _local: u64) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn scoped_children(
+        &mut self,
+        _parent_kind: u16,
+        _parent_local: u64,
+    ) -> Result<Vec<(u16, u64, i64)>, StorageError> {
+        Ok(Vec::new())
+    }
+
+    fn rewrite_outbox_local(
+        &mut self,
+        _kind: u16,
+        _dropped: u64,
+        _winner: u64,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn evict_alias(&mut self) -> Result<(), StorageError> {
+        Ok(())
+    }
 }
 
 impl StorageTx for MemTxStore {
@@ -210,7 +237,6 @@ impl StorageTx for MemTxStore {
         &mut self,
         _waiting_kind: u16,
         _waiting_local: u64,
-        _now_ms: u64,
     ) -> Result<usize, StorageError> {
         Err(StorageError::Constraint)
     }

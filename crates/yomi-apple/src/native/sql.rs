@@ -1,12 +1,13 @@
 use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
+use std::vec::Vec;
 use yomi_storage::{
     COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
-    IdRow, IdWrite, LeaseWrite, OLDEST_ALIAS_SQL, OutboxClaim, OutboxFail, OutboxInsert,
-    OutboxPark, OutboxRow, OutboxState, PRUNE_ALIAS_SQL, RETARGET_ALIAS_SQL, RemoteKey,
-    SELECT_ALIAS_SQL, StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA, put_u64,
-    remote_shape, take_u64,
+    IdRow, IdWrite, LIVE_OUTBOX_SQL, NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OLDEST_ALIAS_SQL,
+    OutboxRow, OutboxState, PRUNE_ALIAS_SQL, RETARGET_ALIAS_SQL, REWRITE_TARGET_SQL,
+    REWRITE_WAITING_SQL, RemoteKey, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL, StorageError, StoreRead,
+    USER_VERSION_PRAGMA, WRITE_PAYLOAD_SQL, put_u64, remote_shape, rewrite_payload, take_u64,
 };
 
 use super::outbox::{OutboxRead, OutboxWrite};
@@ -220,7 +221,7 @@ impl<'conn> Writer<'conn> {
         })
     }
 
-    fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
+    pub(crate) fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
         if self.domain.is_none() {
             self.domain = Some(DomainWrite::prepare(self.conn)?);
         }
@@ -230,7 +231,7 @@ impl<'conn> Writer<'conn> {
         }
     }
 
-    fn outbox_ops(&mut self) -> Result<&mut OutboxWrite<'conn>, StorageError> {
+    pub(crate) fn outbox_ops(&mut self) -> Result<&mut OutboxWrite<'conn>, StorageError> {
         if self.outbox.is_none() {
             self.outbox = Some(OutboxWrite::prepare(self.conn)?);
         }
@@ -255,6 +256,10 @@ impl IdWrite for Writer<'_> {
                 row.remote_text.as_str(),
             ])
             .map_err(map_err)?;
+        self.note_local(row.local)?;
+        if row.parent_local != 0 {
+            self.note_local(row.parent_local)?;
+        }
         Ok(())
     }
 
@@ -275,10 +280,22 @@ impl IdWrite for Writer<'_> {
     }
 
     fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
+        if dropped == winner {
+            return Err(StorageError::Constraint);
+        }
+        let ord: i64 = self
+            .conn
+            .query_row(NEXT_ALIAS_ORD_SQL, [], |row| row.get(0))
+            .map_err(map_err)?;
         self.conn
             .prepare_cached(INSERT_ALIAS_SQL)
             .map_err(map_err)?
-            .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
+            .execute(params![
+                i64::from(kind),
+                put_u64(dropped),
+                put_u64(winner),
+                ord
+            ])
             .map_err(map_err)?;
         Ok(())
     }
@@ -300,12 +317,12 @@ impl IdWrite for Writer<'_> {
         fetch_high_water(self.conn)
     }
 
-    fn prune_alias(&mut self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
+    fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
         let removed = self
             .conn
             .prepare_cached(PRUNE_ALIAS_SQL)
             .map_err(map_err)?
-            .execute(params![i64::from(kind), put_u64(dropped)])
+            .execute([])
             .map_err(map_err)?;
         Ok(removed > 0)
     }
@@ -317,13 +334,104 @@ impl IdWrite for Writer<'_> {
     fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
         fetch_oldest_alias(self.conn)
     }
+
+    fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_row_err)?;
+        if version < 5 {
+            return Ok(());
+        }
+        self.conn
+            .prepare_cached(NOTE_HIGH_WATER_SQL)
+            .map_err(map_err)?
+            .execute(params![put_u64(local)])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn scoped_children(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<Vec<(u16, u64, i64)>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(SCOPED_CHILDREN_SQL)
+            .map_err(map_err)?;
+        let mut rows = stmt
+            .query(params![i64::from(parent_kind), put_u64(parent_local)])
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(map_err)? {
+            let kind: i64 = row.get(0).map_err(map_row_err)?;
+            let local: i64 = row.get(1).map_err(map_row_err)?;
+            let id: i64 = row.get(2).map_err(map_row_err)?;
+            out.push((u16::try_from(kind).unwrap_or(0), take_u64(local), id));
+        }
+        Ok(out)
+    }
+
+    fn rewrite_outbox_local(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        rewrite_live(self.conn, kind, dropped, winner)
+    }
+
+    fn evict_alias(&mut self) -> Result<(), StorageError> {
+        self.conn
+            .prepare_cached(PRUNE_ALIAS_SQL)
+            .map_err(map_err)?
+            .execute([])
+            .map_err(map_err)?;
+        Ok(())
+    }
 }
 
 fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
-    let found: Option<i64> = conn
+    let found: i64 = conn
         .query_row(ID_HIGH_WATER_SQL, [], |row| row.get(0))
         .map_err(map_row_err)?;
-    Ok(found.map(take_u64).unwrap_or(0))
+    Ok(take_u64(found))
+}
+
+fn rewrite_live(
+    conn: &Connection,
+    kind: u16,
+    dropped: u64,
+    winner: u64,
+) -> Result<(), StorageError> {
+    conn.prepare_cached(REWRITE_TARGET_SQL)
+        .map_err(map_err)?
+        .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
+        .map_err(map_err)?;
+    conn.prepare_cached(REWRITE_WAITING_SQL)
+        .map_err(map_err)?
+        .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
+        .map_err(map_err)?;
+    let mut stmt = conn.prepare_cached(LIVE_OUTBOX_SQL).map_err(map_err)?;
+    let mut rows = stmt.query([]).map_err(map_err)?;
+    let mut updates = Vec::new();
+    while let Some(row) = rows.next().map_err(map_err)? {
+        let seq: i64 = row.get(0).map_err(map_row_err)?;
+        let payload: Vec<u8> = row.get(1).map_err(map_row_err)?;
+        if let Some(next) = rewrite_payload(&payload, kind, dropped, winner)? {
+            updates.push((seq, next));
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    for (seq, payload) in updates {
+        conn.prepare_cached(WRITE_PAYLOAD_SQL)
+            .map_err(map_err)?
+            .execute(params![seq, payload])
+            .map_err(map_err)?;
+    }
+    Ok(())
 }
 
 fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
@@ -351,60 +459,4 @@ fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>
         .optional()
         .map_err(map_row_err)
         .map(|found| found.map(take_u64))
-}
-
-impl StorageTx for Writer<'_> {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
-        self.domain()?.put_entity(kind, local, bytes)
-    }
-
-    fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
-        self.domain()?.entity_bytes(kind, local)
-    }
-
-    fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
-        self.domain()?.insert_outbox(row)
-    }
-
-    fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
-        self.domain()?.outbox_row(seq_id)
-    }
-
-    fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
-        self.outbox_ops()?.state(seq_id)
-    }
-
-    fn claim_outbox(
-        &mut self,
-        now_ms: u64,
-        lease_ms: u64,
-    ) -> Result<Option<OutboxClaim>, StorageError> {
-        self.outbox_ops()?.claim(now_ms, lease_ms)
-    }
-
-    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
-        self.outbox_ops()?.fail(fail)
-    }
-
-    fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError> {
-        self.outbox_ops()?.park(park)
-    }
-
-    fn wake_outbox(
-        &mut self,
-        waiting_kind: u16,
-        waiting_local: u64,
-        now_ms: u64,
-    ) -> Result<usize, StorageError> {
-        self.outbox_ops()?.wake(waiting_kind, waiting_local, now_ms)
-    }
-
-    fn prune_outbox_dead_letter(
-        &mut self,
-        now_ms: u64,
-        max_age_ms: u64,
-        max_rows: usize,
-    ) -> Result<usize, StorageError> {
-        self.outbox_ops()?.prune(now_ms, max_age_ms, max_rows)
-    }
 }
