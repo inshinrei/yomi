@@ -24,6 +24,7 @@ yomi-storage = { path = "../yomi-storage" }
 rtrb = { version = "=0.4.1", optional = true }
 yring = { version = "=0.3.25", optional = true }
 yomi-apple = { path = "../yomi-apple" }
+yomi-outbox = { path = "../yomi-outbox" }
 yomi-storage = { path = "../yomi-storage" }
 
 [lints]
@@ -56,6 +57,11 @@ required-features = ["count-alloc"]
 [[bin]]
 name = "yomi-write-tx"
 path = "src/bin/write_tx.rs"
+
+[[bin]]
+name = "yomi-outbox-claim"
+path = "src/bin/outbox_claim.rs"
+required-features = ["count-alloc"]
 
 [[bin]]
 name = "yomi-b1"

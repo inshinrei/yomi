@@ -1,6 +1,7 @@
 mod blob;
 mod cipher;
 mod open;
+mod outbox;
 mod preflight;
 mod rows;
 mod sql;

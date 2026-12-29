@@ -2,10 +2,12 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, OutboxInsert, OutboxRow, RemoteKey,
-    StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, LeaseWrite, OutboxClaim, OutboxFail,
+    OutboxInsert, OutboxRow, OutboxState, RemoteKey, StorageError, StorageTx, StoreRead,
+    USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
 };
 
+use super::outbox::{OutboxRead, OutboxWrite};
 use super::rows::{DomainRead, DomainWrite};
 
 pub(crate) use yomi_storage::{SELECT_BY_LOCAL, SELECT_BY_REMOTE};
@@ -114,6 +116,7 @@ pub(crate) struct Reader<'conn> {
     local: RefCell<CachedStatement<'conn>>,
     remote: RefCell<CachedStatement<'conn>>,
     domain: RefCell<Option<DomainRead<'conn>>>,
+    outbox: RefCell<Option<OutboxRead<'conn>>>,
 }
 
 impl<'conn> Reader<'conn> {
@@ -123,6 +126,7 @@ impl<'conn> Reader<'conn> {
             local: RefCell::new(conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?),
             remote: RefCell::new(conn.prepare_cached(SELECT_BY_REMOTE).map_err(map_err)?),
             domain: RefCell::new(None),
+            outbox: RefCell::new(None),
         })
     }
 
@@ -135,6 +139,17 @@ impl<'conn> Reader<'conn> {
         }
         let slot = self.domain.try_borrow_mut().map_err(|_| StorageError::Io)?;
         core::cell::RefMut::filter_map(slot, |domain| domain.as_mut()).map_err(|_| StorageError::Io)
+    }
+
+    fn outbox(&self) -> Result<core::cell::RefMut<'_, OutboxRead<'conn>>, StorageError> {
+        {
+            let mut slot = self.outbox.try_borrow_mut().map_err(|_| StorageError::Io)?;
+            if slot.is_none() {
+                *slot = Some(OutboxRead::prepare(self.conn)?);
+            }
+        }
+        let slot = self.outbox.try_borrow_mut().map_err(|_| StorageError::Io)?;
+        core::cell::RefMut::filter_map(slot, |outbox| outbox.as_mut()).map_err(|_| StorageError::Io)
     }
 }
 
@@ -159,6 +174,10 @@ impl StoreRead for Reader<'_> {
         self.domain()?.outbox_row(seq_id)
     }
 
+    fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
+        self.outbox()?.state(seq_id)
+    }
+
     fn outbox_count(&self) -> Result<u64, StorageError> {
         self.domain()?.outbox_count()
     }
@@ -175,6 +194,7 @@ pub(crate) struct Writer<'conn> {
     insert: CachedStatement<'conn>,
     delete: CachedStatement<'conn>,
     domain: Option<DomainWrite<'conn>>,
+    outbox: Option<OutboxWrite<'conn>>,
 }
 
 impl<'conn> Writer<'conn> {
@@ -186,6 +206,7 @@ impl<'conn> Writer<'conn> {
             insert: conn.prepare_cached(INSERT_ID_SQL).map_err(map_err)?,
             delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
             domain: None,
+            outbox: None,
         })
     }
 
@@ -195,6 +216,16 @@ impl<'conn> Writer<'conn> {
         }
         match self.domain.as_mut() {
             Some(domain) => Ok(domain),
+            None => Err(StorageError::Io),
+        }
+    }
+
+    fn outbox_ops(&mut self) -> Result<&mut OutboxWrite<'conn>, StorageError> {
+        if self.outbox.is_none() {
+            self.outbox = Some(OutboxWrite::prepare(self.conn)?);
+        }
+        match self.outbox.as_mut() {
+            Some(outbox) => Ok(outbox),
             None => Err(StorageError::Io),
         }
     }
@@ -249,5 +280,30 @@ impl StorageTx for Writer<'_> {
 
     fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         self.domain()?.outbox_row(seq_id)
+    }
+
+    fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
+        self.outbox_ops()?.state(seq_id)
+    }
+
+    fn claim_outbox(
+        &mut self,
+        now_ms: u64,
+        lease_ms: u64,
+    ) -> Result<Option<OutboxClaim>, StorageError> {
+        self.outbox_ops()?.claim(now_ms, lease_ms)
+    }
+
+    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
+        self.outbox_ops()?.fail(fail)
+    }
+
+    fn prune_outbox_dead_letter(
+        &mut self,
+        now_ms: u64,
+        max_age_ms: u64,
+        max_rows: usize,
+    ) -> Result<usize, StorageError> {
+        self.outbox_ops()?.prune(now_ms, max_age_ms, max_rows)
     }
 }

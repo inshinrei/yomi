@@ -134,6 +134,37 @@ impl StorageTx for MemTxStore {
             _ => Ok(None),
         }
     }
+
+    fn outbox_state(
+        &mut self,
+        _seq_id: u64,
+    ) -> Result<Option<yomi_storage::OutboxState>, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn claim_outbox(
+        &mut self,
+        _now_ms: u64,
+        _lease_ms: u64,
+    ) -> Result<Option<yomi_storage::OutboxClaim>, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn fail_outbox(
+        &mut self,
+        _fail: &yomi_storage::OutboxFail,
+    ) -> Result<yomi_storage::LeaseWrite, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn prune_outbox_dead_letter(
+        &mut self,
+        _now_ms: u64,
+        _max_age_ms: u64,
+        _max_rows: usize,
+    ) -> Result<usize, StorageError> {
+        Err(StorageError::Constraint)
+    }
 }
 
 fn fold(mut hash: u64, bytes: &[u8]) -> u64 {

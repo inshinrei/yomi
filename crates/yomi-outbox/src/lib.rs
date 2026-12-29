@@ -1,15 +1,21 @@
 #![forbid(unsafe_code)]
 #![no_std]
 
-mod meta;
+extern crate alloc;
 
+mod backoff;
+mod meta;
+mod worker;
+
+pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
+pub use worker::{LeaseOutcome, OutboxWorker, failure_decision};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};
 use yomi_storage::{OutboxInsert, StorageError, StorageTx};
 
-/// Defaults from the outbox module spec. Leasing and prune consume these later.
+/// Defaults from the outbox module spec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutboxConfig {
     pub lease_ms: u64,
@@ -30,8 +36,6 @@ impl OutboxConfig {
         max_attempts: 5,
     };
 }
-
-pub struct OutboxWorker;
 
 impl OutboxWorker {
     /// Decode-free enqueue checks: sealed payload header and cap.
@@ -79,12 +83,20 @@ const _: () = {
 const _: () = {
     assert!(core::mem::size_of::<OutboxConfig>() == 48);
     assert!(core::mem::align_of::<OutboxConfig>() == 8);
+    assert!(core::mem::size_of::<OutboxWorker>() == 64);
+    assert!(core::mem::align_of::<OutboxWorker>() == 8);
+    assert!(core::mem::size_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::align_of::<LeaseOutcome>() == 1);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     assert!(core::mem::size_of::<OutboxConfig>() == 40);
     assert!(core::mem::align_of::<OutboxConfig>() == 8);
+    assert!(core::mem::size_of::<OutboxWorker>() == 56);
+    assert!(core::mem::align_of::<OutboxWorker>() == 8);
+    assert!(core::mem::size_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::align_of::<LeaseOutcome>() == 1);
 };
 
 #[cfg(test)]
@@ -157,6 +169,18 @@ mod tests {
         assert_eq!(cfg.max_backoff_ms, 30_000);
         assert_eq!(cfg.dead_letter_max_rows, 200);
         assert_eq!(cfg.dead_letter_max_age_ms, 90 * 24 * 60 * 60 * 1_000);
+    }
+
+    #[test]
+    fn backoff_schedule_doubles_until_the_cap() {
+        let cfg = OutboxConfig::DEFAULT;
+        assert_eq!(crate::retry_delay_ms(cfg, 1, 0), 1_000);
+        assert_eq!(crate::retry_delay_ms(cfg, 2, 0), 2_000);
+        assert_eq!(crate::retry_delay_ms(cfg, 3, 0), 4_000);
+        assert_eq!(crate::retry_delay_ms(cfg, 4, 0), 8_000);
+        assert_eq!(crate::retry_delay_ms(cfg, 5, 0), 16_000);
+        assert_eq!(crate::retry_delay_ms(cfg, 6, 0), 30_000);
+        assert_eq!(crate::retry_delay_ms(cfg, 1, 500), 1_500);
     }
 
     #[test]

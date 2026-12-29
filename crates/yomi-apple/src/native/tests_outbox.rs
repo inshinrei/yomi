@@ -3,8 +3,10 @@ use std::path::Path;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::{OutboxEntryMeta, OutboxWorker};
 use yomi_storage::{
-    BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_FAILED_SQL, OUTBOX_READY_SQL,
-    OUTBOX_WAITING_SQL, OutboxInsert, RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
+    BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_DEMOTE_PLAN_SQL, OUTBOX_DEMOTE_SQL,
+    OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL,
+    OUTBOX_PROMOTE_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL, OUTBOX_WAITING_SQL, OutboxInsert,
+    RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
 };
 
 use super::store::NativeStore;
@@ -75,20 +77,234 @@ fn v2_rows_survive_the_outbox_migration() {
 }
 
 #[test]
+fn v3_outbox_rows_survive_the_claim_migration() {
+    let path = scratch("v3-claim");
+    let mut store = NativeStore::open(&path, 3).unwrap();
+    store.run_migrations(3, &ID_MIGRATIONS[..3]).unwrap();
+    {
+        let conn = store.connection().unwrap();
+        conn.execute_batch(
+            "INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 7, NULL, NULL, 1, x'70', 11, 0, 11, 0, 0);
+            INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 8, NULL, NULL, 1, x'70', 12, 0, 1012, 1, 0);
+            INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 9, NULL, NULL, 1, x'70', 13, 50, 13, 0, 1);
+            INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 10, 1, 7, 1, x'70', 14, 0, 14, 0, 2);
+            INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 11, NULL, NULL, 1, x'70', 15, 0, 15, 5, 3);",
+        )
+        .unwrap();
+    }
+    store.quiesce(1_000).unwrap();
+    let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    assert_eq!(store.read_tx(|rx| rx.outbox_count()).unwrap(), 5);
+    let ready = store.read_tx(|rx| rx.outbox_state(1)).unwrap().unwrap();
+    assert_eq!(ready.status, 0);
+    assert!(ready.claimable);
+    let delayed = store.read_tx(|rx| rx.outbox_state(2)).unwrap().unwrap();
+    assert_eq!(delayed.next_retry_at_ms, 1012);
+    assert!(!delayed.claimable);
+    let leased = store.read_tx(|rx| rx.outbox_state(3)).unwrap().unwrap();
+    assert_eq!(leased.status, 1);
+    assert!(!leased.claimable);
+    let waiting = store.read_tx(|rx| rx.outbox_state(4)).unwrap().unwrap();
+    assert_eq!(waiting.status, 2);
+    assert!(!waiting.claimable);
+    let failed = store.read_tx(|rx| rx.outbox_state(5)).unwrap().unwrap();
+    assert_eq!(failed.status, 3);
+    assert!(!failed.claimable);
+    assert_eq!(failed.failed_at_ms, 15);
+}
+
+#[test]
+fn claimable_requires_pending_status() {
+    let path = scratch("claimable-status");
+    let mut store = migrated(&path);
+    store
+        .write_tx(|tx| {
+            tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 1,
+                op_kind: 1,
+                payload: b"p",
+                now_ms: 11,
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    let conn = store.connection().unwrap();
+    let err = conn
+        .execute(
+            "UPDATE outbox SET status = 3, claimable = 1 WHERE seq_id = 1",
+            [],
+        )
+        .unwrap_err();
+    assert!(matches!(err, rusqlite::Error::SqliteFailure(_, _)));
+    let err = conn
+        .execute(
+            "UPDATE outbox SET status = 2, claimable = 1, waiting_kind = 1, waiting_local = 1 WHERE seq_id = 1",
+            [],
+        )
+        .unwrap_err();
+    assert!(matches!(err, rusqlite::Error::SqliteFailure(_, _)));
+}
+
+#[test]
 fn ready_waiting_and_failed_plans_use_partial_indexes() {
     let path = scratch("outbox-plan");
     let mut store = migrated(&path);
     fill_outbox(&mut store, 12_000);
     let ready = explain(&store, OUTBOX_READY_SQL);
-    assert!(
-        ready.contains("USING COVERING INDEX outbox_ready"),
-        "{ready}"
-    );
+    assert!(ready.contains("SEARCH"), "{ready}");
+    assert!(ready.contains("outbox_claim"), "{ready}");
     assert!(!ready.contains("SCAN outbox\n"), "{ready}");
     assert!(!ready.contains("SCAN TABLE outbox"), "{ready}");
     assert!(!ready.contains("TEMP B-TREE"), "{ready}");
+    let retry = explain_plan(&store, OUTBOX_DUE_RETRY_PLAN_SQL);
+    assert!(retry.contains("SEARCH"), "{retry}");
+    assert!(retry.contains("outbox_due_retry"), "{retry}");
+    assert!(!retry.contains("TEMP B-TREE"), "{retry}");
+    let lease = explain_plan(&store, OUTBOX_DUE_LEASE_PLAN_SQL);
+    assert!(lease.contains("SEARCH"), "{lease}");
+    assert!(lease.contains("outbox_due_lease"), "{lease}");
+    assert!(!lease.contains("TEMP B-TREE"), "{lease}");
+    let demote = explain_plan(&store, OUTBOX_DEMOTE_PLAN_SQL);
+    assert!(demote.contains("SEARCH"), "{demote}");
+    for sql in [
+        OUTBOX_PROMOTE_SQL,
+        OUTBOX_RECOVER_SQL,
+        OUTBOX_LEASE_SQL,
+        OUTBOX_DEMOTE_SQL,
+    ] {
+        let plan = explain(&store, sql);
+        assert!(plan.contains("SEARCH"), "{sql}\n{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN outbox\n"), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN TABLE outbox"), "{sql}\n{plan}");
+    }
+    assert!(!demote.contains("TEMP B-TREE"), "{demote}");
     assert_plan(&store, OUTBOX_WAITING_SQL, "outbox_waiting_remote");
-    assert_plan(&store, OUTBOX_FAILED_SQL, "outbox_failed");
+    assert_plan(&store, OUTBOX_FAILED_SQL, "outbox_failed_age");
+}
+
+#[test]
+fn interleaved_due_rows_claim_in_created_order() {
+    let path = scratch("outbox-interleave");
+    let mut store = migrated(&path);
+    let mut worker = OutboxWorker::with_defaults();
+    let (older, newer) = store
+        .write_tx(|tx| {
+            let older = tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 1,
+                op_kind: 1,
+                payload: b"a",
+                now_ms: 1,
+            })?;
+            let newer = tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 2,
+                op_kind: 1,
+                payload: b"b",
+                now_ms: 2,
+            })?;
+            Ok((older, newer))
+        })
+        .unwrap();
+    store
+        .write_tx(|tx| {
+            let claimed = worker.claim_next(tx, 2, true)?.unwrap();
+            assert_eq!(claimed.0.seq_id(), older);
+            worker.record_failure(tx, older, claimed.2, true, true, Some(10_000), 2, 0)?;
+            let claimed = worker.claim_next(tx, 2, true)?.unwrap();
+            assert_eq!(claimed.0.seq_id(), newer);
+            worker.record_failure(tx, newer, claimed.2, true, true, Some(100), 2, 0)?;
+            Ok(())
+        })
+        .unwrap();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 2_000, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), newer);
+    let later = store
+        .write_tx(|tx| worker.claim_next(tx, 20_000, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(later.0.seq_id(), older);
+}
+
+#[test]
+fn late_due_row_behind_a_long_prefix_is_claimed() {
+    let path = scratch("outbox-late-due");
+    let mut store = migrated(&path);
+    insert_rows(&mut store, 40);
+    let conn = store.connection().unwrap();
+    conn.execute_batch(
+        "UPDATE outbox SET claimable = 0, next_retry_at_ms = 1000000 WHERE seq_id < 40;
+         UPDATE outbox SET claimable = 0, next_retry_at_ms = 10 WHERE seq_id = 40;",
+    )
+    .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 10, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), 40);
+}
+
+#[test]
+fn late_expired_lease_behind_unexpired_prefix_is_claimed() {
+    let path = scratch("outbox-late-lease");
+    let mut store = migrated(&path);
+    insert_rows(&mut store, 40);
+    let conn = store.connection().unwrap();
+    conn.execute_batch(
+        "UPDATE outbox SET status = 1, claimable = 0, lease_until_ms = 1000000 WHERE seq_id < 40;
+         UPDATE outbox SET status = 1, claimable = 0, lease_until_ms = 10 WHERE seq_id = 40;",
+    )
+    .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 100, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), 40);
+}
+
+#[test]
+fn older_due_row_wins_over_newer_early_retries() {
+    let path = scratch("outbox-strict-order");
+    let mut store = migrated(&path);
+    insert_rows(&mut store, 111);
+    let conn = store.connection().unwrap();
+    conn.execute_batch(
+        "UPDATE outbox SET claimable = 0, next_retry_at_ms = 1000000 WHERE seq_id <= 40;
+         UPDATE outbox SET claimable = 0, next_retry_at_ms = 50 WHERE seq_id = 41;
+         UPDATE outbox SET claimable = 0, next_retry_at_ms = 1 WHERE seq_id >= 42;",
+    )
+    .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 50, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), 41);
 }
 
 #[test]
@@ -146,6 +362,25 @@ fn quiesce_after_enqueue_releases_fcntl_locks() {
     assert!(!any_locks_held(&path));
 }
 
+fn insert_rows(store: &mut NativeStore, rows: u64) {
+    store
+        .write_tx(|tx| {
+            let mut seq = 0;
+            while seq < rows {
+                tx.insert_outbox(&OutboxInsert {
+                    target_kind: 1,
+                    target_local: seq,
+                    op_kind: 1,
+                    payload: b"p",
+                    now_ms: seq,
+                })?;
+                seq += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 fn fill_outbox(store: &mut NativeStore, rows: u64) {
     store
         .write_tx(|tx| {
@@ -170,21 +405,21 @@ fn fill_outbox(store: &mut NativeStore, rows: u64) {
         match seq % 4 {
             1 => {
                 conn.execute(
-                    "UPDATE outbox SET next_retry_at_ms = created_at_ms + 1000000 WHERE seq_id = ?1",
+                    "UPDATE outbox SET next_retry_at_ms = created_at_ms + 1000000, claimable = 0 WHERE seq_id = ?1",
                     [seq as i64],
                 )
                 .unwrap();
             }
             2 => {
                 conn.execute(
-                    "UPDATE outbox SET status = 2, waiting_kind = 1, waiting_local = ?2 WHERE seq_id = ?1",
+                    "UPDATE outbox SET status = 2, claimable = 0, waiting_kind = 1, waiting_local = ?2 WHERE seq_id = ?1",
                     rusqlite::params![seq as i64, seq as i64],
                 )
                 .unwrap();
             }
             3 => {
                 conn.execute(
-                    "UPDATE outbox SET status = 3 WHERE seq_id = ?1",
+                    "UPDATE outbox SET status = 3, claimable = 0, failed_at_ms = created_at_ms WHERE seq_id = ?1",
                     [seq as i64],
                 )
                 .unwrap();
@@ -194,6 +429,22 @@ fn fill_outbox(store: &mut NativeStore, rows: u64) {
         seq += 1;
     }
     conn.execute_batch("COMMIT").unwrap();
+}
+
+fn explain_plan(store: &NativeStore, sql: &str) -> String {
+    let conn = store.connection().unwrap();
+    let mut stmt = conn.prepare(sql).unwrap();
+    let count = stmt.parameter_count();
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(std::iter::repeat_n(0i64, count)))
+        .unwrap();
+    let mut text = String::new();
+    while let Some(row) = rows.next().unwrap() {
+        let detail: String = row.get(3).unwrap();
+        text.push_str(&detail);
+        text.push('\n');
+    }
+    text
 }
 
 fn assert_plan(store: &NativeStore, sql: &str, index: &str) {

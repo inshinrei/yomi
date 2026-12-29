@@ -9,6 +9,8 @@ mod cipher;
 #[cfg(target_arch = "wasm32")]
 mod open_db;
 #[cfg(target_arch = "wasm32")]
+mod outbox;
+#[cfg(target_arch = "wasm32")]
 mod probe;
 #[cfg(target_arch = "wasm32")]
 mod rows;

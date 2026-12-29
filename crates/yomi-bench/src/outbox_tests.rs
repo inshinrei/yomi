@@ -1,5 +1,6 @@
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
-use yomi_outbox::{OutboxEntryMeta, OutboxWorker};
+use yomi_outbox::{OutboxConfig, OutboxEntryMeta, OutboxWorker, failure_decision, retry_delay_ms};
+use yomi_storage::OutboxState;
 
 use crate::alloc::NoAllocGuard;
 
@@ -21,6 +22,39 @@ fn enqueue_validation_and_meta_allocate_nothing() {
         assert_eq!(payload.op_kind(), 1);
         assert_eq!(payload.target(), target);
         assert!(!payload.as_bytes().is_empty());
+    }
+    drop(guard);
+}
+
+#[test]
+fn backoff_and_failure_decision_allocate_nothing() {
+    let cfg = OutboxConfig::DEFAULT;
+    let state = OutboxState {
+        seq_id: 1,
+        target_kind: 1,
+        target_local: 1,
+        waiting_kind: None,
+        waiting_local: None,
+        created_at_ms: 11,
+        lease_until_ms: 30_011,
+        next_retry_at_ms: 11,
+        attempts: 0,
+        status: 1,
+        claimable: false,
+        lease_gen: 1,
+        failed_at_ms: 0,
+    };
+    let guard = NoAllocGuard::new();
+    for _ in 0..100 {
+        assert_eq!(retry_delay_ms(cfg, 1, 0), 1_000);
+        assert_eq!(retry_delay_ms(cfg, 3, 250), 4_250);
+        let retry = failure_decision(cfg, state, true, true, Some(5_000), 11, 0);
+        assert_eq!(retry.next_retry_at_ms, 5_011);
+        let permanent = failure_decision(cfg, state, false, false, None, 11, 0);
+        assert_eq!(permanent.status, 3);
+        let offline = failure_decision(cfg, state, true, false, None, 11, 0);
+        assert_eq!(offline.status, 0);
+        assert_eq!(offline.attempts, 0);
     }
     drop(guard);
 }

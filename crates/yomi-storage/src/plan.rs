@@ -67,17 +67,63 @@ fn sql_allowed(sql: &str) -> bool {
     if contains_ascii(sql, b"user_version") {
         return false;
     }
-    for piece in sql.split(';') {
-        let piece = piece.trim();
-        if piece.is_empty() {
-            continue;
+    let mut rest = sql;
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
         }
+        let Some((piece, next)) = next_statement(rest) else {
+            return false;
+        };
         let word = first_word(piece);
         if word.is_empty() || forbidden(word) {
             return false;
         }
+        rest = next;
     }
     true
+}
+
+fn next_statement(sql: &str) -> Option<(&str, &str)> {
+    if starts_with_create_trigger(sql) {
+        return trigger_statement(sql);
+    }
+    match sql.find(';') {
+        Some(index) => Some((sql[..index].trim(), &sql[index + 1..])),
+        None => Some((sql.trim(), "")),
+    }
+}
+
+fn starts_with_create_trigger(sql: &str) -> bool {
+    let sql = sql.trim_start();
+    let lower: alloc::string::String = sql
+        .chars()
+        .take(14)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    lower.starts_with("create trigger")
+}
+
+fn trigger_statement(sql: &str) -> Option<(&str, &str)> {
+    let bytes = sql.as_bytes();
+    let mut index = 0;
+    while index + 3 <= bytes.len() {
+        if bytes[index..].len() >= 3
+            && bytes[index].eq_ignore_ascii_case(&b'E')
+            && bytes[index + 1].eq_ignore_ascii_case(&b'N')
+            && bytes[index + 2].eq_ignore_ascii_case(&b'D')
+            && (index == 0 || !bytes[index - 1].is_ascii_alphanumeric())
+            && (index + 3 == bytes.len() || !bytes[index + 3].is_ascii_alphanumeric())
+        {
+            let after = sql[index + 3..].trim_start();
+            if let Some(stripped) = after.strip_prefix(';') {
+                return Some((sql[..index + 3].trim(), stripped));
+            }
+        }
+        index += 1;
+    }
+    None
 }
 
 fn first_word(sql: &str) -> &str {
