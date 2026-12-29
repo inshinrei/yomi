@@ -18,6 +18,7 @@ pub enum Counter {
     CacheEvictions,
     ScratchResets,
     InternerFull,
+    DeadLetterPruned,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -19,6 +19,7 @@ pub trait IdWrite {
 pub trait StoreRead: IdRead {
     fn entity_bytes(&self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
+    fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;
     fn outbox_count(&self) -> Result<u64, StorageError>;
     fn entity_count(&self) -> Result<u64, StorageError>;
 }
@@ -28,6 +29,19 @@ pub trait StorageTx: IdWrite {
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError>;
     fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
+    fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;
+    fn claim_outbox(
+        &mut self,
+        now_ms: u64,
+        lease_ms: u64,
+    ) -> Result<Option<OutboxClaim>, StorageError>;
+    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<(), StorageError>;
+    fn prune_outbox_dead_letter(
+        &mut self,
+        now_ms: u64,
+        max_age_ms: u64,
+        max_rows: usize,
+    ) -> Result<usize, StorageError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +62,36 @@ pub struct OutboxRow {
     pub payload: Vec<u8>,
     pub created_at_ms: u64,
     pub status: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxState {
+    pub seq_id: u64,
+    pub target_kind: u16,
+    pub target_local: u64,
+    pub waiting_kind: Option<u16>,
+    pub waiting_local: Option<u64>,
+    pub created_at_ms: u64,
+    pub lease_until_ms: u64,
+    pub next_retry_at_ms: u64,
+    pub attempts: u8,
+    pub status: u8,
+    pub claimable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboxClaim {
+    pub state: OutboxState,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxFail {
+    pub seq_id: u64,
+    pub status: u8,
+    pub attempts: u8,
+    pub next_retry_at_ms: u64,
+    pub claimable: bool,
 }
 
 pub trait StoragePort {

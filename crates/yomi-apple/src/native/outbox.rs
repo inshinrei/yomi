@@ -1,0 +1,222 @@
+use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
+use yomi_storage::{
+    COUNT_FAILED_SQL, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL,
+    OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECOVER_SQL, OUTBOX_STATE_SQL,
+    OutboxClaim, OutboxFail, OutboxState, StorageError, put_u64, take_u64,
+};
+
+use super::sql::{map_err, map_row_err};
+
+pub(crate) struct OutboxWrite<'conn> {
+    demote: CachedStatement<'conn>,
+    promote: CachedStatement<'conn>,
+    recover: CachedStatement<'conn>,
+    claim: CachedStatement<'conn>,
+    lease: CachedStatement<'conn>,
+    state: CachedStatement<'conn>,
+    fail: CachedStatement<'conn>,
+    age: CachedStatement<'conn>,
+    failed_count: CachedStatement<'conn>,
+    evict: CachedStatement<'conn>,
+}
+
+pub(crate) struct OutboxRead<'conn> {
+    state: CachedStatement<'conn>,
+}
+
+impl<'conn> OutboxWrite<'conn> {
+    pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
+        Ok(Self {
+            demote: conn.prepare_cached(OUTBOX_DEMOTE_SQL).map_err(map_err)?,
+            promote: conn.prepare_cached(OUTBOX_PROMOTE_SQL).map_err(map_err)?,
+            recover: conn.prepare_cached(OUTBOX_RECOVER_SQL).map_err(map_err)?,
+            claim: conn.prepare_cached(OUTBOX_CLAIM_SQL).map_err(map_err)?,
+            lease: conn.prepare_cached(OUTBOX_LEASE_SQL).map_err(map_err)?,
+            state: conn.prepare_cached(OUTBOX_STATE_SQL).map_err(map_err)?,
+            fail: conn.prepare_cached(OUTBOX_FAIL_SQL).map_err(map_err)?,
+            age: conn.prepare_cached(OUTBOX_AGE_SQL).map_err(map_err)?,
+            failed_count: conn.prepare_cached(COUNT_FAILED_SQL).map_err(map_err)?,
+            evict: conn.prepare_cached(OUTBOX_EVICT_SQL).map_err(map_err)?,
+        })
+    }
+
+    pub(crate) fn state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
+        fetch_state(&mut self.state, seq_id)
+    }
+
+    pub(crate) fn claim(
+        &mut self,
+        now_ms: u64,
+        lease_ms: u64,
+    ) -> Result<Option<OutboxClaim>, StorageError> {
+        let now = put_u64(now_ms);
+        self.demote.execute(params![now]).map_err(map_err)?;
+        self.promote.execute(params![now]).map_err(map_err)?;
+        self.recover.execute(params![now]).map_err(map_err)?;
+        let found = self
+            .claim
+            .query_row(params![0i64], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, Vec<u8>>(10)?,
+                ))
+            })
+            .optional()
+            .map_err(map_row_err)?;
+        let Some((seq, kind, local, wait_kind, wait_local, created, retry, attempts, payload)) =
+            found
+        else {
+            return Ok(None);
+        };
+        let seq_id = take_u64(seq);
+        let lease_until_ms = now_ms.saturating_add(lease_ms);
+        let changed = self
+            .lease
+            .execute(params![seq, put_u64(lease_until_ms)])
+            .map_err(map_err)?;
+        if changed != 1 {
+            return Err(StorageError::Constraint);
+        }
+        Ok(Some(OutboxClaim {
+            state: OutboxState {
+                seq_id,
+                target_kind: u16::try_from(kind).map_err(|_| StorageError::Corrupt)?,
+                target_local: take_u64(local),
+                waiting_kind: opt_u16(wait_kind)?,
+                waiting_local: wait_local.map(take_u64),
+                created_at_ms: take_u64(created),
+                lease_until_ms,
+                next_retry_at_ms: take_u64(retry),
+                attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
+                status: 1,
+                claimable: false,
+            },
+            payload,
+        }))
+    }
+
+    pub(crate) fn fail(&mut self, fail: &OutboxFail) -> Result<(), StorageError> {
+        let changed = self
+            .fail
+            .execute(params![
+                put_u64(fail.seq_id),
+                i64::from(fail.status),
+                i64::from(fail.attempts),
+                put_u64(fail.next_retry_at_ms),
+                i64::from(fail.claimable),
+            ])
+            .map_err(map_err)?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(StorageError::Constraint)
+        }
+    }
+
+    pub(crate) fn prune(
+        &mut self,
+        now_ms: u64,
+        max_age_ms: u64,
+        max_rows: usize,
+    ) -> Result<usize, StorageError> {
+        let cutoff = now_ms.saturating_sub(max_age_ms);
+        let aged = self
+            .age
+            .execute(params![put_u64(cutoff)])
+            .map_err(map_err)?;
+        let count: i64 = self
+            .failed_count
+            .query_row([], |row| row.get(0))
+            .map_err(map_row_err)?;
+        let count = usize::try_from(count).map_err(|_| StorageError::Corrupt)?;
+        let extra = count.saturating_sub(max_rows);
+        let evicted = if extra == 0 {
+            0
+        } else {
+            self.evict
+                .execute(params![
+                    i64::try_from(extra).map_err(|_| StorageError::Constraint)?
+                ])
+                .map_err(map_err)?
+        };
+        aged.checked_add(evicted).ok_or(StorageError::Corrupt)
+    }
+}
+
+impl<'conn> OutboxRead<'conn> {
+    pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
+        Ok(Self {
+            state: conn.prepare_cached(OUTBOX_STATE_SQL).map_err(map_err)?,
+        })
+    }
+
+    pub(crate) fn state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
+        fetch_state(&mut self.state, seq_id)
+    }
+}
+
+fn fetch_state(
+    stmt: &mut CachedStatement<'_>,
+    seq_id: u64,
+) -> Result<Option<OutboxState>, StorageError> {
+    let found = stmt
+        .query_row(params![put_u64(seq_id)], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, i64>(9)?,
+            ))
+        })
+        .optional()
+        .map_err(map_row_err)?;
+    match found {
+        None => Ok(None),
+        Some((
+            kind,
+            local,
+            wait_kind,
+            wait_local,
+            created,
+            lease,
+            retry,
+            attempts,
+            status,
+            claim,
+        )) => Ok(Some(OutboxState {
+            seq_id,
+            target_kind: u16::try_from(kind).map_err(|_| StorageError::Corrupt)?,
+            target_local: take_u64(local),
+            waiting_kind: opt_u16(wait_kind)?,
+            waiting_local: wait_local.map(take_u64),
+            created_at_ms: take_u64(created),
+            lease_until_ms: take_u64(lease),
+            next_retry_at_ms: take_u64(retry),
+            attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
+            status: u8::try_from(status).map_err(|_| StorageError::Corrupt)?,
+            claimable: claim != 0,
+        })),
+    }
+}
+
+fn opt_u16(value: Option<i64>) -> Result<Option<u16>, StorageError> {
+    match value {
+        None => Ok(None),
+        Some(raw) => u16::try_from(raw)
+            .map(Some)
+            .map_err(|_| StorageError::Corrupt),
+    }
+}

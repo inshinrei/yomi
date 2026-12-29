@@ -62,6 +62,29 @@ impl OutboxEntryMeta {
         }
     }
 
+    pub fn from_store(
+        seq_id: u64,
+        target: EntityKey,
+        created_at_ms: u64,
+        lease_until_ms: u64,
+        next_retry_at_ms: u64,
+        attempts: u8,
+        status: OutboxStatus,
+    ) -> Self {
+        Self {
+            seq_id,
+            target_local: target.local_raw,
+            created_at_ms,
+            lease_until_ms,
+            next_retry_at_ms,
+            waiting_local: 0,
+            target_kind: target.kind.0,
+            waiting_kind: 0,
+            attempts,
+            status,
+        }
+    }
+
     pub const fn seq_id(self) -> u64 {
         self.seq_id
     }

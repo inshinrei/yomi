@@ -1,5 +1,9 @@
 mod hash;
 mod outbox_crash;
+#[cfg(test)]
+mod outbox_lease;
+#[cfg(test)]
+mod outbox_mem;
 mod replay;
 mod rng;
 mod sim;
@@ -28,3 +32,6 @@ mod tests;
 
 #[cfg(test)]
 mod outbox_sqlite;
+
+#[cfg(test)]
+mod outbox_lease_sqlite;
