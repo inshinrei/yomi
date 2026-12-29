@@ -1,0 +1,177 @@
+use alloc::vec::Vec;
+
+use compact_str::CompactString;
+use smallvec::SmallVec;
+use yomi_prim::CancelGen;
+use yomi_storage::BlobId;
+
+/// HTTP method carried on a host-executed request. No credentials live here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HttpMethod {
+    Get = 0,
+    Post = 1,
+    Put = 2,
+    Patch = 3,
+    Delete = 4,
+    Head = 5,
+}
+
+impl HttpMethod {
+    /// GET, HEAD, PUT, and DELETE retry under [`RetryLimit::MethodDefault`].
+    pub(crate) fn retries_by_default(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Put | Self::Delete)
+    }
+}
+
+/// Per-call retry budget, clamped by [`crate::RetryConfig::extra_tries`].
+///
+/// [`Self::MethodDefault`] retries GET, HEAD, PUT, and DELETE up to the config
+/// limit. POST and PATCH finish on the first retryable failure unless the call
+/// sets [`Self::ExtraTries`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryLimit {
+    MethodDefault,
+    ExtraTries(u8),
+}
+
+/// Whether the host should attach session credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RequestScope {
+    Session = 0,
+    Anonymous = 1,
+}
+
+/// Session paths compose with the machine API base. Anonymous URLs are absolute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Session(CompactString),
+    Anonymous(CompactString),
+}
+
+/// Request payload. Media stays behind `BlobId`; the host reads the slice at send time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestBody {
+    Bytes(Vec<u8>),
+    BlobSlice { blob: BlobId, offset: u64, len: u32 },
+}
+
+/// One submitted call. The L4 host attaches credentials when it executes the effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpCall {
+    pub req_id: u64,
+    pub method: HttpMethod,
+    pub target: Target,
+    pub headers: SmallVec<[(CompactString, CompactString); 6]>,
+    pub body: RequestBody,
+    pub timeout_ms: u32,
+    pub retry: RetryLimit,
+}
+
+/// Pure descriptor the L4 host executes with `fetch` or `URLSession`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpRequestEffect {
+    pub req_id: u64,
+    pub method: HttpMethod,
+    pub url: CompactString,
+    pub headers: SmallVec<[(CompactString, CompactString); 6]>,
+    pub body: RequestBody,
+    pub timeout_ms: u32,
+    pub cancel_gen: CancelGen,
+    pub scope: RequestScope,
+}
+
+/// Host result kind for one attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostResult {
+    Http { status: u16, body: Vec<u8> },
+    Transport,
+    Timeout,
+}
+
+/// Host result for one attempt. A stale `cancel_gen` is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostOutcome {
+    pub req_id: u64,
+    pub cancel_gen: CancelGen,
+    pub result: HostResult,
+}
+
+/// Why a call finished. Exhausted retries keep the last cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FinishKind {
+    Ok = 0,
+    Http = 1,
+    Transport = 2,
+    Timeout = 3,
+    Offline = 4,
+    Cancelled = 5,
+}
+
+/// Terminal result for one `req_id`. `body` is wire bytes for the codec edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetFinish {
+    pub req_id: u64,
+    pub status: u16,
+    pub kind: FinishKind,
+    pub body: Vec<u8>,
+}
+
+/// Host must stop this in-flight attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetAbort {
+    pub req_id: u64,
+    pub cancel_gen: CancelGen,
+}
+
+/// Collected machine output. A struct avoids boxing every send.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetOut {
+    pub send: Vec<HttpRequestEffect>,
+    pub abort: Vec<NetAbort>,
+    pub finish: Vec<NetFinish>,
+}
+
+impl NetOut {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.send.clear();
+        self.abort.clear();
+        self.finish.clear();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ApiHealth {
+    Available = 0,
+    Unavailable = 1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ApiErrorKind {
+    Http = 0,
+    Transport = 1,
+    Timeout = 2,
+}
+
+/// Fixed ring entry. Copy, no heap, so push after init allocates nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApiError {
+    pub req_id: u64,
+    pub at_ms: u64,
+    pub status: u16,
+    pub kind: ApiErrorKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetError {
+    Full,
+    Duplicate,
+}

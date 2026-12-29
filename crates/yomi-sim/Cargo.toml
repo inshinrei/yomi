@@ -15,6 +15,7 @@ yomi-storage = { path = "../yomi-storage" }
 
 [dev-dependencies]
 yomi-id = { path = "../yomi-id", features = ["race-harness"] }
+yomi-net = { path = "../yomi-net" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 yomi-apple = { path = "../yomi-apple", features = ["crash-harness"] }
