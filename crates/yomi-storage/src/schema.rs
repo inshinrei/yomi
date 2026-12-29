@@ -230,9 +230,6 @@ UPDATE id_high_water SET alias_ord = alias_ord + 1 WHERE id = 1 RETURNING alias_
 
 pub const COUNT_ALIAS_SQL: &str = "SELECT count(*) FROM id_alias";
 
-pub const OLDEST_ALIAS_SQL: &str = "\
-SELECT kind, dropped FROM id_alias ORDER BY ord ASC LIMIT 1";
-
 pub const PRUNE_ALIAS_SQL: &str = "\
 DELETE FROM id_alias
 WHERE kind = ?1 AND dropped = ?2

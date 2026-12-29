@@ -120,16 +120,8 @@ impl yomi_storage::IdWrite for MemTxStore {
         Ok(0)
     }
 
-    fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
-        Ok(false)
-    }
-
     fn alias_count(&mut self) -> Result<u64, StorageError> {
         Ok(0)
-    }
-
-    fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
-        Ok(None)
     }
 
     fn note_local(&mut self, _local: u64) -> Result<(), StorageError> {

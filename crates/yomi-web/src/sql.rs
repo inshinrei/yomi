@@ -363,17 +363,8 @@ impl IdWrite for Writer<'_> {
         }
     }
 
-    fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
-        crate::sql_rewrite::evict_one(self.conn)?;
-        Ok(true)
-    }
-
     fn alias_count(&mut self) -> Result<u64, StorageError> {
         fetch_alias_count(self.conn)
-    }
-
-    fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
-        fetch_oldest_alias(self.conn)
     }
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
@@ -421,11 +412,11 @@ impl IdWrite for Writer<'_> {
     }
 
     fn evict_alias(&mut self) -> Result<(), StorageError> {
-        crate::sql_rewrite::evict_one(self.conn)
+        crate::sql_rewrite::evict_excess(self.conn)
     }
 }
 
-use crate::sql_high::{fetch_alias, fetch_alias_count, fetch_high_water, fetch_oldest_alias};
+use crate::sql_high::{fetch_alias, fetch_alias_count, fetch_high_water};
 
 impl StorageTx for Writer<'_> {
     fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {

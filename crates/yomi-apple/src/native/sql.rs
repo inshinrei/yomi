@@ -3,9 +3,9 @@ use std::cell::RefCell;
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
     COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
-    IdRow, IdWrite, NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OLDEST_ALIAS_SQL, OutboxRow,
-    OutboxState, RETARGET_ALIAS_SQL, RemoteKey, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL,
-    StorageError, StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    IdRow, IdWrite, NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OutboxRow, OutboxState,
+    RETARGET_ALIAS_SQL, RemoteKey, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL, StorageError, StoreRead,
+    USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
 };
 
 use super::outbox::{OutboxRead, OutboxWrite};
@@ -372,17 +372,8 @@ impl IdWrite for Writer<'_> {
         }
     }
 
-    fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
-        super::sql_rewrite::evict_one(self.conn)?;
-        Ok(true)
-    }
-
     fn alias_count(&mut self) -> Result<u64, StorageError> {
         fetch_alias_count(self.conn)
-    }
-
-    fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
-        fetch_oldest_alias(self.conn)
     }
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
@@ -430,7 +421,7 @@ impl IdWrite for Writer<'_> {
     }
 
     fn evict_alias(&mut self) -> Result<(), StorageError> {
-        super::sql_rewrite::evict_one(self.conn)
+        super::sql_rewrite::evict_excess(self.conn)
     }
 }
 
@@ -448,15 +439,6 @@ pub(crate) fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> 
         .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
         .map_err(map_row_err)?;
     Ok(take_u64(found))
-}
-
-pub(crate) fn fetch_oldest_alias(conn: &Connection) -> Result<Option<(u16, u64)>, StorageError> {
-    conn.query_row(OLDEST_ALIAS_SQL, [], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-    })
-    .optional()
-    .map_err(map_row_err)
-    .map(|found| found.map(|(kind, dropped)| (u16::try_from(kind).unwrap_or(0), take_u64(dropped))))
 }
 
 fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {

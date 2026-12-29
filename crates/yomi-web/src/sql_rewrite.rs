@@ -49,7 +49,7 @@ pub(crate) fn rewrite_live(
     Ok(())
 }
 
-pub(crate) fn evict_one(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn evict_excess(conn: &Connection) -> Result<(), StorageError> {
     let mut count: u64 = {
         let found: i64 = conn
             .query_row(yomi_storage::COUNT_ALIAS_SQL, [], |row| row.get(0))

@@ -72,10 +72,6 @@ impl IdPersist for TxIds<'_> {
         self.tx.retarget_alias(kind, from, to).map_err(map_err)
     }
 
-    fn note_local(&mut self, local: u64) -> Result<(), PersistError> {
-        self.tx.note_local(local).map_err(map_err)
-    }
-
     fn scoped_children(
         &mut self,
         parent_kind: u16,

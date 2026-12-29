@@ -37,7 +37,6 @@ pub trait IdPersist: HighWater {
     fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, PersistError>;
     fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), PersistError>;
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), PersistError>;
-    fn note_local(&mut self, local: u64) -> Result<(), PersistError>;
     fn scoped_children(
         &mut self,
         parent_kind: u16,

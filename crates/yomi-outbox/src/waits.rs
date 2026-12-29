@@ -67,9 +67,6 @@ impl IdPersist for OutboxWaits<'_> {
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), PersistError> {
         self.ids.retarget_alias(kind, from, to)
     }
-    fn note_local(&mut self, local: u64) -> Result<(), PersistError> {
-        self.ids.note_local(local)
-    }
     fn scoped_children(
         &mut self,
         parent_kind: u16,

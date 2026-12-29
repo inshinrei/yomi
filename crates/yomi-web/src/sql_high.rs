@@ -1,7 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use yomi_storage::{
-    COUNT_ALIAS_SQL, ID_HIGH_WATER_SQL, OLDEST_ALIAS_SQL, SELECT_ALIAS_SQL, StorageError, put_u64,
-    take_u64,
+    COUNT_ALIAS_SQL, ID_HIGH_WATER_SQL, SELECT_ALIAS_SQL, StorageError, put_u64, take_u64,
 };
 
 use crate::sql::{map_err, map_row_err};
@@ -20,15 +19,6 @@ pub(crate) fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> 
         .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
         .map_err(map_row_err)?;
     Ok(take_u64(found))
-}
-
-pub(crate) fn fetch_oldest_alias(conn: &Connection) -> Result<Option<(u16, u64)>, StorageError> {
-    conn.query_row(OLDEST_ALIAS_SQL, [], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-    })
-    .optional()
-    .map_err(map_row_err)
-    .map(|found| found.map(|(kind, dropped)| (u16::try_from(kind).unwrap_or(0), take_u64(dropped))))
 }
 
 pub(crate) fn fetch_alias(

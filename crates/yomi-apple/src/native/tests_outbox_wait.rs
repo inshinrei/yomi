@@ -106,8 +106,8 @@ fn retarget_alias_searches_the_winner_index() {
 fn alias_ord_plans_use_the_ord_index() {
     let path = scratch("ord-plan");
     let store = migrated(&path);
-    let oldest = explain(&store, yomi_storage::OLDEST_ALIAS_SQL);
-    assert!(oldest.contains("id_alias_ord"), "{oldest}");
+    let listed = explain(&store, yomi_storage::LIST_ALIAS_SQL);
+    assert!(listed.contains("id_alias_ord"), "{listed}");
     let prune = explain(&store, yomi_storage::PRUNE_ALIAS_SQL);
     assert!(
         prune.contains("SEARCH id_alias USING PRIMARY KEY"),
