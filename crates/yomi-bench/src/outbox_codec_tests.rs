@@ -69,7 +69,8 @@ fn encode(
 ) -> EncodeLease<Vec<u8>> {
     yomi_outbox::edge_commit(store, worker, edge, now_ms, |body| {
         let claimed = body
-            .claim_next(now_ms, true)?
+            .with_worker(|worker, tx| worker.claim_next(tx, now_ms, true))
+            .map_err(yomi_storage::map_err)?
             .ok_or(yomi_id::PersistError::Constraint)?;
         if claimed.0.seq_id() != seq {
             return Err(yomi_id::PersistError::Constraint);

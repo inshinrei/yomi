@@ -132,7 +132,8 @@ fn hydrated_dep_that_stays_pending_is_a_constraint() {
         .unwrap();
     let err = yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 11, |body| {
         let claimed = body
-            .claim_next(11, true)?
+            .with_worker(|worker, tx| worker.claim_next(tx, 11, true))
+            .map_err(yomi_storage::map_err)?
             .ok_or(yomi_id::PersistError::Constraint)?;
         body.encode_claimed::<StuckCodec>(seq, claimed.2, &payload)?;
         Ok(())
@@ -256,7 +257,8 @@ fn queued_payload_encodes_after_its_alias_is_evicted() {
     let mut cold = yomi_outbox::open_edge(&store).unwrap();
     let encoded = yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
         let claimed = body
-            .claim_next(12, true)?
+            .with_worker(|worker, tx| worker.claim_next(tx, 12, true))
+            .map_err(yomi_storage::map_err)?
             .ok_or(yomi_id::PersistError::Constraint)?;
         body.encode_claimed::<BindOnDecode>(seq, claimed.2, &stored)
     })

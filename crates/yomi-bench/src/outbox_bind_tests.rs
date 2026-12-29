@@ -145,6 +145,64 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
 }
 
 #[test]
+fn claim_and_bind_share_one_driver_commit() {
+    let path = scratch("claim-bind");
+    let mut store = migrated(&path);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let chat = edge.mint_local::<()>(CHAT);
+    let payload = yomi_id::LocalPayload::encode(
+        1,
+        yomi_id::EntityKey {
+            kind: CHAT,
+            local_raw: chat.raw(),
+        },
+        &[],
+    )
+    .unwrap();
+    let seq = store
+        .write_tx(|tx| {
+            OutboxWorker::enqueue_in_tx(
+                tx,
+                yomi_id::EntityKey {
+                    kind: CHAT,
+                    local_raw: chat.raw(),
+                },
+                1,
+                &payload,
+                10,
+            )
+        })
+        .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 11, |body| {
+        let claimed = body
+            .with_worker(|worker, tx| worker.claim_next(tx, 11, true))
+            .map_err(yomi_storage::map_err)?
+            .ok_or(yomi_id::PersistError::Constraint)?;
+        if claimed.0.seq_id() != seq {
+            return Err(yomi_id::PersistError::Constraint);
+        }
+        body.bind_ack::<AckCodec>(CHAT, chat, &70i64.to_le_bytes(), |id, _| id)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.id_by_local(CHAT.0, chat.raw()))
+            .unwrap()
+            .map(|row| row.remote_int),
+        Some(70)
+    );
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.outbox_state(seq))
+            .unwrap()
+            .map(|row| row.status),
+        Some(1)
+    );
+}
+
+#[test]
 fn persist_rollback_leaves_memory_and_storage_unbound() {
     let path = scratch("codec-rollback");
     let mut store = migrated(&path);

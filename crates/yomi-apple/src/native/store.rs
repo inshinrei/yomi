@@ -77,9 +77,14 @@ impl NativeStore {
             let mut writer = Writer::prepare(conn)?;
             body(&mut writer)
         };
-        let value = result?;
-        self.crash_close()?;
-        Ok(value)
+        let closed = self.crash_close();
+        match result {
+            Err(err) => Err(err),
+            Ok(value) => {
+                closed?;
+                Ok(value)
+            }
+        }
     }
 
     pub fn blobs<'a, H: yomi_storage::BlobHostHook>(

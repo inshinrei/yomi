@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use yomi_id::{CodecCap, EncodeLease, EntityKind, LocalPayload};
+use yomi_id::{EncodeLease, EntityKind, LocalPayload};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::StoragePort;
 
@@ -223,27 +223,6 @@ fn bind_commits_with_a_domain_write() {
             .unwrap()
             .as_deref(),
         Some(&b"chat"[..])
-    );
-}
-
-#[test]
-fn bind_outside_the_driver_does_not_leave_memory_dirty() {
-    let path = scratch("bind-outside");
-    let mut store = migrated(&path);
-    let mut edge = yomi_outbox::open_edge(&store).unwrap();
-    let chat = edge.mint_local::<()>(CHAT);
-    let mut worker = OutboxWorker::with_defaults();
-    let err: Result<(), yomi_storage::StorageError> =
-        yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
-            body.bind_ack::<ChatCodec>(CHAT, chat, &ack_i64(70), |id, _| id)?;
-            Err(yomi_id::PersistError::Constraint)
-        });
-    assert!(err.is_err());
-    assert!(
-        edge.ids()
-            .require_remote(&CodecCap::new(), CHAT, chat)
-            .is_err(),
-        "memory stayed bound after a rolled-back bind outside the driver"
     );
 }
 

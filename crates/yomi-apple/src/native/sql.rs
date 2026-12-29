@@ -207,14 +207,11 @@ pub(crate) struct Writer<'conn> {
     high: u64,
     pending: u64,
     mark: bool,
+    loaded: bool,
 }
 
 impl<'conn> Writer<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
-        let (mark, high) = match fetch_high_water(conn) {
-            Ok(high) => (true, high),
-            Err(_) => (false, 0),
-        };
         Ok(Self {
             conn,
             local: conn.prepare_cached(SELECT_BY_LOCAL).map_err(map_err)?,
@@ -223,14 +220,30 @@ impl<'conn> Writer<'conn> {
             delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
             domain: None,
             outbox: None,
-            high,
-            pending: high,
-            mark,
+            high: 0,
+            pending: 0,
+            mark: false,
+            loaded: false,
         })
     }
 
+    fn load_mark(&mut self) -> Result<(), StorageError> {
+        if self.loaded {
+            return Ok(());
+        }
+        self.loaded = true;
+        if read_user_version(self.conn)? < 5 {
+            return Ok(());
+        }
+        let high = fetch_high_water(self.conn)?;
+        self.high = high;
+        self.pending = high;
+        self.mark = true;
+        Ok(())
+    }
+
     pub(crate) fn flush_high(&mut self) -> Result<(), StorageError> {
-        if !self.mark || self.pending <= self.high {
+        if !self.loaded || !self.mark || self.pending <= self.high {
             return Ok(());
         }
         self.conn
@@ -335,6 +348,7 @@ impl IdWrite for Writer<'_> {
     }
 
     fn id_high_water(&mut self) -> Result<u64, StorageError> {
+        self.load_mark()?;
         Ok(self.high.max(self.pending))
     }
 
@@ -352,6 +366,7 @@ impl IdWrite for Writer<'_> {
     }
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
+        self.load_mark()?;
         if self.mark && local > self.pending {
             self.pending = local;
         }
@@ -396,7 +411,9 @@ impl IdWrite for Writer<'_> {
 
 fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
     let found: i64 = conn
-        .query_row(ID_HIGH_WATER_SQL, [], |row| row.get(0))
+        .prepare_cached(ID_HIGH_WATER_SQL)
+        .map_err(map_err)?
+        .query_row([], |row| row.get(0))
         .map_err(map_row_err)?;
     Ok(take_u64(found))
 }

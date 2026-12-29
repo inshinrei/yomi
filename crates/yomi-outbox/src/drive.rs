@@ -16,23 +16,16 @@ impl EdgeBody<'_, '_, '_> {
         self.session.tx().tx_mut()
     }
 
-    pub fn worker(&mut self) -> &mut OutboxWorker {
-        self.session.tx().worker_mut()
+    pub fn with_worker<R>(
+        &mut self,
+        body: impl FnOnce(&mut OutboxWorker, &mut dyn StorageTx) -> R,
+    ) -> R {
+        let (worker, tx) = self.session.tx().worker_and_tx();
+        body(worker, tx)
     }
 
     pub fn mint_local<T>(&mut self, kind: EntityKind) -> LocalId<T> {
         self.session.mint_local(kind)
-    }
-
-    pub fn claim_next(
-        &mut self,
-        now_ms: u64,
-        online: bool,
-    ) -> Result<Option<(crate::OutboxEntryMeta, alloc::vec::Vec<u8>, u64)>, PersistError> {
-        self.session
-            .tx()
-            .claim_next(now_ms, online)
-            .map_err(yomi_storage::map_err)
     }
 
     pub fn bind_ack<C: CodecBoundary>(

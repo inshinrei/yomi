@@ -25,16 +25,8 @@ impl<'a> OutboxWaits<'a> {
         self.ids.tx_mut()
     }
 
-    pub(crate) fn worker_mut(&mut self) -> &mut OutboxWorker {
-        self.worker
-    }
-
-    pub(crate) fn claim_next(
-        &mut self,
-        now_ms: u64,
-        online: bool,
-    ) -> Result<Option<(crate::OutboxEntryMeta, alloc::vec::Vec<u8>, u64)>, StorageError> {
-        self.worker.claim_next(self.ids.tx_mut(), now_ms, online)
+    pub(crate) fn worker_and_tx(&mut self) -> (&mut OutboxWorker, &mut dyn StorageTx) {
+        (self.worker, self.ids.tx_mut())
     }
 }
 
