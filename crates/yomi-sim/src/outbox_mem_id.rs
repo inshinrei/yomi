@@ -142,7 +142,7 @@ impl yomi_storage::IdWrite for MemOutbox {
                 }
             }
         }
-        self.retarget_ack_marker(kind, dropped, winner)?;
+        self.drop_ack_marker(kind, dropped)?;
         Ok(())
     }
 

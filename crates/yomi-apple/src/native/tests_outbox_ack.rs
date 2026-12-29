@@ -1,10 +1,9 @@
 use std::path::Path;
 
-use yomi_id::EncodeLease;
-use yomi_id::{EntityKey, EntityKind, LocalPayload};
-use yomi_outbox::OutboxWorker;
+use yomi_id::{EncodeLease, EntityKey, EntityKind, LocalPayload};
+use yomi_outbox::{LeaseOutcome, OutboxWorker};
 use yomi_storage::{
-    ACK_MARKER_RETENTION, EVICT_ACK_PLAN_SQL, ID_MIGRATIONS, LEASE_ACK_SQL, OUTBOX_COMPLETE_SQL,
+    ACK_MARKER_RETENTION, EVICT_ACK_SQL, ID_MIGRATIONS, LEASE_ACK_SQL, OUTBOX_COMPLETE_SQL,
     OutboxInsert, SCHEMA_VERSION, SELECT_ACK_SQL, SELECT_BY_LOCAL, StoragePort,
 };
 
@@ -32,6 +31,7 @@ fn v5_outbox_statuses_survive_the_ack_marker_migration() {
         )
         .unwrap();
     }
+    let v5_objects = schema_objects(&store);
     store.quiesce(1_000).unwrap();
     let mut store = migrated(&path);
     assert_eq!(store.read_tx(|rx| rx.outbox_count()).unwrap(), 4);
@@ -40,6 +40,18 @@ fn v5_outbox_statuses_survive_the_ack_marker_migration() {
         assert_eq!(state.status, (seq - 1) as u8);
         assert_eq!(state.target_local, seq);
     }
+    let v6_objects = schema_objects(&store);
+    for name in &v5_objects {
+        assert!(
+            v6_objects.contains(name),
+            "missing {name} in {v6_objects:?}"
+        );
+    }
+    store
+        .connection()
+        .unwrap()
+        .execute("DELETE FROM outbox WHERE seq_id = 4", [])
+        .unwrap();
     let next = store
         .write_tx(|tx| {
             tx.insert_outbox(&OutboxInsert {
@@ -91,12 +103,11 @@ fn ack_and_id_lookups_search_primary_keys_at_12k_rows() {
     assert!(!lease.contains("SCAN id_map"), "{lease}");
     assert!(!lease.contains("SCAN ack_marker"), "{lease}");
     assert!(!lease.contains("SCAN id_alias"), "{lease}");
-    let evict = explain(&store, EVICT_ACK_PLAN_SQL);
-    assert!(
-        evict.contains("SEARCH") || evict.contains("SCAN"),
-        "{evict}"
-    );
-    assert!(!evict.contains("SCAN TABLE ack_marker"), "{evict}");
+    let evict = explain(&store, EVICT_ACK_SQL);
+    assert!(evict.contains("SEARCH outbox"), "{evict}");
+    assert!(evict.contains("id_alias_winner"), "{evict}");
+    assert!(!evict.contains("SCAN outbox"), "{evict}");
+    assert!(!evict.contains("SCAN TABLE outbox"), "{evict}");
 }
 
 #[test]
@@ -250,13 +261,13 @@ fn seq_id_stays_monotonic_across_restart() {
         .unwrap();
     assert_eq!(first, 1);
     let mut worker = OutboxWorker::with_defaults();
-    store
+    let applied = store
         .write_tx(|tx| {
             let claimed = worker.claim_next(tx, 11, true)?.unwrap();
-            worker.complete_ack(tx, first, claimed.2, None)?;
-            Ok(())
+            worker.complete_ack(tx, first, claimed.2, None)
         })
         .unwrap();
+    assert_eq!(applied, LeaseOutcome::Applied);
     store.quiesce(1_000).unwrap();
     let mut store = migrated(&path);
     let second = store
@@ -361,8 +372,8 @@ fn marker_cap_evicts_oldest_unpinned_and_keeps_pinned() {
 }
 
 #[test]
-fn marker_moves_onto_an_unbound_winner() {
-    let path = scratch("unbound-winner");
+fn collapse_deletes_the_dropped_local_marker() {
+    let path = scratch("collapse-drop");
     let mut store = migrated(&path);
     store
         .write_tx(|tx| {
@@ -372,11 +383,8 @@ fn marker_moves_onto_an_unbound_winner() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
-        Some("drop")
-    );
     assert!(store.read_tx(|rx| rx.ack_marker(1, 4)).unwrap().is_none());
+    assert!(store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().is_none());
 }
 
 fn fill_markers(store: &mut NativeStore, rows: u64) {
@@ -400,12 +408,33 @@ fn fill_markers(store: &mut NativeStore, rows: u64) {
                     payload: b"p",
                     now_ms: n,
                 })?;
-                tx.put_ack_marker(1, rows + n, "m")?;
                 n += 1;
+            }
+            let mut marker = 1u64;
+            while marker <= ACK_MARKER_RETENTION {
+                tx.put_ack_marker(1, rows + marker, "m")?;
+                marker += 1;
             }
             Ok(())
         })
         .unwrap();
+}
+
+fn schema_objects(store: &NativeStore) -> Vec<String> {
+    let conn = store.connection().unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE tbl_name = 'outbox' AND type IN ('index', 'trigger')
+             ORDER BY name",
+        )
+        .unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    let mut names = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        names.push(row.get(0).unwrap());
+    }
+    names
 }
 
 fn migrated(path: &Path) -> NativeStore {

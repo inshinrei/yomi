@@ -365,7 +365,9 @@ pub const SELECT_ACK_SQL: &str = "\
 SELECT marker FROM ack_marker WHERE kind = ?1 AND local = ?2";
 
 pub const UPSERT_ACK_SQL: &str = "\
-INSERT INTO ack_marker (kind, local, marker, ord) VALUES (?1, ?2, ?3, ?4)
+INSERT INTO ack_marker (kind, local, marker, ord)
+SELECT ?1, ?2, ?3, (SELECT coalesce(max(ord), 0) + 1 FROM ack_marker)
+WHERE NOT EXISTS (SELECT 1 FROM id_map WHERE kind = ?1 AND local = ?2)
 ON CONFLICT(kind, local) DO UPDATE SET marker = excluded.marker";
 
 pub const OUTBOX_AGE_SQL: &str = "\

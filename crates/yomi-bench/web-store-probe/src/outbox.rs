@@ -130,6 +130,12 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
     if marked != yomi_outbox::LeaseOutcome::Applied {
         return Err("fail outbox marker outcome".to_string());
     }
+    let before = store
+        .read_tx(|rx| rx.ack_marker(1, 4))
+        .map_err(|err| format!("fail outbox marker before {err:?}"))?;
+    if before.as_deref() != Some("web") {
+        return Err("fail outbox marker missing".to_string());
+    }
     yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 16, |body| {
         body.bind_ack::<ProbeCodec>(
             dropped.kind,

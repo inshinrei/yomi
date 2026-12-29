@@ -315,7 +315,6 @@ impl IdWrite for Writer<'_> {
         if row.parent_local != 0 {
             self.note_local(row.parent_local)?;
         }
-        super::sql_ack::drop_ack_marker(self.conn, row.kind, row.local)?;
         Ok(())
     }
 

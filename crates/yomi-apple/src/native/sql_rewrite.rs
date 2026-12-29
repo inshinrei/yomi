@@ -19,7 +19,7 @@ pub(crate) fn rewrite_live(
         .map_err(map_err)?
         .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
         .map_err(map_err)?;
-    super::sql_ack::retarget_ack_marker(conn, kind, dropped, winner)?;
+    super::sql_ack::drop_ack_marker(conn, kind, dropped)?;
     let mut stmt = conn.prepare_cached(LIVE_OUTBOX_SQL).map_err(map_err)?;
     let mut rows = stmt.query([]).map_err(map_err)?;
     let mut updates = Vec::new();

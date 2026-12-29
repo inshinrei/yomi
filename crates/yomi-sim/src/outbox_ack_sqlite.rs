@@ -217,7 +217,7 @@ fn sqlite_crash_before_commit_leaves_complete_unapplied() {
 }
 
 #[test]
-fn sqlite_marker_collapse_both_orders_and_alias_eviction() {
+fn sqlite_collapse_drops_markers_and_alias_eviction_keeps_none() {
     let path = scratch("collapse");
     let mut store = open_migrated(&path);
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
@@ -321,9 +321,10 @@ fn sqlite_non_create_stale_marker_and_missing_park() {
         EncodeLease::Ready(local.to_req_id().as_str().to_string())
     );
 
+    let unbound = edge.mint_local::<()>(CHAT);
     let create = store
         .write_tx(|tx| {
-            OutboxWorker::enqueue_in_tx(tx, key(local.raw()), 1, &payload(1, local.raw()), 12)
+            OutboxWorker::enqueue_in_tx(tx, key(unbound.raw()), 1, &payload(1, unbound.raw()), 12)
         })
         .unwrap();
     let claimed = store
@@ -338,7 +339,7 @@ fn sqlite_non_create_stale_marker_and_missing_park() {
     assert_eq!(stale, LeaseOutcome::Stale);
     assert!(
         store
-            .read_tx(|rx| rx.ack_marker(1, local.raw()))
+            .read_tx(|rx| rx.ack_marker(1, unbound.raw()))
             .unwrap()
             .is_none()
     );
@@ -346,11 +347,12 @@ fn sqlite_non_create_stale_marker_and_missing_park() {
         .write_tx(|tx| worker.complete_ack(tx, create, lease_gen, Some("etag")))
         .unwrap();
     assert_eq!(applied, LeaseOutcome::Applied);
-    assert!(
+    assert_eq!(
         store
-            .read_tx(|rx| rx.ack_marker(1, local.raw()))
+            .read_tx(|rx| rx.ack_marker(1, unbound.raw()))
             .unwrap()
-            .is_none()
+            .as_deref(),
+        Some("etag")
     );
     let missing = store
         .write_tx(|tx| worker.complete_ack(tx, create, lease_gen, None))
@@ -361,7 +363,7 @@ fn sqlite_non_create_stale_marker_and_missing_park() {
         .unwrap();
     assert_eq!(fail, LeaseOutcome::Stale);
     let park = store
-        .write_tx(|tx| worker.park_waiting_remote(tx, create, lease_gen, key(local.raw())))
+        .write_tx(|tx| worker.park_waiting_remote(tx, create, lease_gen, key(unbound.raw())))
         .unwrap();
     assert_eq!(park, LeaseOutcome::Stale);
     wipe(&path);

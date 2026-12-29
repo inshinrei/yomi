@@ -336,34 +336,9 @@ impl StorageTx for MemOutbox {
 }
 
 impl MemOutbox {
-    pub(crate) fn retarget_ack_marker(
-        &mut self,
-        kind: u16,
-        dropped: u64,
-        winner: u64,
-    ) -> Result<(), StorageError> {
-        if let Some(marker) = self
-            .markers
-            .iter()
-            .find(|marker| marker.0 == kind && marker.1 == dropped)
-            .map(|marker| (marker.2.clone(), marker.3))
-            && !self
-                .markers
-                .iter()
-                .any(|marker| marker.0 == kind && marker.1 == winner)
-        {
-            self.markers.push((kind, winner, marker.0, marker.1));
-        }
+    pub(crate) fn drop_ack_marker(&mut self, kind: u16, dropped: u64) -> Result<(), StorageError> {
         self.markers
             .retain(|marker| !(marker.0 == kind && marker.1 == dropped));
-        if self
-            .ids
-            .iter()
-            .any(|row| row.kind == kind && row.local == winner)
-        {
-            self.markers
-                .retain(|marker| !(marker.0 == kind && marker.1 == winner));
-        }
         Ok(())
     }
 }
@@ -430,8 +405,7 @@ impl MemOutbox {
             let target = self
                 .canon(row.target_kind, row.target_local)
                 .unwrap_or(row.target_local);
-            (row.target_kind == kind && (row.target_local == local || target == local))
-                || (row.waiting_kind == Some(kind) && row.waiting_local == Some(local))
+            row.target_kind == kind && (row.target_local == local || target == local)
         })
     }
 }

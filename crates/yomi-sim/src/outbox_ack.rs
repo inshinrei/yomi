@@ -218,25 +218,7 @@ fn mem_cold_map_follows_alias_to_the_bound_winner() {
 }
 
 #[test]
-fn mem_marker_moves_onto_an_unbound_winner() {
-    let mut store = MemOutbox::default();
-    store
-        .write_tx(|tx| {
-            tx.put_ack_marker(1, 4, "drop")?;
-            tx.insert_alias(1, 4, 8)?;
-            tx.rewrite_outbox_local(1, 4, 8)?;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(
-        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
-        Some("drop")
-    );
-    assert!(store.read_tx(|rx| rx.ack_marker(1, 4)).unwrap().is_none());
-}
-
-#[test]
-fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
+fn mem_collapse_deletes_the_dropped_local_marker() {
     let mut store = MemOutbox::default();
     store
         .write_tx(|tx| {

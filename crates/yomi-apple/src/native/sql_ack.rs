@@ -1,8 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use yomi_storage::{
-    ACK_MARKER_RETENTION, BOUND_LOCAL_SQL, COUNT_ACK_SQL, DELETE_ACK_SQL, EVICT_ACK_SQL,
-    LEASE_ACK_SQL, LeaseAck, NEXT_ACK_ORD_SQL, RETARGET_ACK_SQL, StorageError, UPSERT_ACK_SQL,
-    put_u64, take_u16, take_u64,
+    ACK_MARKER_RETENTION, COUNT_ACK_SQL, DELETE_ACK_SQL, EVICT_ACK_SQL, LEASE_ACK_SQL, LeaseAck,
+    StorageError, UPSERT_ACK_SQL, put_u64, take_u16, take_u64,
 };
 
 use super::sql::{map_err, map_row_err};
@@ -47,24 +46,11 @@ pub(crate) fn drop_ack_marker(
     kind: u16,
     local: u64,
 ) -> Result<(), StorageError> {
-    if super::sql::read_user_version(conn)? < 6 {
-        return Ok(());
-    }
     conn.prepare_cached(DELETE_ACK_SQL)
         .map_err(map_err)?
         .execute(params![i64::from(kind), put_u64(local)])
         .map_err(map_err)?;
     Ok(())
-}
-
-pub(crate) fn local_bound(conn: &Connection, kind: u16, local: u64) -> Result<bool, StorageError> {
-    let found = conn
-        .prepare_cached(BOUND_LOCAL_SQL)
-        .map_err(map_err)?
-        .query_row(params![i64::from(kind), put_u64(local)], |_| Ok(()))
-        .optional()
-        .map_err(map_row_err)?;
-    Ok(found.is_some())
 }
 
 pub(crate) fn put_ack_marker(
@@ -73,17 +59,9 @@ pub(crate) fn put_ack_marker(
     local: u64,
     marker: &str,
 ) -> Result<(), StorageError> {
-    if local_bound(conn, kind, local)? {
-        return Ok(());
-    }
-    let ord: i64 = conn
-        .prepare_cached(NEXT_ACK_ORD_SQL)
-        .map_err(map_err)?
-        .query_row([], |row| row.get(0))
-        .map_err(map_row_err)?;
     conn.prepare_cached(UPSERT_ACK_SQL)
         .map_err(map_err)?
-        .execute(params![i64::from(kind), put_u64(local), marker, ord])
+        .execute(params![i64::from(kind), put_u64(local), marker])
         .map_err(map_err)?;
     let count: i64 = conn
         .prepare_cached(COUNT_ACK_SQL)
@@ -98,23 +76,6 @@ pub(crate) fn put_ack_marker(
                 i64::try_from(extra).map_err(|_| StorageError::Constraint)?
             ])
             .map_err(map_err)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn retarget_ack_marker(
-    conn: &Connection,
-    kind: u16,
-    dropped: u64,
-    winner: u64,
-) -> Result<(), StorageError> {
-    conn.prepare_cached(RETARGET_ACK_SQL)
-        .map_err(map_err)?
-        .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
-        .map_err(map_err)?;
-    drop_ack_marker(conn, kind, dropped)?;
-    if local_bound(conn, kind, winner)? {
-        drop_ack_marker(conn, kind, winner)?;
     }
     Ok(())
 }
