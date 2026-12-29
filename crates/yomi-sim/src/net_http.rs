@@ -60,6 +60,7 @@ impl Host {
         let req = self
             .sent
             .iter()
+            .rev()
             .find(|(_, effect)| effect.req_id == req_id)
             .map(|(req, _)| *req)
             .expect("sent");
@@ -158,18 +159,14 @@ fn sim_reorder_feeds_both_deliveries() {
     let mut host = Host::ready(25);
     host.submit(3, Vec::new());
     host.submit(4, Vec::new());
-    host.inject(3, NetFault::Reorder);
+    host.inject(4, NetFault::Reorder);
     host.out.clear();
     host.feed();
     assert_eq!(host.out.finish.len(), 2);
-    assert!(host.out.finish.iter().any(|finish| finish.req_id == 3));
-    assert!(host.out.finish.iter().any(|finish| finish.req_id == 4));
-    assert!(
-        host.out
-            .finish
-            .iter()
-            .all(|finish| finish.kind == FinishKind::Ok)
-    );
+    assert_eq!(host.out.finish[0].req_id, 4);
+    assert_eq!(host.out.finish[1].req_id, 3);
+    assert_eq!(host.out.finish[0].kind, FinishKind::Ok);
+    assert_eq!(host.out.finish[1].kind, FinishKind::Ok);
 }
 
 #[test]

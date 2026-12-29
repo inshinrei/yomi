@@ -29,11 +29,14 @@ fn session_call_waits_for_base_url_and_live_session() {
     let mut out = NetOut::new();
     machine.set_online(true, 0, &mut out);
     machine.submit(session(3), &mut out).unwrap();
+    machine.set_api_base(Some("https://api.example".into()), 1, &mut out);
+    assert!(out.send.is_empty());
+    machine.set_api_base(None, 1, &mut out);
+    machine.set_session_live(true, 1, &mut out);
+    assert!(out.send.is_empty());
     machine.set_api_base(Some("".into()), 1, &mut out);
     assert!(out.send.is_empty());
     machine.set_api_base(Some("https://api.example".into()), 1, &mut out);
-    assert!(out.send.is_empty());
-    machine.set_session_live(true, 1, &mut out);
     assert_eq!(out.send.len(), 1);
     assert_eq!(out.send[0].url.as_str(), "https://api.example/v1/ping");
 }

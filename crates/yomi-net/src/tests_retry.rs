@@ -6,14 +6,14 @@ use crate::{
 #[test]
 fn retry_schedule_is_1s_2s_4s_then_8s_cap() {
     let mut machine = NetMachine::new(RetryConfig {
-        extra_tries: 4,
+        extra_tries: 5,
         ..RetryConfig::DEFAULT
     });
     ready(&mut machine);
     let mut out = NetOut::new();
     machine.submit(anonymous(11), &mut out).unwrap();
     let mut now = 0u64;
-    let delays = [1_000u64, 2_000, 4_000, 8_000];
+    let delays = [1_000u64, 2_000, 4_000, 8_000, 8_000];
     for delay in delays {
         let cancel_gen = send_gen(&out);
         out.clear();

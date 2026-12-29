@@ -4,11 +4,11 @@ use compact_str::CompactString;
 use yomi_prim::CancelGen;
 
 use crate::config::RetryConfig;
-use crate::retry::{Class, classify, retry_delay_ms};
+use crate::retry::{Class, classify, finish_kind, retry_delay_ms};
 use crate::ring::ApiErrorsRing;
 use crate::types::{
-    ApiError, ApiHealth, FinishKind, HostOutcome, HttpCall, HttpRequestEffect, NetAbort, NetError,
-    NetFinish, NetOut, Target,
+    ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HttpCall, HttpRequestEffect,
+    NetAbort, NetError, NetFinish, NetOut, Target,
 };
 
 #[derive(Clone, Copy)]
@@ -72,12 +72,9 @@ impl NetMachine {
 
     /// Earliest retry deadline that [`Self::tick`] would actually release.
     pub fn next_due_ms(&self) -> Option<u64> {
-        if !self.online || self.paused {
-            return None;
-        }
         self.held
             .iter()
-            .filter(|held| !self.must_wait(&held.call))
+            .filter(|held| self.send_url(&held.call).is_some())
             .filter_map(|held| match held.state {
                 HoldState::Retry { due_ms } => Some(due_ms),
                 HoldState::Waiting | HoldState::Inflight { .. } => None,
@@ -138,15 +135,22 @@ impl NetMachine {
         if self.held.len() >= usize::from(self.config.hold_cap) {
             return Err(NetError::Full);
         }
-        if self.must_wait(&call) {
-            self.held.push(Held {
+        match self.send_url(&call) {
+            Some(url) => {
+                self.held.push(Held {
+                    call,
+                    attempt: 0,
+                    state: HoldState::Waiting,
+                });
+                let index = self.held.len() - 1;
+                self.begin(index, 0, url, out);
+            }
+            None => self.held.push(Held {
                 call,
                 attempt: 0,
                 state: HoldState::Waiting,
-            });
-            return Ok(());
+            }),
         }
-        self.emit(call, 0, out);
         Ok(())
     }
 
@@ -177,34 +181,33 @@ impl NetMachine {
         }) else {
             return;
         };
-        let mut held = self.held.remove(index);
         match classify(outcome.result) {
-            Class::Retryable {
-                status,
-                kind,
-                finish: finish_kind,
-                body,
-            } => {
-                self.record_error(held.call.req_id, status, kind, now_ms);
+            Class::Retryable { status, kind, body } => {
+                let req_id = self.held[index].call.req_id;
+                self.record_error(req_id, status, kind, now_ms);
                 self.consecutive = self.consecutive.saturating_add(1);
-                if held.attempt < self.config.extra_tries {
-                    let delay = retry_delay_ms(self.config, held.attempt, jitter_u64);
-                    held.state = HoldState::Retry {
+                if self.held[index].attempt < self.config.extra_tries {
+                    let delay = retry_delay_ms(self.config, self.held[index].attempt, jitter_u64);
+                    self.held[index].state = HoldState::Retry {
                         due_ms: now_ms.saturating_add(u64::from(delay)),
                     };
-                    self.held.push(held);
                     return;
                 }
-                finish(held.call.req_id, status, finish_kind, body, out);
+                self.held.remove(index);
+                finish(req_id, status, finish_kind(kind), body, out);
             }
             Class::Success { status, body } => {
+                let req_id = self.held[index].call.req_id;
+                self.held.remove(index);
                 self.consecutive = 0;
-                finish(held.call.req_id, status, FinishKind::Ok, body, out);
+                finish(req_id, status, FinishKind::Ok, body, out);
             }
             Class::Permanent { status, body } => {
+                let req_id = self.held[index].call.req_id;
+                self.held.remove(index);
                 self.consecutive = 0;
-                self.record_error(held.call.req_id, status, crate::ApiErrorKind::Http, now_ms);
-                finish(held.call.req_id, status, FinishKind::Http, body, out);
+                self.record_error(req_id, status, ApiErrorKind::Http, now_ms);
+                finish(req_id, status, FinishKind::Http, body, out);
             }
         }
     }
@@ -213,28 +216,24 @@ impl NetMachine {
         self.release_ready(now_ms, out);
     }
 
-    fn must_wait(&self, call: &HttpCall) -> bool {
-        if self.paused {
-            return true;
+    fn send_url(&self, call: &HttpCall) -> Option<CompactString> {
+        if !self.online || self.paused {
+            return None;
         }
-        match call.target {
-            Target::Anonymous(_) => false,
-            Target::Session(_) => {
-                self.api_base.is_none() || !self.session_live || self.recovery_in_flight
+        match &call.target {
+            Target::Anonymous(url) => Some(url.clone()),
+            Target::Session(path) => {
+                if !self.session_live || self.recovery_in_flight {
+                    return None;
+                }
+                self.api_base.as_deref().map(|base| join(base, path))
             }
         }
     }
 
-    fn emit(&mut self, call: HttpCall, attempt: u8, out: &mut NetOut) {
-        let Some(url) = self.wire_url(&call) else {
-            self.held.push(Held {
-                call,
-                attempt,
-                state: HoldState::Waiting,
-            });
-            return;
-        };
+    fn begin(&mut self, index: usize, attempt: u8, url: CompactString, out: &mut NetOut) {
         let cancel_gen = self.cancel.next();
+        let call = &self.held[index].call;
         out.send.push(HttpRequestEffect {
             req_id: call.req_id,
             method: call.method,
@@ -244,42 +243,29 @@ impl NetMachine {
             timeout_ms: call.timeout_ms,
             cancel_gen,
         });
-        self.held.push(Held {
-            call,
-            attempt,
-            state: HoldState::Inflight { cancel_gen },
-        });
-    }
-
-    fn wire_url(&self, call: &HttpCall) -> Option<CompactString> {
-        match &call.target {
-            Target::Anonymous(url) => Some(url.clone()),
-            Target::Session(path) => self.api_base.as_deref().map(|base| join(base, path)),
-        }
+        self.held[index].attempt = attempt;
+        self.held[index].state = HoldState::Inflight { cancel_gen };
     }
 
     fn release_ready(&mut self, now_ms: u64, out: &mut NetOut) {
-        if !self.online || self.paused {
-            return;
-        }
         let mut index = 0;
         while index < self.held.len() {
-            let ready = match self.held[index].state {
-                HoldState::Waiting => !self.must_wait(&self.held[index].call),
-                HoldState::Retry { due_ms } => {
-                    due_ms <= now_ms && !self.must_wait(&self.held[index].call)
+            let attempt = match self.held[index].state {
+                HoldState::Waiting => self.held[index].attempt,
+                HoldState::Retry { due_ms } if due_ms <= now_ms => {
+                    self.held[index].attempt.saturating_add(1)
                 }
-                HoldState::Inflight { .. } => false,
+                HoldState::Retry { .. } | HoldState::Inflight { .. } => {
+                    index += 1;
+                    continue;
+                }
             };
-            if !ready {
+            let Some(url) = self.send_url(&self.held[index].call) else {
                 index += 1;
                 continue;
-            }
-            let mut held = self.held.remove(index);
-            if matches!(held.state, HoldState::Retry { .. }) {
-                held.attempt = held.attempt.saturating_add(1);
-            }
-            self.emit(held.call, held.attempt, out);
+            };
+            self.begin(index, attempt, url, out);
+            index += 1;
         }
     }
 
@@ -292,7 +278,7 @@ impl NetMachine {
         }
     }
 
-    fn record_error(&mut self, req_id: u64, status: u16, kind: crate::ApiErrorKind, now_ms: u64) {
+    fn record_error(&mut self, req_id: u64, status: u16, kind: ApiErrorKind, now_ms: u64) {
         self.ring.push(ApiError {
             req_id,
             at_ms: now_ms,

@@ -15,9 +15,16 @@ pub(crate) enum Class {
     Retryable {
         status: u16,
         kind: ApiErrorKind,
-        finish: FinishKind,
         body: Vec<u8>,
     },
+}
+
+pub(crate) fn finish_kind(kind: ApiErrorKind) -> FinishKind {
+    match kind {
+        ApiErrorKind::Http => FinishKind::Http,
+        ApiErrorKind::Transport => FinishKind::Transport,
+        ApiErrorKind::Timeout => FinishKind::Timeout,
+    }
 }
 
 pub(crate) fn classify(result: HostResult) -> Class {
@@ -25,28 +32,22 @@ pub(crate) fn classify(result: HostResult) -> Class {
         HostResult::Timeout => Class::Retryable {
             status: 0,
             kind: ApiErrorKind::Timeout,
-            finish: FinishKind::Timeout,
             body: Vec::new(),
         },
         HostResult::Transport => Class::Retryable {
             status: 0,
             kind: ApiErrorKind::Transport,
-            finish: FinishKind::Transport,
             body: Vec::new(),
         },
-        HostResult::Http { status, body: _ } if !(100..=599).contains(&status) => {
-            Class::Retryable {
-                status: 0,
-                kind: ApiErrorKind::Transport,
-                finish: FinishKind::Transport,
-                body: Vec::new(),
-            }
-        }
+        HostResult::Http { status, .. } if !(100..=599).contains(&status) => Class::Retryable {
+            status: 0,
+            kind: ApiErrorKind::Transport,
+            body: Vec::new(),
+        },
         HostResult::Http { status, body } if status == 429 || (500..600).contains(&status) => {
             Class::Retryable {
                 status,
                 kind: ApiErrorKind::Http,
-                finish: FinishKind::Http,
                 body,
             }
         }
