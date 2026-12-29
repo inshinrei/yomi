@@ -74,10 +74,11 @@ impl NetMachine {
     pub fn next_due_ms(&self) -> Option<u64> {
         self.held
             .iter()
-            .filter(|held| self.send_url(&held.call).is_some())
             .filter_map(|held| match held.state {
-                HoldState::Retry { due_ms } => Some(due_ms),
-                HoldState::Waiting | HoldState::Inflight { .. } => None,
+                HoldState::Retry { due_ms } if self.ready_target(&held.call).is_some() => {
+                    Some(due_ms)
+                }
+                HoldState::Retry { .. } | HoldState::Waiting | HoldState::Inflight { .. } => None,
             })
             .min()
     }
@@ -135,22 +136,12 @@ impl NetMachine {
         if self.held.len() >= usize::from(self.config.hold_cap) {
             return Err(NetError::Full);
         }
-        match self.send_url(&call) {
-            Some(url) => {
-                self.held.push(Held {
-                    call,
-                    attempt: 0,
-                    state: HoldState::Waiting,
-                });
-                let index = self.held.len() - 1;
-                self.begin(index, 0, url, out);
-            }
-            None => self.held.push(Held {
-                call,
-                attempt: 0,
-                state: HoldState::Waiting,
-            }),
-        }
+        self.held.push(Held {
+            call,
+            attempt: 0,
+            state: HoldState::Waiting,
+        });
+        self.begin(self.held.len() - 1, 0, out);
         Ok(())
     }
 
@@ -181,9 +172,9 @@ impl NetMachine {
         }) else {
             return;
         };
+        let req_id = self.held[index].call.req_id;
         match classify(outcome.result) {
             Class::Retryable { status, kind, body } => {
-                let req_id = self.held[index].call.req_id;
                 self.record_error(req_id, status, kind, now_ms);
                 self.consecutive = self.consecutive.saturating_add(1);
                 if self.held[index].attempt < self.config.extra_tries {
@@ -197,13 +188,11 @@ impl NetMachine {
                 finish(req_id, status, finish_kind(kind), body, out);
             }
             Class::Success { status, body } => {
-                let req_id = self.held[index].call.req_id;
                 self.held.remove(index);
                 self.consecutive = 0;
                 finish(req_id, status, FinishKind::Ok, body, out);
             }
             Class::Permanent { status, body } => {
-                let req_id = self.held[index].call.req_id;
                 self.held.remove(index);
                 self.consecutive = 0;
                 self.record_error(req_id, status, ApiErrorKind::Http, now_ms);
@@ -216,22 +205,28 @@ impl NetMachine {
         self.release_ready(now_ms, out);
     }
 
-    fn send_url(&self, call: &HttpCall) -> Option<CompactString> {
+    fn ready_target<'a>(&'a self, call: &'a HttpCall) -> Option<ReadyTarget<'a>> {
         if !self.online || self.paused {
             return None;
         }
         match &call.target {
-            Target::Anonymous(url) => Some(url.clone()),
+            Target::Anonymous(url) => Some(ReadyTarget::Anonymous(url)),
             Target::Session(path) => {
                 if !self.session_live || self.recovery_in_flight {
                     return None;
                 }
-                self.api_base.as_deref().map(|base| join(base, path))
+                self.api_base
+                    .as_deref()
+                    .map(|base| ReadyTarget::Session { base, path })
             }
         }
     }
 
-    fn begin(&mut self, index: usize, attempt: u8, url: CompactString, out: &mut NetOut) {
+    fn begin(&mut self, index: usize, attempt: u8, out: &mut NetOut) {
+        let Some(target) = self.ready_target(&self.held[index].call) else {
+            return;
+        };
+        let url = target.url();
         let cancel_gen = self.cancel.next();
         let call = &self.held[index].call;
         out.send.push(HttpRequestEffect {
@@ -248,24 +243,15 @@ impl NetMachine {
     }
 
     fn release_ready(&mut self, now_ms: u64, out: &mut NetOut) {
-        let mut index = 0;
-        while index < self.held.len() {
+        for index in 0..self.held.len() {
             let attempt = match self.held[index].state {
                 HoldState::Waiting => self.held[index].attempt,
                 HoldState::Retry { due_ms } if due_ms <= now_ms => {
                     self.held[index].attempt.saturating_add(1)
                 }
-                HoldState::Retry { .. } | HoldState::Inflight { .. } => {
-                    index += 1;
-                    continue;
-                }
+                HoldState::Retry { .. } | HoldState::Inflight { .. } => continue,
             };
-            let Some(url) = self.send_url(&self.held[index].call) else {
-                index += 1;
-                continue;
-            };
-            self.begin(index, attempt, url, out);
-            index += 1;
+            self.begin(index, attempt, out);
         }
     }
 
@@ -305,6 +291,20 @@ fn finish(req_id: u64, status: u16, kind: FinishKind, body: Vec<u8>, out: &mut N
 
 fn abort(req_id: u64, cancel_gen: CancelGen, out: &mut NetOut) {
     out.abort.push(NetAbort { req_id, cancel_gen });
+}
+
+enum ReadyTarget<'a> {
+    Anonymous(&'a str),
+    Session { base: &'a str, path: &'a str },
+}
+
+impl ReadyTarget<'_> {
+    fn url(self) -> CompactString {
+        match self {
+            Self::Anonymous(url) => CompactString::from(url),
+            Self::Session { base, path } => join(base, path),
+        }
+    }
 }
 
 fn join(base: &str, path: &str) -> CompactString {
