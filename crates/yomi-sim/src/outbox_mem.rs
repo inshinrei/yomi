@@ -31,7 +31,8 @@ pub struct MemOutbox {
     next_seq: u64,
     pub(crate) high: u64,
     pub(crate) alias_ord: u64,
-    pub(crate) markers: Vec<(u16, u64, String)>,
+    pub(crate) marker_ord: u64,
+    pub(crate) markers: Vec<(u16, u64, String, u64)>,
 }
 
 impl MemOutbox {
@@ -283,6 +284,13 @@ impl StorageTx for MemOutbox {
         if marker.len() > ACK_MARKER_MAX_BYTES {
             return Err(StorageError::Constraint);
         }
+        if self
+            .ids
+            .iter()
+            .any(|row| row.kind == kind && row.local == local)
+        {
+            return Ok(());
+        }
         if let Some(slot) = self
             .markers
             .iter_mut()
@@ -290,8 +298,11 @@ impl StorageTx for MemOutbox {
         {
             slot.2 = marker.to_string();
         } else {
-            self.markers.push((kind, local, marker.to_string()));
+            self.marker_ord = self.marker_ord.saturating_add(1);
+            self.markers
+                .push((kind, local, marker.to_string(), self.marker_ord));
         }
+        self.evict_markers();
         Ok(())
     }
 
@@ -335,16 +346,24 @@ impl MemOutbox {
             .markers
             .iter()
             .find(|marker| marker.0 == kind && marker.1 == dropped)
-            .map(|marker| marker.2.clone())
+            .map(|marker| (marker.2.clone(), marker.3))
             && !self
                 .markers
                 .iter()
                 .any(|marker| marker.0 == kind && marker.1 == winner)
         {
-            self.markers.push((kind, winner, marker));
+            self.markers.push((kind, winner, marker.0, marker.1));
         }
         self.markers
             .retain(|marker| !(marker.0 == kind && marker.1 == dropped));
+        if self
+            .ids
+            .iter()
+            .any(|row| row.kind == kind && row.local == winner)
+        {
+            self.markers
+                .retain(|marker| !(marker.0 == kind && marker.1 == winner));
+        }
         Ok(())
     }
 }
@@ -380,6 +399,40 @@ impl MemOutbox {
             .iter()
             .any(|marker| marker.0 == kind && (marker.1 == local || marker.1 == canonical));
         Ok(bound || marked)
+    }
+
+    fn evict_markers(&mut self) {
+        let extra = (self.markers.len() as u64).saturating_sub(yomi_storage::ACK_MARKER_RETENTION);
+        if extra == 0 {
+            return;
+        }
+        let mut ordered = self.markers.clone();
+        ordered.sort_by_key(|marker| marker.3);
+        let mut drop = Vec::new();
+        for marker in ordered {
+            if drop.len() as u64 >= extra {
+                break;
+            }
+            if self.marker_pinned(marker.0, marker.1) {
+                continue;
+            }
+            drop.push((marker.0, marker.1));
+        }
+        self.markers
+            .retain(|marker| !drop.contains(&(marker.0, marker.1)));
+    }
+
+    fn marker_pinned(&self, kind: u16, local: u64) -> bool {
+        self.rows.iter().any(|row| {
+            if row.status == 3 {
+                return false;
+            }
+            let target = self
+                .canon(row.target_kind, row.target_local)
+                .unwrap_or(row.target_local);
+            (row.target_kind == kind && (row.target_local == local || target == local))
+                || (row.waiting_kind == Some(kind) && row.waiting_local == Some(local))
+        })
     }
 }
 

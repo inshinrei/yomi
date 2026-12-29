@@ -28,9 +28,8 @@ impl OutboxWorker {
     }
 
     /// Finish a leased row. Requires `lease_gen`; a stale or missing row is `Stale`.
-    /// Deletes the row first, then writes `ack_marker` under the canonical target.
-    /// A marker is stored for any op; the pre-send skip still applies only when
-    /// the codec marks the op as a create.
+    /// Deletes the row first, then writes `ack_marker` under the canonical target
+    /// when that target is still unbound. A bound target keeps no marker.
     pub fn complete_ack(
         &mut self,
         tx: &mut dyn StorageTx,

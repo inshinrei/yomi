@@ -2,6 +2,10 @@ use alloc::string::String;
 
 use crate::plan::Migration;
 
+/// v6 keeps every v5 row. `seq_id` becomes AUTOINCREMENT so a completed
+/// highest row cannot reuse its id. Markers live in `ack_marker`.
+pub use crate::schema_ack::ACK_MARKER_SQL_V6;
+
 pub const SCHEMA_VERSION: u32 = 6;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
 /// Ack-marker bytes kept after `complete_ack`. Longer markers are `Constraint`.
@@ -120,18 +124,6 @@ UPDATE id_high_water SET high = max(high, coalesce((SELECT max(local) FROM entit
 UPDATE id_high_water SET high = max(high, coalesce((SELECT max(target_local) FROM outbox), 0));
 UPDATE id_high_water SET high = max(high, coalesce((SELECT max(waiting_local) FROM outbox), 0));
 CREATE INDEX id_map_parent ON id_map (parent_kind, parent_local) WHERE shape = 3;
-";
-
-/// v6 keeps every v5 row. `complete_ack` deletes the outbox row, so the
-/// marker lives in `ack_marker` keyed by the claimed target. One row per
-/// acked local; markers are never evicted.
-pub const ACK_MARKER_SQL_V6: &str = "\
-CREATE TABLE ack_marker (
-    kind INTEGER NOT NULL CHECK (kind >= 0 AND kind <= 65535),
-    local INTEGER NOT NULL,
-    marker TEXT NOT NULL CHECK (length(CAST(marker AS BLOB)) <= 64),
-    PRIMARY KEY (kind, local)
-) STRICT, WITHOUT ROWID;
 ";
 
 pub static ID_MIGRATIONS: [Migration; 6] = [
@@ -373,7 +365,7 @@ pub const SELECT_ACK_SQL: &str = "\
 SELECT marker FROM ack_marker WHERE kind = ?1 AND local = ?2";
 
 pub const UPSERT_ACK_SQL: &str = "\
-INSERT INTO ack_marker (kind, local, marker) VALUES (?1, ?2, ?3)
+INSERT INTO ack_marker (kind, local, marker, ord) VALUES (?1, ?2, ?3, ?4)
 ON CONFLICT(kind, local) DO UPDATE SET marker = excluded.marker";
 
 pub const OUTBOX_AGE_SQL: &str = "\

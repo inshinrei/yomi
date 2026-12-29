@@ -218,6 +218,24 @@ fn mem_cold_map_follows_alias_to_the_bound_winner() {
 }
 
 #[test]
+fn mem_marker_moves_onto_an_unbound_winner() {
+    let mut store = MemOutbox::default();
+    store
+        .write_tx(|tx| {
+            tx.put_ack_marker(1, 4, "drop")?;
+            tx.insert_alias(1, 4, 8)?;
+            tx.rewrite_outbox_local(1, 4, 8)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
+        Some("drop")
+    );
+    assert!(store.read_tx(|rx| rx.ack_marker(1, 4)).unwrap().is_none());
+}
+
+#[test]
 fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
     let mut store = MemOutbox::default();
     store
@@ -229,10 +247,7 @@ fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
-        Some("drop")
-    );
+    assert!(store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().is_none());
     assert!(store.read_tx(|rx| rx.ack_marker(1, 4)).unwrap().is_none());
     store
         .write_tx(|tx| {
@@ -241,10 +256,7 @@ fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
-        Some("win")
-    );
+    assert!(store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().is_none());
     store
         .write_tx(|tx| {
             for n in 0..1_030u64 {
@@ -260,8 +272,5 @@ fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(
-        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
-        Some("win")
-    );
+    assert!(store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().is_none());
 }

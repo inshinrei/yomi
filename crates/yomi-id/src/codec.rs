@@ -1,5 +1,3 @@
-use alloc::string::ToString;
-
 use crate::{CodecCap, EntityKey, IdMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +50,7 @@ impl CodecBoundary for IntAckCodec {
         _payload: &Self::DomainPayload,
         target: crate::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
-        Ok(target.to_req_id().as_str().to_string())
+        Ok(alloc::string::String::from(target.to_req_id().as_str()))
     }
 
     fn decode_inbound<D: crate::IdDecode>(

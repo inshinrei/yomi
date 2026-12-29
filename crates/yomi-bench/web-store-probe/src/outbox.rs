@@ -149,7 +149,7 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
     let moved = store
         .read_tx(|rx| rx.ack_marker(1, 9))
         .map_err(|err| format!("fail outbox marker read {err:?}"))?;
-    if moved.as_deref() != Some("web") {
+    if moved.is_some() {
         return Err("fail outbox marker winner".to_string());
     }
     let gone = store

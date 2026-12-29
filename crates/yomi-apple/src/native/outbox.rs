@@ -4,7 +4,7 @@ use yomi_storage::{
     OUTBOX_COMPLETE_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL,
     OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL,
     OUTBOX_WAKE_SQL, OutboxClaim, OutboxFail, OutboxPark, OutboxState, SELECT_ACK_SQL,
-    StorageError, UPSERT_ACK_SQL, put_u64, take_u64,
+    StorageError, put_u64, take_u64,
 };
 
 use super::sql::{map_err, map_row_err};
@@ -209,12 +209,7 @@ impl<'conn> OutboxWrite<'conn> {
         if marker.len() > ACK_MARKER_MAX_BYTES {
             return Err(StorageError::Constraint);
         }
-        self.conn
-            .prepare_cached(UPSERT_ACK_SQL)
-            .map_err(map_err)?
-            .execute(params![i64::from(kind), put_u64(local), marker])
-            .map_err(map_err)?;
-        Ok(())
+        super::sql_ack::put_ack_marker(self.conn, kind, local, marker)
     }
 
     pub(crate) fn complete(
