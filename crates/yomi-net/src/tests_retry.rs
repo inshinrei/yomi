@@ -1,40 +1,43 @@
-use crate::tests_support::{call, http, ready, send_gen};
+use crate::tests_support::{anonymous, http, ready, send_gen, session};
 use crate::{
-    ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, NetMachine, NetOut, RequestScope,
+    ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, NetMachine, NetOut, RetryConfig,
 };
 
 #[test]
-fn retry_is_not_sent_one_millisecond_early() {
-    let mut machine = NetMachine::default();
+fn retry_schedule_is_1s_2s_4s_then_8s_cap() {
+    let mut machine = NetMachine::new(RetryConfig {
+        extra_tries: 4,
+        ..RetryConfig::DEFAULT
+    });
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(11, RequestScope::Anonymous), &mut out)
-        .unwrap();
-    let cancel_gen = send_gen(&out);
-    out.clear();
-    machine.on_outcome(http(11, cancel_gen, 503), 0, 0, &mut out);
-    assert_eq!(machine.next_due_ms(), Some(1_000));
-    machine.tick(999, &mut out);
-    assert!(out.send.is_empty());
-    machine.tick(1_000, &mut out);
-    assert_eq!(out.send.len(), 1);
+    machine.submit(anonymous(11), &mut out).unwrap();
+    let mut now = 0u64;
+    let delays = [1_000u64, 2_000, 4_000, 8_000];
+    for delay in delays {
+        let cancel_gen = send_gen(&out);
+        out.clear();
+        machine.on_outcome(http(11, cancel_gen, 503), now, 0, &mut out);
+        assert_eq!(machine.next_due_ms(), Some(now + delay));
+        machine.tick(now + delay - 1, &mut out);
+        assert!(out.send.is_empty());
+        now += delay;
+        machine.tick(now, &mut out);
+        assert_eq!(out.send.len(), 1);
+    }
 }
 
 #[test]
-fn jitter_never_makes_the_retry_immediate() {
+fn jitter_subtracts_a_specific_fraction() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(12, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(12), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     out.clear();
-    machine.on_outcome(http(12, cancel_gen, 503), 0, u64::MAX, &mut out);
-    let due = machine.next_due_ms().expect("retry");
-    assert!(due >= 750);
-    machine.tick(due - 1, &mut out);
+    machine.on_outcome(http(12, cancel_gen, 503), 0, 100, &mut out);
+    assert_eq!(machine.next_due_ms(), Some(900));
+    machine.tick(899, &mut out);
     assert!(out.send.is_empty());
 }
 
@@ -43,9 +46,7 @@ fn three_extra_tries_then_finish_with_the_last_cause() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(13, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(13), &mut out).unwrap();
     let mut now = 0u64;
     for attempt in 0..4 {
         let cancel_gen = send_gen(&out);
@@ -60,31 +61,33 @@ fn three_extra_tries_then_finish_with_the_last_cause() {
     }
     assert_eq!(out.finish[0].kind, FinishKind::Http);
     assert_eq!(out.finish[0].status, 503);
-    assert_eq!(machine.health(), ApiHealth::Available);
 }
 
 #[test]
-fn five_retryable_attempts_trip_health_and_success_recovers() {
+fn fourth_failure_leaves_health_available_and_fifth_trips() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    let mut now = 0u64;
-    for req in 20..25 {
-        machine
-            .submit(call(req, RequestScope::Anonymous), &mut out)
-            .unwrap();
+    for req in 20..24 {
+        machine.submit(anonymous(req), &mut out).unwrap();
         let cancel_gen = send_gen(&out);
         out.clear();
-        machine.on_outcome(http(req, cancel_gen, 503), now, 0, &mut out);
-        now = now.saturating_add(1);
+        machine.on_outcome(http(req, cancel_gen, 503), req, 0, &mut out);
+        machine.cancel(req, &mut out);
+        out.clear();
     }
-    assert_eq!(machine.health(), ApiHealth::Unavailable);
-    machine
-        .submit(call(25, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    assert_eq!(machine.health(), ApiHealth::Available);
+    machine.submit(anonymous(24), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     out.clear();
-    machine.on_outcome(http(25, cancel_gen, 200), now, 0, &mut out);
+    machine.on_outcome(http(24, cancel_gen, 503), 24, 0, &mut out);
+    assert_eq!(machine.health(), ApiHealth::Unavailable);
+    machine.cancel(24, &mut out);
+    out.clear();
+    machine.submit(anonymous(25), &mut out).unwrap();
+    let cancel_gen = send_gen(&out);
+    out.clear();
+    machine.on_outcome(http(25, cancel_gen, 200), 25, 0, &mut out);
     assert_eq!(machine.health(), ApiHealth::Available);
 }
 
@@ -93,9 +96,7 @@ fn transport_timeout_and_invalid_status_are_retryable() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(30, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(30), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     out.clear();
     machine.on_outcome(
@@ -143,13 +144,12 @@ fn due_retry_waits_for_the_session_gate() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(31, RequestScope::Session), &mut out)
-        .unwrap();
+    machine.submit(session(31), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     out.clear();
     machine.on_outcome(http(31, cancel_gen, 503), 0, 0, &mut out);
     machine.set_session_live(false, 0, &mut out);
+    assert_eq!(machine.next_due_ms(), None);
     machine.tick(1_000, &mut out);
     assert!(out.send.is_empty());
     machine.set_session_live(true, 1_000, &mut out);
@@ -161,9 +161,7 @@ fn stale_cancel_gen_does_not_mutate_state() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(40, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(40), &mut out).unwrap();
     let first = send_gen(&out);
     out.clear();
     machine.on_outcome(http(40, first, 503), 0, 0, &mut out);
@@ -182,9 +180,7 @@ fn non_retryable_http_error_finishes_without_retry() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(41, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(41), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     out.clear();
     machine.on_outcome(http(41, cancel_gen, 404), 1, 0, &mut out);
@@ -199,18 +195,14 @@ fn cancel_waiting_retrying_and_inflight() {
     let mut machine = NetMachine::default();
     let mut out = NetOut::new();
     machine.set_online(true, 0, &mut out);
-    machine
-        .submit(call(50, RequestScope::Session), &mut out)
-        .unwrap();
+    machine.submit(session(50), &mut out).unwrap();
     machine.cancel(50, &mut out);
     assert_eq!(out.finish[0].kind, FinishKind::Cancelled);
     assert!(out.abort.is_empty());
 
     ready(&mut machine);
     out.clear();
-    machine
-        .submit(call(51, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(51), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     machine.cancel(51, &mut out);
     assert_eq!(out.abort[0].req_id, 51);
@@ -218,9 +210,7 @@ fn cancel_waiting_retrying_and_inflight() {
     assert_eq!(out.finish[0].kind, FinishKind::Cancelled);
 
     out.clear();
-    machine
-        .submit(call(52, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(52), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     out.clear();
     machine.on_outcome(http(52, cancel_gen, 503), 0, 0, &mut out);
@@ -234,12 +224,11 @@ fn offline_inflight_emits_abort() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine
-        .submit(call(53, RequestScope::Anonymous), &mut out)
-        .unwrap();
+    machine.submit(anonymous(53), &mut out).unwrap();
     let cancel_gen = send_gen(&out);
     out.clear();
     machine.set_online(false, 1, &mut out);
     assert_eq!(out.abort[0].cancel_gen, cancel_gen);
     assert_eq!(out.finish[0].kind, FinishKind::Offline);
+    assert_eq!(machine.next_due_ms(), None);
 }

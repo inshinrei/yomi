@@ -1,22 +1,28 @@
 use alloc::vec::Vec;
 
 use crate::{
-    HostOutcome, HostResult, HttpCall, HttpMethod, NetMachine, NetOut, RequestBody, RequestScope,
+    HostOutcome, HostResult, HttpCall, HttpMethod, NetMachine, NetOut, RequestBody, Target,
 };
 
-pub fn call(req_id: u64, scope: RequestScope) -> HttpCall {
-    let url = match scope {
-        RequestScope::Session => "/v1/ping",
-        RequestScope::Anonymous => "https://cdn.example/asset",
-    };
+pub fn session(req_id: u64) -> HttpCall {
     HttpCall {
         req_id,
         method: HttpMethod::Get,
-        url: url.into(),
+        target: Target::Session("/v1/ping".into()),
         headers: Default::default(),
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
-        scope,
+    }
+}
+
+pub fn anonymous(req_id: u64) -> HttpCall {
+    HttpCall {
+        req_id,
+        method: HttpMethod::Get,
+        target: Target::Anonymous("https://cdn.example/asset".into()),
+        headers: Default::default(),
+        body: RequestBody::Bytes(Vec::new()),
+        timeout_ms: 0,
     }
 }
 

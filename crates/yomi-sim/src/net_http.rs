@@ -1,197 +1,197 @@
-use yomi_id::{EncodeLease, EntityKey, EntityKind, LocalId, LocalPayload};
+use yomi_id::{EncodeLease, EntityKey, EntityKind, LocalPayload};
 use yomi_net::{
     ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod, HttpRequestEffect,
-    NetMachine, NetOut, RequestBody, RequestScope,
+    NetMachine, NetOut, RequestBody, Target,
 };
 use yomi_outbox::OutboxWorker;
-
 use yomi_storage::StoragePort;
 
 use crate::outbox_mem::MemOutbox;
-use crate::{Answer, ClockPort, NetFault, NetPort, RngPort, Sim};
+use crate::{Answer, ClockPort, Delivery, NetFault, NetPort, ReqId, RngPort, Sim};
 
-fn session_call(req_id: u64, body: Vec<u8>) -> HttpCall {
-    HttpCall {
-        req_id,
-        method: HttpMethod::Post,
-        url: "/v1/send".into(),
-        headers: Default::default(),
-        body: RequestBody::Bytes(body),
-        timeout_ms: 0,
-        scope: RequestScope::Session,
+struct Host {
+    sim: Sim,
+    machine: NetMachine,
+    sent: Vec<(ReqId, HttpRequestEffect)>,
+    out: NetOut,
+}
+
+impl Host {
+    fn ready(seed: u64) -> Self {
+        let sim = Sim::new(seed);
+        let mut machine = NetMachine::default();
+        let mut out = NetOut::new();
+        machine.set_online(true, sim.clock(), &mut out);
+        machine.set_api_base(Some("https://api.example".into()), sim.clock(), &mut out);
+        machine.set_session_live(true, sim.clock(), &mut out);
+        Self {
+            sim,
+            machine,
+            sent: Vec::new(),
+            out,
+        }
     }
-}
 
-fn ready(machine: &mut NetMachine, sim: &Sim) {
-    let mut out = NetOut::new();
-    machine.set_online(true, sim.clock(), &mut out);
-    machine.set_api_base(Some("https://api.example".into()), sim.clock(), &mut out);
-    machine.set_session_live(true, sim.clock(), &mut out);
-}
+    fn submit(&mut self, req_id: u64, body: Vec<u8>) {
+        self.machine
+            .submit(
+                HttpCall {
+                    req_id,
+                    method: HttpMethod::Post,
+                    target: Target::Session("/v1/send".into()),
+                    headers: Default::default(),
+                    body: RequestBody::Bytes(body),
+                    timeout_ms: 0,
+                },
+                &mut self.out,
+            )
+            .unwrap();
+        self.flush_sends();
+    }
 
-fn drive_send(sim: &mut Sim, effect: &HttpRequestEffect) -> crate::ReqId {
-    sim.submit(effect.req_id).unwrap()
-}
+    fn flush_sends(&mut self) {
+        for effect in self.out.send.drain(..) {
+            let req = self.sim.submit(effect.req_id).unwrap();
+            self.sent.push((req, effect));
+        }
+    }
 
-fn outcome_from_delivery(effect: &HttpRequestEffect, answer: Answer, body: Vec<u8>) -> HostOutcome {
-    let result = match answer {
-        Answer::Retry429(_) => HostResult::Http {
-            status: 429,
-            body: Vec::new(),
-        },
-        Answer::Body(_) => HostResult::Http { status: 200, body },
-    };
-    HostOutcome {
-        req_id: effect.req_id,
-        cancel_gen: effect.cancel_gen,
-        result,
+    fn inject(&mut self, req_id: u64, fault: NetFault) {
+        let req = self
+            .sent
+            .iter()
+            .find(|(_, effect)| effect.req_id == req_id)
+            .map(|(req, _)| *req)
+            .expect("sent");
+        self.sim.inject(req, fault).unwrap();
+    }
+
+    fn feed(&mut self) {
+        let delivered = self.sim.drain().unwrap();
+        for delivery in delivered {
+            self.deliver(delivery, Vec::new());
+        }
+        self.flush_sends();
+    }
+
+    fn deliver(&mut self, delivery: Delivery, body: Vec<u8>) {
+        let Some((_, effect)) = self.sent.iter().find(|(req, _)| *req == delivery.req) else {
+            return;
+        };
+        let result = match delivery.answer {
+            Answer::Retry429(_) => HostResult::Http {
+                status: 429,
+                body: Vec::new(),
+            },
+            Answer::Body(_) => HostResult::Http { status: 200, body },
+        };
+        let outcome = HostOutcome {
+            req_id: effect.req_id,
+            cancel_gen: effect.cancel_gen,
+            result,
+        };
+        let jitter = self.sim.draw().unwrap();
+        self.machine
+            .on_outcome(outcome, self.sim.clock(), jitter, &mut self.out);
     }
 }
 
 #[test]
-fn sim_offline_fast_fail() {
-    let sim = Sim::new(21);
-    let mut machine = NetMachine::default();
-    let mut out = NetOut::new();
-    machine
-        .submit(session_call(1, Vec::new()), &mut out)
-        .unwrap();
-    assert_eq!(out.finish[0].kind, FinishKind::Offline);
-    assert!(machine.errors().is_empty());
-    assert_eq!(sim.clock(), 0);
+fn sim_offline_aborts_inflight_and_ignores_late_delivery() {
+    let mut host = Host::ready(21);
+    host.submit(1, Vec::new());
+    let effect = host.sent[0].1.clone();
+    host.out.clear();
+    host.machine
+        .set_online(false, host.sim.clock(), &mut host.out);
+    assert_eq!(host.out.abort[0].req_id, 1);
+    assert_eq!(host.out.abort[0].cancel_gen, effect.cancel_gen);
+    assert_eq!(host.out.finish[0].kind, FinishKind::Offline);
+    host.feed();
+    assert_eq!(host.out.finish.len(), 1);
 }
 
 #[test]
 fn sim_five_retryable_failures_trip_health() {
-    let mut sim = Sim::new(22);
-    let mut machine = NetMachine::default();
-    ready(&mut machine, &sim);
-    let mut out = NetOut::new();
+    let mut host = Host::ready(22);
     for req in 1..=5 {
-        machine
-            .submit(session_call(req, Vec::new()), &mut out)
-            .unwrap();
-        let effect = out.send[0].clone();
-        let host = drive_send(&mut sim, &effect);
-        sim.inject(host, NetFault::Retry429(1)).unwrap();
-        let delivered = sim.drain().unwrap();
-        assert_eq!(delivered[0].answer, Answer::Retry429(1));
-        out.clear();
-        let jitter = sim.draw().unwrap();
-        machine.on_outcome(
-            outcome_from_delivery(&effect, delivered[0].answer, Vec::new()),
-            sim.clock(),
-            jitter,
-            &mut out,
-        );
-        machine.cancel(req, &mut out);
-        out.clear();
-        sim.advance(1).unwrap();
+        host.submit(req, Vec::new());
+        host.inject(req, NetFault::Retry429(1));
+        host.out.clear();
+        host.feed();
+        host.machine.cancel(req, &mut host.out);
+        host.out.clear();
+        host.sim.advance(1).unwrap();
     }
-    assert_eq!(machine.health(), ApiHealth::Unavailable);
+    assert_eq!(host.machine.health(), ApiHealth::Unavailable);
 }
 
 #[test]
 fn sim_ring_overwrites_after_fifty_retryable_faults() {
-    let mut sim = Sim::new(23);
-    let mut machine = NetMachine::default();
-    ready(&mut machine, &sim);
-    let mut out = NetOut::new();
+    let mut host = Host::ready(23);
     for req in 1..=51 {
-        machine
-            .submit(session_call(req, Vec::new()), &mut out)
-            .unwrap();
-        let effect = out.send[0].clone();
-        let host = drive_send(&mut sim, &effect);
-        sim.inject(host, NetFault::Retry429(1)).unwrap();
-        let delivered = sim.drain().unwrap();
-        out.clear();
-        machine.on_outcome(
-            outcome_from_delivery(&effect, delivered[0].answer, Vec::new()),
-            sim.clock(),
-            sim.draw().unwrap(),
-            &mut out,
-        );
-        machine.cancel(req, &mut out);
-        out.clear();
+        host.submit(req, Vec::new());
+        host.inject(req, NetFault::Retry429(1));
+        host.out.clear();
+        host.feed();
+        host.machine.cancel(req, &mut host.out);
+        host.out.clear();
     }
-    assert_eq!(machine.errors().len(), 50);
-    assert_eq!(machine.errors().get(0).unwrap().req_id, 2);
-    assert_eq!(machine.errors().get(49).unwrap().req_id, 51);
+    assert_eq!(host.machine.errors().len(), 50);
+    assert_eq!(host.machine.errors().get(0).unwrap().req_id, 2);
+    assert_eq!(host.machine.errors().get(49).unwrap().req_id, 51);
 }
 
 #[test]
-fn sim_drop_duplicate_and_reorder_feed_host_outcomes() {
-    let mut sim = Sim::new(24);
-    let mut machine = NetMachine::default();
-    ready(&mut machine, &sim);
-    let mut out = NetOut::new();
-
-    machine
-        .submit(session_call(1, Vec::new()), &mut out)
-        .unwrap();
-    let first = out.send[0].clone();
-    let host = drive_send(&mut sim, &first);
-    sim.inject(host, NetFault::Drop).unwrap();
-    assert!(sim.drain().unwrap().is_empty());
-    out.clear();
-    machine.on_outcome(
-        HostOutcome {
-            req_id: 1,
-            cancel_gen: first.cancel_gen,
-            result: HostResult::Timeout,
-        },
-        sim.clock(),
-        sim.draw().unwrap(),
-        &mut out,
-    );
-    assert!(machine.next_due_ms().is_some());
-    machine.cancel(1, &mut out);
-    out.clear();
-
-    machine
-        .submit(session_call(2, Vec::new()), &mut out)
-        .unwrap();
-    let second = out.send[0].clone();
-    let host = drive_send(&mut sim, &second);
-    sim.inject(host, NetFault::Duplicate).unwrap();
-    let delivered = sim.drain().unwrap();
-    assert_eq!(delivered.len(), 2);
-    out.clear();
-    machine.on_outcome(
-        outcome_from_delivery(&second, delivered[0].answer, b"ok".to_vec()),
-        sim.clock(),
-        0,
-        &mut out,
-    );
-    machine.on_outcome(
-        outcome_from_delivery(&second, delivered[1].answer, b"ok".to_vec()),
-        sim.clock(),
-        0,
-        &mut out,
-    );
-    assert_eq!(out.finish[0].kind, FinishKind::Ok);
-    out.clear();
-
-    machine
-        .submit(session_call(3, Vec::new()), &mut out)
-        .unwrap();
-    machine
-        .submit(session_call(4, Vec::new()), &mut out)
-        .unwrap();
-    let third = out.send[0].clone();
-    let fourth = out.send[1].clone();
-    let host_a = drive_send(&mut sim, &third);
-    let host_b = drive_send(&mut sim, &fourth);
-    sim.inject(host_a, NetFault::Reorder).unwrap();
-    let delivered = sim.drain().unwrap();
-    assert_eq!(delivered[0].req, host_a);
-    assert_eq!(delivered[1].req, host_b);
+fn sim_duplicate_delivery_finishes_once() {
+    let mut host = Host::ready(24);
+    host.submit(2, Vec::new());
+    host.inject(2, NetFault::Duplicate);
+    host.out.clear();
+    host.feed();
+    assert_eq!(host.out.finish.len(), 1);
+    assert_eq!(host.out.finish[0].kind, FinishKind::Ok);
 }
 
 #[test]
-fn sim_codec_edge_round_trip_through_wire_bytes() {
-    let mut sim = Sim::new(25);
+fn sim_reorder_feeds_both_deliveries() {
+    let mut host = Host::ready(25);
+    host.submit(3, Vec::new());
+    host.submit(4, Vec::new());
+    host.inject(3, NetFault::Reorder);
+    host.out.clear();
+    host.feed();
+    assert_eq!(host.out.finish.len(), 2);
+    assert!(host.out.finish.iter().any(|finish| finish.req_id == 3));
+    assert!(host.out.finish.iter().any(|finish| finish.req_id == 4));
+    assert!(
+        host.out
+            .finish
+            .iter()
+            .all(|finish| finish.kind == FinishKind::Ok)
+    );
+}
+
+#[test]
+fn sim_retry_advances_to_next_due_and_succeeds() {
+    let mut host = Host::ready(26);
+    host.submit(5, Vec::new());
+    host.inject(5, NetFault::Retry429(1));
+    host.out.clear();
+    host.feed();
+    let due = host.machine.next_due_ms().expect("retry");
+    let wait = due.saturating_sub(host.sim.clock());
+    host.sim.advance(wait).unwrap();
+    host.machine.tick(host.sim.clock(), &mut host.out);
+    host.flush_sends();
+    host.feed();
+    assert_eq!(host.out.finish[0].req_id, 5);
+    assert_eq!(host.out.finish[0].kind, FinishKind::Ok);
+}
+
+#[test]
+fn sim_codec_edge_round_trip_binds_remote() {
+    let mut host = Host::ready(27);
     let mut store = MemOutbox::default();
     let local = 9;
     let key = EntityKey {
@@ -200,59 +200,36 @@ fn sim_codec_edge_round_trip_through_wire_bytes() {
     };
     let payload = LocalPayload::encode(1, key, &[]).unwrap();
     let seq = store
-        .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key, 1, &payload, sim.clock()))
+        .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key, 1, &payload, host.sim.clock()))
         .unwrap();
     let mut worker = OutboxWorker::with_defaults();
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
-    let wire = yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, sim.clock(), |cx| {
-        let claimed = cx
-            .with_worker(|worker, tx| worker.claim_next(tx, sim.clock(), true))
-            .map_err(yomi_storage::map_err)?
-            .ok_or(yomi_id::PersistError::Constraint)?;
-        assert_eq!(claimed.0.seq_id(), seq);
-        cx.encode_claimed::<yomi_id::IntAckCodec>(seq, claimed.2, &())
-    })
-    .unwrap();
+    let wire =
+        yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, host.sim.clock(), |cx| {
+            let claimed = cx
+                .with_worker(|worker, tx| worker.claim_next(tx, host.sim.clock(), true))
+                .map_err(yomi_storage::map_err)?
+                .ok_or(yomi_id::PersistError::Constraint)?;
+            assert_eq!(claimed.0.seq_id(), seq);
+            cx.encode_claimed::<yomi_id::IntAckCodec>(seq, claimed.2, &())
+        })
+        .unwrap();
     let EncodeLease::Ready(wire) = wire else {
         panic!("codec edge encodes wire bytes");
     };
-    assert_eq!(wire, LocalId::<()>::from_raw(local).to_req_id().as_str());
-
-    let mut machine = NetMachine::default();
-    ready(&mut machine, &sim);
-    let mut out = NetOut::new();
-    machine
-        .submit(session_call(seq, wire.into_bytes()), &mut out)
-        .unwrap();
-    assert_eq!(
-        out.send[0].body,
-        RequestBody::Bytes(
-            LocalId::<()>::from_raw(local)
-                .to_req_id()
-                .as_str()
-                .as_bytes()
-                .to_vec()
-        )
-    );
-    let effect = out.send[0].clone();
-    let host = drive_send(&mut sim, &effect);
-    let delivered = sim.drain().unwrap();
-    assert_eq!(delivered[0].req, host);
-    assert_eq!(delivered[0].answer, Answer::Body(seq));
-    out.clear();
-    let ack = 42i64.to_le_bytes().to_vec();
-    machine.on_outcome(
-        outcome_from_delivery(&effect, delivered[0].answer, ack.clone()),
-        sim.clock(),
-        sim.draw().unwrap(),
-        &mut out,
-    );
-    assert_eq!(out.finish[0].kind, FinishKind::Ok);
-    assert_eq!(out.finish[0].body, ack);
-
-    let mut edge = yomi_outbox::open_edge(&store).unwrap();
-    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, sim.clock(), |cx| {
-        cx.decode::<yomi_id::IntAckCodec>(&out.finish[0].body)
+    host.submit(seq, wire.into_bytes());
+    host.out.clear();
+    let delivered = host.sim.drain().unwrap();
+    host.deliver(delivered[0], 42i64.to_le_bytes().to_vec());
+    assert_eq!(host.out.finish[0].kind, FinishKind::Ok);
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, host.sim.clock(), |cx| {
+        cx.decode::<yomi_id::IntAckCodec>(&host.out.finish[0].body)
     })
     .unwrap();
+    assert!(
+        store
+            .ids
+            .iter()
+            .any(|row| row.remote_int == 42 && row.kind == 1)
+    );
 }

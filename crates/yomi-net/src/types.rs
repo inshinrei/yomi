@@ -17,13 +17,11 @@ pub enum HttpMethod {
     Head = 5,
 }
 
-/// Session calls wait for the API base URL, a live session, and recovery.
-/// Anonymous calls carry their own absolute URL and skip those waits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum RequestScope {
-    Session = 0,
-    Anonymous = 1,
+/// Session paths compose with the machine API base. Anonymous URLs are absolute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Session(CompactString),
+    Anonymous(CompactString),
 }
 
 /// Request payload. Media stays behind `BlobId`; the host reads the slice at send time.
@@ -33,17 +31,15 @@ pub enum RequestBody {
     BlobSlice { blob: BlobId, offset: u64, len: u32 },
 }
 
-/// One submitted call. Session `url` is a path; anonymous `url` is absolute.
-/// The L4 host attaches credentials when it executes the composed effect.
+/// One submitted call. The L4 host attaches credentials when it executes the effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpCall {
     pub req_id: u64,
     pub method: HttpMethod,
-    pub url: CompactString,
+    pub target: Target,
     pub headers: SmallVec<[(CompactString, CompactString); 6]>,
     pub body: RequestBody,
     pub timeout_ms: u32,
-    pub scope: RequestScope,
 }
 
 /// Pure descriptor the L4 host executes with `fetch` or `URLSession`.

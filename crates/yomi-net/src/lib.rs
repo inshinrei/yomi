@@ -12,9 +12,6 @@
 
 extern crate alloc;
 
-#[cfg(test)]
-extern crate std;
-
 mod config;
 mod machine;
 mod retry;
@@ -26,7 +23,7 @@ pub use machine::NetMachine;
 pub use ring::{API_ERRORS_CAP, ApiErrorsRing};
 pub use types::{
     ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod,
-    HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestBody, RequestScope,
+    HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestBody, Target,
 };
 
 #[cfg(test)]
@@ -41,7 +38,6 @@ mod tests_support;
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<HttpMethod>() == 1 && align_of::<HttpMethod>() == 1);
-    assert!(size_of::<RequestScope>() == 1 && align_of::<RequestScope>() == 1);
     assert!(size_of::<FinishKind>() == 1 && align_of::<FinishKind>() == 1);
     assert!(size_of::<ApiHealth>() == 1 && align_of::<ApiHealth>() == 1);
     assert!(size_of::<ApiErrorKind>() == 1 && align_of::<ApiErrorKind>() == 1);
@@ -56,23 +52,25 @@ const _: () = {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use core::mem::{align_of, size_of};
-    assert!(size_of::<HttpCall>() == 376 && align_of::<HttpCall>() == 8);
+    assert!(size_of::<Target>() == 32 && align_of::<Target>() == 8);
+    assert!(size_of::<HttpCall>() == 384 && align_of::<HttpCall>() == 8);
     assert!(size_of::<HttpRequestEffect>() == 384 && align_of::<HttpRequestEffect>() == 8);
     assert!(size_of::<HostOutcome>() == 48 && align_of::<HostOutcome>() == 8);
     assert!(size_of::<HostResult>() == 32 && align_of::<HostResult>() == 8);
     assert!(size_of::<NetFinish>() == 40 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 72 && align_of::<NetOut>() == 8);
-    assert!(size_of::<NetMachine>() == 1336 && align_of::<NetMachine>() == 8);
+    assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     use core::mem::{align_of, size_of};
+    assert!(size_of::<Target>() == 16 && align_of::<Target>() == 4);
     assert!(size_of::<HttpCall>() == 216 && align_of::<HttpCall>() == 8);
     assert!(size_of::<HttpRequestEffect>() == 216 && align_of::<HttpRequestEffect>() == 8);
     assert!(size_of::<HostOutcome>() == 32 && align_of::<HostOutcome>() == 8);
     assert!(size_of::<HostResult>() == 16 && align_of::<HostResult>() == 4);
     assert!(size_of::<NetFinish>() == 24 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 36 && align_of::<NetOut>() == 4);
-    assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
+    assert!(size_of::<NetMachine>() == 1264 && align_of::<NetMachine>() == 8);
 };

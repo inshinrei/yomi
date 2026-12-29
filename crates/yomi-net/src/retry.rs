@@ -1,20 +1,59 @@
+use alloc::vec::Vec;
+
 use crate::config::RetryConfig;
-use crate::types::{HostOutcome, HostResult};
+use crate::types::{ApiErrorKind, FinishKind, HostResult};
 
-pub(crate) fn valid_status(status: u16) -> bool {
-    (100..=599).contains(&status)
+pub(crate) enum Class {
+    Success {
+        status: u16,
+        body: Vec<u8>,
+    },
+    Permanent {
+        status: u16,
+        body: Vec<u8>,
+    },
+    Retryable {
+        status: u16,
+        kind: ApiErrorKind,
+        finish: FinishKind,
+        body: Vec<u8>,
+    },
 }
 
-/// 5xx, 429, transport errors, and timeouts retry. Other HTTP statuses do not.
-pub(crate) fn retryable_status(status: u16) -> bool {
-    status == 429 || (500..600).contains(&status)
-}
-
-pub(crate) fn retryable_outcome(outcome: &HostOutcome) -> bool {
-    match &outcome.result {
-        HostResult::Http { status, .. } if !valid_status(*status) => true,
-        HostResult::Http { status, .. } => retryable_status(*status),
-        HostResult::Transport | HostResult::Timeout => true,
+pub(crate) fn classify(result: HostResult) -> Class {
+    match result {
+        HostResult::Timeout => Class::Retryable {
+            status: 0,
+            kind: ApiErrorKind::Timeout,
+            finish: FinishKind::Timeout,
+            body: Vec::new(),
+        },
+        HostResult::Transport => Class::Retryable {
+            status: 0,
+            kind: ApiErrorKind::Transport,
+            finish: FinishKind::Transport,
+            body: Vec::new(),
+        },
+        HostResult::Http { status, body: _ } if !(100..=599).contains(&status) => {
+            Class::Retryable {
+                status: 0,
+                kind: ApiErrorKind::Transport,
+                finish: FinishKind::Transport,
+                body: Vec::new(),
+            }
+        }
+        HostResult::Http { status, body } if status == 429 || (500..600).contains(&status) => {
+            Class::Retryable {
+                status,
+                kind: ApiErrorKind::Http,
+                finish: FinishKind::Http,
+                body,
+            }
+        }
+        HostResult::Http { status, body } if (200..400).contains(&status) => {
+            Class::Success { status, body }
+        }
+        HostResult::Http { status, body } => Class::Permanent { status, body },
     }
 }
 
@@ -26,8 +65,4 @@ pub(crate) fn retry_delay_ms(cfg: RetryConfig, retry_index: u8, jitter_u64: u64)
     let span = capped / 4;
     let jitter = (jitter_u64 % u64::from(span.saturating_add(1))) as u32;
     capped.saturating_sub(jitter)
-}
-
-pub(crate) fn success_status(status: u16) -> bool {
-    (200..400).contains(&status)
 }

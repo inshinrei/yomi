@@ -20,7 +20,7 @@ impl RetryConfig {
     };
 
     /// Clamp every field into the documented range. `max_delay_ms` stays at least `base_delay_ms`.
-    pub fn clamped(self) -> Self {
+    pub(crate) fn clamped(self) -> Self {
         let extra_tries = self.extra_tries.clamp(0, 8);
         let base_delay_ms = self.base_delay_ms.clamp(1, 60_000);
         let max_delay_ms = self.max_delay_ms.clamp(1, 60_000).max(base_delay_ms);

@@ -1,7 +1,5 @@
-use crate::tests_support::{call, http, ready, send_gen};
-use crate::{
-    API_ERRORS_CAP, ApiError, ApiErrorKind, ApiErrorsRing, NetMachine, NetOut, RequestScope,
-};
+use crate::tests_support::{anonymous, http, ready, send_gen};
+use crate::{API_ERRORS_CAP, ApiError, ApiErrorKind, ApiErrorsRing, NetMachine, NetOut};
 
 #[test]
 fn ring_overwrites_the_oldest_of_fifty() {
@@ -26,9 +24,7 @@ fn machine_ring_keeps_the_latest_fifty_api_errors() {
     ready(&mut machine);
     let mut out = NetOut::new();
     for req_id in 1..=51 {
-        machine
-            .submit(call(req_id, RequestScope::Anonymous), &mut out)
-            .unwrap();
+        machine.submit(anonymous(req_id), &mut out).unwrap();
         let cancel_gen = send_gen(&out);
         out.clear();
         machine.on_outcome(http(req_id, cancel_gen, 503), req_id, 0, &mut out);
@@ -45,7 +41,7 @@ fn machine_ring_keeps_the_latest_fifty_api_errors() {
 fn blob_slice_body_is_accepted_on_send() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
-    let mut call = call(60, RequestScope::Anonymous);
+    let mut call = anonymous(60);
     call.body = crate::RequestBody::BlobSlice {
         blob: yomi_storage::BlobId([7; 16]),
         offset: 4,
