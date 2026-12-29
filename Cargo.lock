@@ -594,6 +594,7 @@ dependencies = [
  "yomi-apple",
  "yomi-core",
  "yomi-id",
+ "yomi-net",
  "yomi-outbox",
  "yomi-prim",
  "yomi-storage",
@@ -634,6 +635,13 @@ dependencies = [
 [[package]]
 name = "yomi-net"
 version = "0.0.0"
+dependencies = [
+ "compact_str",
+ "smallvec",
+ "yomi-core",
+ "yomi-prim",
+ "yomi-storage",
+]
 
 [[package]]
 name = "yomi-outbox"
@@ -661,10 +669,12 @@ version = "0.0.0"
 name = "yomi-sim"
 version = "0.0.0"
 dependencies = [
+ "compact_str",
  "smallvec",
  "yomi-apple",
  "yomi-core",
  "yomi-id",
+ "yomi-net",
  "yomi-outbox",
  "yomi-prim",
  "yomi-storage",

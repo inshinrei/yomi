@@ -17,6 +17,7 @@ yomi-id = { path = "../yomi-id", features = ["test-harness"] }
 
 [dev-dependencies]
 yomi-core = { path = "../yomi-core" }
+yomi-net = { path = "../yomi-net" }
 yomi-outbox = { path = "../yomi-outbox" }
 yomi-storage = { path = "../yomi-storage" }
 

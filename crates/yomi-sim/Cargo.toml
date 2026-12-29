@@ -14,7 +14,9 @@ yomi-prim = { path = "../yomi-prim" }
 yomi-storage = { path = "../yomi-storage" }
 
 [dev-dependencies]
+compact_str = { version = "=0.9.0", default-features = false }
 yomi-id = { path = "../yomi-id", features = ["race-harness"] }
+yomi-net = { path = "../yomi-net" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 yomi-apple = { path = "../yomi-apple", features = ["crash-harness"] }
