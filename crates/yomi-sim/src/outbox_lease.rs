@@ -255,6 +255,29 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_due_rows_keep_created_order() {
+        let mut store = MemOutbox::default();
+        let mut worker = OutboxWorker::with_defaults();
+        let older = enqueue_raw(&mut store, 1, 1);
+        let newer = enqueue_raw(&mut store, 2, 2);
+        let (_, older_gen) = claim(&mut worker, &mut store, 2);
+        worker
+            .record_failure(&mut store, older, older_gen, true, true, Some(10_000), 2, 0)
+            .unwrap();
+        let (_, newer_gen) = claim(&mut worker, &mut store, 2);
+        worker
+            .record_failure(&mut store, newer, newer_gen, true, true, Some(100), 2, 0)
+            .unwrap();
+        let claimed = worker.claim_next(&mut store, 2_000, true).unwrap().unwrap();
+        assert_eq!(claimed.0.seq_id(), newer);
+        let later = worker
+            .claim_next(&mut store, 20_000, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(later.0.seq_id(), older);
+    }
+
+    #[test]
     fn older_due_row_beyond_the_reconcile_batch_still_wins() {
         let mut store = MemOutbox::default();
         let mut worker = OutboxWorker::with_defaults();

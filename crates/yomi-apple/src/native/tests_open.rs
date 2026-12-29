@@ -117,7 +117,9 @@ fn migrations_are_forward_and_idempotent() {
     assert_eq!(count_named(conn, "outbox_ready"), 0);
     assert_eq!(count_named(conn, "outbox_claim"), 1);
     assert_eq!(count_named(conn, "outbox_due_retry"), 1);
+    assert_eq!(count_named(conn, "outbox_unready"), 1);
     assert_eq!(count_named(conn, "outbox_due_lease"), 1);
+    assert_eq!(count_named(conn, "outbox_leased_order"), 1);
     assert_eq!(count_named(conn, "outbox_waiting_remote"), 1);
     assert_eq!(count_named(conn, "outbox_failed"), 1);
     assert_eq!(count_named(conn, "outbox_failed_age"), 1);

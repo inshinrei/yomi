@@ -99,6 +99,16 @@ impl MemOutbox {
                     if due_key <= lease_key { due } else { lease }
                 }
             };
+            let head = self
+                .rows
+                .iter()
+                .filter(|row| row.status == 0 && row.claimable && row.next_retry_at_ms <= now_ms)
+                .map(|row| (row.created_at_ms, row.seq_id))
+                .min();
+            let unready = (self.rows[pick].created_at_ms, self.rows[pick].seq_id);
+            if head.is_some_and(|head| head <= unready) {
+                break;
+            }
             if self.rows[pick].status == 1 {
                 self.rows[pick].status = 0;
                 self.rows[pick].lease_until_ms = 0;

@@ -3,9 +3,12 @@ use std::path::Path;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::{OutboxEntryMeta, OutboxWorker};
 use yomi_storage::{
-    BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_DUE_LEASE_PLAN_SQL,
-    OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_FAILED_SQL, OUTBOX_READY_SQL, OUTBOX_WAITING_SQL,
-    OutboxInsert, RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
+    BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_CLAIM_HEAD_SQL, OUTBOX_DEMOTE_PLAN_SQL,
+    OUTBOX_DEMOTE_SQL, OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_FAILED_SQL,
+    OUTBOX_LEASE_SQL, OUTBOX_LEASED_HEAD_PLAN_SQL, OUTBOX_OLDEST_DUE_SQL,
+    OUTBOX_OLDEST_EXPIRED_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL,
+    OUTBOX_UNREADY_HEAD_PLAN_SQL, OUTBOX_WAITING_SQL, OutboxInsert, RemoteShape, SCHEMA_VERSION,
+    StorageError, StoragePort,
 };
 
 use super::store::NativeStore;
@@ -182,8 +185,81 @@ fn ready_waiting_and_failed_plans_use_partial_indexes() {
     assert!(lease.contains("SEARCH"), "{lease}");
     assert!(lease.contains("outbox_due_lease"), "{lease}");
     assert!(!lease.contains("TEMP B-TREE"), "{lease}");
+    let unready = explain_plan(&store, OUTBOX_UNREADY_HEAD_PLAN_SQL);
+    assert!(unready.contains("SEARCH"), "{unready}");
+    assert!(unready.contains("outbox_unready"), "{unready}");
+    assert!(!unready.contains("TEMP B-TREE"), "{unready}");
+    let leased = explain_plan(&store, OUTBOX_LEASED_HEAD_PLAN_SQL);
+    assert!(leased.contains("SEARCH"), "{leased}");
+    assert!(leased.contains("outbox_leased_order"), "{leased}");
+    assert!(!leased.contains("TEMP B-TREE"), "{leased}");
+    let demote = explain_plan(&store, OUTBOX_DEMOTE_PLAN_SQL);
+    assert!(demote.contains("SEARCH"), "{demote}");
+    for sql in [
+        OUTBOX_OLDEST_DUE_SQL,
+        OUTBOX_OLDEST_EXPIRED_SQL,
+        OUTBOX_PROMOTE_SQL,
+        OUTBOX_RECOVER_SQL,
+        OUTBOX_LEASE_SQL,
+        OUTBOX_DEMOTE_SQL,
+        OUTBOX_CLAIM_HEAD_SQL,
+    ] {
+        let plan = explain(&store, sql);
+        assert!(plan.contains("SEARCH"), "{sql}\n{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN outbox\n"), "{sql}\n{plan}");
+        assert!(!plan.contains("SCAN TABLE outbox"), "{sql}\n{plan}");
+    }
+    assert!(!demote.contains("TEMP B-TREE"), "{demote}");
     assert_plan(&store, OUTBOX_WAITING_SQL, "outbox_waiting_remote");
     assert_plan(&store, OUTBOX_FAILED_SQL, "outbox_failed_age");
+}
+
+#[test]
+fn interleaved_due_rows_claim_in_created_order() {
+    let path = scratch("outbox-interleave");
+    let mut store = migrated(&path);
+    let mut worker = OutboxWorker::with_defaults();
+    let (older, newer) = store
+        .write_tx(|tx| {
+            let older = tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 1,
+                op_kind: 1,
+                payload: b"a",
+                now_ms: 1,
+            })?;
+            let newer = tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 2,
+                op_kind: 1,
+                payload: b"b",
+                now_ms: 2,
+            })?;
+            Ok((older, newer))
+        })
+        .unwrap();
+    store
+        .write_tx(|tx| {
+            let claimed = worker.claim_next(tx, 2, true)?.unwrap();
+            assert_eq!(claimed.0.seq_id(), older);
+            worker.record_failure(tx, older, claimed.2, true, true, Some(10_000), 2, 0)?;
+            let claimed = worker.claim_next(tx, 2, true)?.unwrap();
+            assert_eq!(claimed.0.seq_id(), newer);
+            worker.record_failure(tx, newer, claimed.2, true, true, Some(100), 2, 0)?;
+            Ok(())
+        })
+        .unwrap();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 2_000, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), newer);
+    let later = store
+        .write_tx(|tx| worker.claim_next(tx, 20_000, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(later.0.seq_id(), older);
 }
 
 #[test]

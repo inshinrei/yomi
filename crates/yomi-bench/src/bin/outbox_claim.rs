@@ -41,6 +41,9 @@ fn run() -> i32 {
         ("backed-off-prefix", Arm::Prefix),
         ("twelve-k-due", Arm::Due),
     ] {
+        if let Err(code) = discard_cold_run(name, kind) {
+            return code;
+        }
         if let Err(code) = measure_arm(name, kind) {
             return code;
         }
@@ -90,7 +93,8 @@ fn measure_arm(name: &str, kind: Arm) -> Result<(), i32> {
             })
             .map_err(|_| 2)?;
         let after = AllocTag::Ours.count() + AllocTag::Storage.count();
-        allocs = allocs.saturating_add(after.saturating_sub(before));
+        let claims = (WARMUP + SAMPLES) as u64;
+        allocs = allocs.saturating_add(after.saturating_sub(before) / claims);
         pooled.extend_from_slice(&samples);
         eprintln!(
             "run {run} {name} p50 {} p99 {}",
@@ -106,7 +110,26 @@ fn measure_arm(name: &str, kind: Arm) -> Result<(), i32> {
     eprintln!("p50 {p50}");
     eprintln!("p99 {p99}");
     eprintln!("p50_ci95 {lo} {hi}");
-    eprintln!("allocs {allocs}");
+    eprintln!("allocs_per_claim {}", allocs / RUNS as u64);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn discard_cold_run(name: &str, kind: Arm) -> Result<(), i32> {
+    let scratch = Scratch::create(&format!("{name}-cold"));
+    let mut store = open_filled(scratch.path(), kind)?;
+    let mut worker = OutboxWorker::with_defaults();
+    let now = measure_now(kind);
+    store
+        .write_tx(|tx| {
+            for _ in 0..WARMUP {
+                let claimed = worker.claim_next(tx, now, true)?;
+                black_box(claimed.as_ref().map(|(meta, _, _)| meta.seq_id()));
+            }
+            Ok(())
+        })
+        .map_err(|_| 2)?;
+    eprintln!("discarded cold warmup {name}");
     Ok(())
 }
 

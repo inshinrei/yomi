@@ -1,17 +1,23 @@
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use yomi_storage::{
-    COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL,
-    OUTBOX_DUE_SQL, OUTBOX_EVICT_SQL, OUTBOX_EXPIRED_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL,
-    OUTBOX_PROMOTE_SQL, OUTBOX_RECONCILE_BATCH, OUTBOX_RECOVER_SQL, OUTBOX_STATE_SQL, OutboxClaim,
-    OutboxFail, OutboxState, StorageError, put_u64, take_u64,
+    COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_ANY_DUE_SQL, OUTBOX_ANY_EXPIRED_SQL,
+    OUTBOX_CLAIM_HEAD_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL,
+    OUTBOX_LEASE_SQL, OUTBOX_LEASED_HEAD_SQL, OUTBOX_OLDEST_DUE_SQL, OUTBOX_OLDEST_EXPIRED_SQL,
+    OUTBOX_PROMOTE_SQL, OUTBOX_RECONCILE_BATCH, OUTBOX_RECOVER_SQL, OUTBOX_STATE_SQL,
+    OUTBOX_UNREADY_HEAD_SQL, OutboxClaim, OutboxFail, OutboxState, StorageError, put_u64, take_u64,
 };
 
 use crate::sql::{map_err, map_row_err};
 
 pub(crate) struct OutboxWrite<'conn> {
     demote: CachedStatement<'conn>,
-    due: CachedStatement<'conn>,
-    expired: CachedStatement<'conn>,
+    unready_head: CachedStatement<'conn>,
+    oldest_due: CachedStatement<'conn>,
+    any_due: CachedStatement<'conn>,
+    leased_head: CachedStatement<'conn>,
+    oldest_expired: CachedStatement<'conn>,
+    any_expired: CachedStatement<'conn>,
+    claim_head: CachedStatement<'conn>,
     promote: CachedStatement<'conn>,
     recover: CachedStatement<'conn>,
     claim: CachedStatement<'conn>,
@@ -31,8 +37,25 @@ impl<'conn> OutboxWrite<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
             demote: conn.prepare_cached(OUTBOX_DEMOTE_SQL).map_err(map_err)?,
-            due: conn.prepare_cached(OUTBOX_DUE_SQL).map_err(map_err)?,
-            expired: conn.prepare_cached(OUTBOX_EXPIRED_SQL).map_err(map_err)?,
+            unready_head: conn
+                .prepare_cached(OUTBOX_UNREADY_HEAD_SQL)
+                .map_err(map_err)?,
+            oldest_due: conn
+                .prepare_cached(OUTBOX_OLDEST_DUE_SQL)
+                .map_err(map_err)?,
+            any_due: conn.prepare_cached(OUTBOX_ANY_DUE_SQL).map_err(map_err)?,
+            leased_head: conn
+                .prepare_cached(OUTBOX_LEASED_HEAD_SQL)
+                .map_err(map_err)?,
+            oldest_expired: conn
+                .prepare_cached(OUTBOX_OLDEST_EXPIRED_SQL)
+                .map_err(map_err)?,
+            any_expired: conn
+                .prepare_cached(OUTBOX_ANY_EXPIRED_SQL)
+                .map_err(map_err)?,
+            claim_head: conn
+                .prepare_cached(OUTBOX_CLAIM_HEAD_SQL)
+                .map_err(map_err)?,
             promote: conn.prepare_cached(OUTBOX_PROMOTE_SQL).map_err(map_err)?,
             recover: conn.prepare_cached(OUTBOX_RECOVER_SQL).map_err(map_err)?,
             claim: conn.prepare_cached(OUTBOX_CLAIM_SQL).map_err(map_err)?,
@@ -110,24 +133,63 @@ impl<'conn> OutboxWrite<'conn> {
     }
 
     fn reconcile(&mut self, now: i64) -> Result<(), StorageError> {
-        let mut due = oldest_batch(&mut self.due, now)?;
-        let mut expired = oldest_batch(&mut self.expired, now)?;
         let mut writes = 0;
         while writes < OUTBOX_RECONCILE_BATCH {
-            match next_unready(&due, &expired) {
-                Some(Unready::Due(seq)) => {
+            let due = self.oldest_due(now)?;
+            let expired = self.oldest_expired(now)?;
+            let unready = pick(due, expired);
+            if head_wins(self.claim_head_key(now)?, unready_key(due, expired)) {
+                break;
+            }
+            match unready {
+                Some(Pick::Due(seq)) => {
                     self.promote.execute(params![seq]).map_err(map_err)?;
-                    due.retain(|row| row.0 != seq);
                 }
-                Some(Unready::Lease(seq)) => {
+                Some(Pick::Lease(seq)) => {
                     self.recover.execute(params![seq, now]).map_err(map_err)?;
-                    expired.retain(|row| row.0 != seq);
                 }
                 None => break,
             }
             writes += 1;
         }
         Ok(())
+    }
+
+    fn claim_head_key(&mut self, now: i64) -> Result<Option<(u64, u64)>, StorageError> {
+        let found = self
+            .claim_head
+            .query_row(params![0i64, now], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
+            .optional()
+            .map_err(map_row_err)?;
+        Ok(found.map(|(seq, created)| (take_u64(created), take_u64(seq))))
+    }
+
+    fn oldest_due(&mut self, now: i64) -> Result<Option<(i64, u64)>, StorageError> {
+        let Some(row) = fetch_unready(&mut self.unready_head, params![0i64])? else {
+            return Ok(None);
+        };
+        if row.2 <= now {
+            return Ok(Some((row.0, take_u64(row.1))));
+        }
+        if !exists(&mut self.any_due, now)? {
+            return Ok(None);
+        }
+        fetch_key(&mut self.oldest_due, now)
+    }
+
+    fn oldest_expired(&mut self, now: i64) -> Result<Option<(i64, u64)>, StorageError> {
+        let Some(row) = fetch_leased(&mut self.leased_head, params![0i64])? else {
+            return Ok(None);
+        };
+        if row.2 <= now {
+            return Ok(Some((row.0, take_u64(row.1))));
+        }
+        if !exists(&mut self.any_expired, now)? {
+            return Ok(None);
+        }
+        fetch_key(&mut self.oldest_expired, now)
     }
 
     pub(crate) fn fail(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
@@ -194,37 +256,85 @@ impl<'conn> OutboxRead<'conn> {
     }
 }
 
-enum Unready {
+enum Pick {
     Due(i64),
     Lease(i64),
 }
 
-fn oldest_batch(stmt: &mut CachedStatement<'_>, now: i64) -> Result<Vec<(i64, u64)>, StorageError> {
-    let mut rows = stmt.query(params![now]).map_err(map_err)?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(map_err)? {
-        let seq: i64 = row.get(0).map_err(map_row_err)?;
-        let created: i64 = row.get(1).map_err(map_row_err)?;
-        out.push((seq, take_u64(created)));
+fn unready_key(due: Option<(i64, u64)>, expired: Option<(i64, u64)>) -> Option<(u64, u64)> {
+    match (due, expired) {
+        (None, None) => None,
+        (Some(due), None) => Some((due.1, take_u64(due.0))),
+        (None, Some(lease)) => Some((lease.1, take_u64(lease.0))),
+        (Some(due), Some(lease)) => {
+            let due_key = (due.1, take_u64(due.0));
+            let lease_key = (lease.1, take_u64(lease.0));
+            Some(if due_key <= lease_key {
+                due_key
+            } else {
+                lease_key
+            })
+        }
     }
-    out.sort_unstable_by_key(|row| (row.1, take_u64(row.0)));
-    out.truncate(OUTBOX_RECONCILE_BATCH);
-    Ok(out)
 }
 
-fn next_unready(due: &[(i64, u64)], expired: &[(i64, u64)]) -> Option<Unready> {
-    match (due.first(), expired.first()) {
+fn head_wins(head: Option<(u64, u64)>, unready: Option<(u64, u64)>) -> bool {
+    match (head, unready) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(head), Some(unready)) => head <= unready,
+    }
+}
+
+fn pick(due: Option<(i64, u64)>, expired: Option<(i64, u64)>) -> Option<Pick> {
+    match (due, expired) {
         (None, None) => None,
-        (Some(due), None) => Some(Unready::Due(due.0)),
-        (None, Some(lease)) => Some(Unready::Lease(lease.0)),
+        (Some(due), None) => Some(Pick::Due(due.0)),
+        (None, Some(lease)) => Some(Pick::Lease(lease.0)),
         (Some(due), Some(lease)) => {
             if (due.1, take_u64(due.0)) <= (lease.1, take_u64(lease.0)) {
-                Some(Unready::Due(due.0))
+                Some(Pick::Due(due.0))
             } else {
-                Some(Unready::Lease(lease.0))
+                Some(Pick::Lease(lease.0))
             }
         }
     }
+}
+
+fn exists(stmt: &mut CachedStatement<'_>, now: i64) -> Result<bool, StorageError> {
+    let found = stmt
+        .query_row(params![now], |row| row.get::<_, i64>(0))
+        .optional()
+        .map_err(map_row_err)?;
+    Ok(found.is_some())
+}
+
+fn fetch_unready(
+    stmt: &mut CachedStatement<'_>,
+    params: impl rusqlite::Params,
+) -> Result<Option<(i64, i64, i64)>, StorageError> {
+    stmt.query_row(params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()
+        .map_err(map_row_err)
+}
+
+fn fetch_leased(
+    stmt: &mut CachedStatement<'_>,
+    params: impl rusqlite::Params,
+) -> Result<Option<(i64, i64, i64)>, StorageError> {
+    stmt.query_row(params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()
+        .map_err(map_row_err)
+}
+
+fn fetch_key(stmt: &mut CachedStatement<'_>, now: i64) -> Result<Option<(i64, u64)>, StorageError> {
+    let found = stmt
+        .query_row(params![0i64, now], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })
+        .optional()
+        .map_err(map_row_err)?;
+    Ok(found.map(|(seq, created)| (seq, take_u64(created))))
 }
 
 fn fetch_state(
