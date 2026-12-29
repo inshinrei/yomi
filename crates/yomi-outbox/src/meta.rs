@@ -96,12 +96,6 @@ impl OutboxEntryMeta {
         }
     }
 
-    /// Stored target local that forms `reqId`. Collapse and lease recovery
-    /// keep this local, so `to_req_id()` stays constant across retries.
-    pub const fn req_local(self) -> yomi_id::LocalId<()> {
-        yomi_id::LocalId::from_raw(self.target_local)
-    }
-
     pub const fn created_at_ms(self) -> u64 {
         self.created_at_ms
     }

@@ -52,9 +52,41 @@ impl EdgeBody<'_, '_, '_> {
         lease_gen: u64,
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
-        self.session.refuse()?;
-        let result = self.encode_inner::<C>(seq_id, lease_gen, payload);
-        self.session.latch(result)
+        self.session.guarded(|session| {
+            let lease = session
+                .tx()
+                .tx_mut()
+                .lease_ack(seq_id, lease_gen)
+                .map_err(yomi_storage::map_err)?;
+            let Some(lease) = lease else {
+                return Ok(EncodeLease::Stale);
+            };
+            if !lease.held {
+                return Ok(EncodeLease::Stale);
+            }
+            let acked = {
+                let (worker, _) = session.tx().worker_and_tx();
+                worker.is_already_acked(lease)
+            };
+            if C::is_create_op(lease.op_kind) && acked {
+                let outcome = {
+                    let (worker, tx) = session.tx().worker_and_tx();
+                    worker
+                        .complete_ack(tx, seq_id, lease_gen, None)
+                        .map_err(yomi_storage::map_err)?
+                };
+                return Ok(match outcome {
+                    LeaseOutcome::Applied => EncodeLease::Acked,
+                    LeaseOutcome::Stale => EncodeLease::Stale,
+                });
+            }
+            session.encode_held::<C>(
+                seq_id,
+                lease_gen,
+                payload,
+                LocalId::from_raw(lease.target_local),
+            )
+        })
     }
 
     pub fn complete_ack(
@@ -63,44 +95,12 @@ impl EdgeBody<'_, '_, '_> {
         lease_gen: u64,
         ack_marker: Option<&str>,
     ) -> Result<LeaseOutcome, PersistError> {
-        self.session.refuse()?;
-        let result = {
-            let (worker, tx) = self.session.tx().worker_and_tx();
+        self.session.guarded(|session| {
+            let (worker, tx) = session.tx().worker_and_tx();
             worker
                 .complete_ack(tx, seq_id, lease_gen, ack_marker)
                 .map_err(yomi_storage::map_err)
-        };
-        self.session.latch(result)
-    }
-
-    fn encode_inner<C: CodecBoundary>(
-        &mut self,
-        seq_id: u64,
-        lease_gen: u64,
-        payload: &C::DomainPayload,
-    ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
-        let lease = {
-            let tx = self.session.tx().tx_mut();
-            tx.lease_ack(seq_id, lease_gen)
-                .map_err(yomi_storage::map_err)?
-        };
-        if lease.missing || !lease.held {
-            return Ok(EncodeLease::Stale);
-        }
-        if C::is_create_op(lease.op_kind) && lease.acked {
-            let outcome = {
-                let (worker, tx) = self.session.tx().worker_and_tx();
-                worker
-                    .complete_ack(tx, seq_id, lease_gen, None)
-                    .map_err(yomi_storage::map_err)?
-            };
-            return Ok(match outcome {
-                LeaseOutcome::Applied => EncodeLease::Acked,
-                LeaseOutcome::Stale => EncodeLease::Stale,
-            });
-        }
-        self.session
-            .encode_claimed::<C>(seq_id, lease_gen, payload, lease.target_local)
+        })
     }
 }
 

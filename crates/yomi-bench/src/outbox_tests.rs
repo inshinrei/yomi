@@ -43,7 +43,6 @@ fn backoff_and_failure_decision_allocate_nothing() {
         attempts: 0,
         status: 1,
         claimable: false,
-        op_kind: 1,
         lease_gen: 1,
         failed_at_ms: 0,
     };

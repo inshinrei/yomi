@@ -14,7 +14,7 @@ pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
 pub use drive::{EdgeBody, edge_commit, open_edge};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
 pub use waits::OutboxWaits;
-pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
+pub use worker::{LeaseOutcome, OutboxWorker, canonical_local, failure_decision, park_decision};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};

@@ -101,6 +101,63 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
     {
         return Err("fail outbox row remains".to_string());
     }
+    let dropped = yomi_id::EntityKey {
+        kind: yomi_id::EntityKind(1),
+        local_raw: 4,
+    };
+    let marker_seq = store
+        .write_tx(|tx| {
+            yomi_outbox::OutboxWorker::enqueue_in_tx(
+                tx,
+                dropped,
+                1,
+                &yomi_id::LocalPayload::encode(1, dropped, &[])
+                    .map_err(|_| yomi_storage::StorageError::Constraint)?,
+                15,
+            )
+        })
+        .map_err(|err| format!("fail outbox marker row {err:?}"))?;
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 15, true))
+        .map_err(|err| format!("fail outbox marker claim {err:?}"))?
+        .ok_or_else(|| "fail outbox marker claim missing".to_string())?;
+    if claimed.0.seq_id() != marker_seq {
+        return Err("fail outbox marker seq".to_string());
+    }
+    let marked = store
+        .write_tx(|tx| worker.complete_ack(tx, marker_seq, claimed.2, Some("web")))
+        .map_err(|err| format!("fail outbox marker write {err:?}"))?;
+    if marked != yomi_outbox::LeaseOutcome::Applied {
+        return Err("fail outbox marker outcome".to_string());
+    }
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 16, |body| {
+        body.bind_ack::<ProbeCodec>(
+            dropped.kind,
+            yomi_id::LocalId::<()>::from_raw(9),
+            &90i64.to_le_bytes(),
+            |id, _| id,
+        )?;
+        body.bind_ack::<ProbeCodec>(
+            dropped.kind,
+            yomi_id::LocalId::<()>::from_raw(4),
+            &90i64.to_le_bytes(),
+            |_, holder| holder,
+        )?;
+        Ok(())
+    })
+    .map_err(|err| format!("fail outbox marker collapse {err:?}"))?;
+    let moved = store
+        .write_tx(|tx| tx.ack_marker(1, 9))
+        .map_err(|err| format!("fail outbox marker read {err:?}"))?;
+    if moved.as_deref() != Some("web") {
+        return Err("fail outbox marker winner".to_string());
+    }
+    let gone = store
+        .write_tx(|tx| tx.ack_marker(1, 4))
+        .map_err(|err| format!("fail outbox marker dropped {err:?}"))?;
+    if gone.is_some() {
+        return Err("fail outbox marker stayed".to_string());
+    }
     let _ = store.quiesce(5_000);
     Ok(())
 }

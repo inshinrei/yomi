@@ -318,37 +318,22 @@ impl StorageTx for MemOutbox {
         &mut self,
         seq_id: u64,
         lease_gen: u64,
-    ) -> Result<yomi_storage::LeaseAck, StorageError> {
+    ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
         let Some(row) = self.rows.iter().find(|row| row.seq_id == seq_id) else {
-            return Ok(yomi_storage::LeaseAck {
-                missing: true,
-                held: false,
-                op_kind: 0,
-                target_kind: 0,
-                target_local: 0,
-                acked: false,
-            });
+            return Ok(None);
         };
         let acked = self.acked_local(row.target_kind, row.target_local)?;
-        Ok(yomi_storage::LeaseAck {
-            missing: false,
+        Ok(Some(yomi_storage::LeaseAck {
             held: row.status == 1 && row.lease_gen == lease_gen,
             op_kind: row.op_kind,
-            target_kind: row.target_kind,
             target_local: row.target_local,
             acked,
-        })
+        }))
     }
+}
 
-    fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
-        self.acked_local(kind, local)
-    }
-
-    fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError> {
-        self.canon(kind, local)
-    }
-
-    fn retarget_ack_marker(
+impl MemOutbox {
+    pub(crate) fn retarget_ack_marker(
         &mut self,
         kind: u16,
         dropped: u64,
@@ -419,7 +404,6 @@ fn state_of(row: &MemRow) -> OutboxState {
         attempts: row.attempts,
         status: row.status,
         claimable: row.claimable,
-        op_kind: row.op_kind,
         lease_gen: row.lease_gen,
         failed_at_ms: row.failed_at_ms,
     }

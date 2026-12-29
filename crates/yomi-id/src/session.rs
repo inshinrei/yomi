@@ -51,23 +51,46 @@ impl<T: EdgeTx> EdgeSession<'_, T> {
         seq_id: u64,
         lease_gen: u64,
         payload: &C::DomainPayload,
-        req_local: u64,
+        target: LocalId<()>,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
+        self.guarded(|session| {
+            if !session.tx.lease_held(seq_id, lease_gen)? {
+                return Ok(EncodeLease::Stale);
+            }
+            session
+                .edge
+                .encode_claimed::<C>(session.tx, seq_id, lease_gen, payload, target)
+        })
+    }
+
+    pub fn encode_held<C: CodecBoundary>(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+        payload: &C::DomainPayload,
+        target: LocalId<()>,
+    ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
+        self.edge
+            .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload, target)
+    }
+
+    pub fn guarded<R>(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<R, PersistError>,
+    ) -> Result<R, PersistError> {
         self.refuse()?;
-        let result = self
-            .edge
-            .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload, req_local);
+        let result = body(self);
         self.latch(result)
     }
 
-    pub fn refuse(&self) -> Result<(), PersistError> {
+    fn refuse(&self) -> Result<(), PersistError> {
         match self.error {
             Some(err) => Err(err),
             None => Ok(()),
         }
     }
 
-    pub fn latch<R>(&mut self, result: Result<R, PersistError>) -> Result<R, PersistError> {
+    fn latch<R>(&mut self, result: Result<R, PersistError>) -> Result<R, PersistError> {
         if let Err(err) = result
             && self.error.is_none()
         {

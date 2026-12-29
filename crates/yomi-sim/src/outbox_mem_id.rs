@@ -1,4 +1,4 @@
-use yomi_storage::{IdRow, RemoteKey, RemoteShape, StorageError, StorageTx};
+use yomi_storage::{IdRow, RemoteKey, RemoteShape, StorageError};
 
 use super::outbox_mem::{MemOutbox, mem_high_water};
 

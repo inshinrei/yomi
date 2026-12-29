@@ -76,23 +76,12 @@ impl<'conn> OutboxWrite<'conn> {
                     row.get::<_, i64>(7)?,
                     row.get::<_, i64>(8)?,
                     row.get::<_, Vec<u8>>(10)?,
-                    row.get::<_, i64>(12)?,
                 ))
             })
             .optional()
             .map_err(map_row_err)?;
-        let Some((
-            seq,
-            kind,
-            local,
-            wait_kind,
-            wait_local,
-            created,
-            retry,
-            attempts,
-            payload,
-            op_kind,
-        )) = found
+        let Some((seq, kind, local, wait_kind, wait_local, created, retry, attempts, payload)) =
+            found
         else {
             return Ok(None);
         };
@@ -119,7 +108,6 @@ impl<'conn> OutboxWrite<'conn> {
                 attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
                 status: 1,
                 claimable: false,
-                op_kind: u16::try_from(op_kind).map_err(|_| StorageError::Corrupt)?,
                 lease_gen: take_u64(lease_gen),
                 failed_at_ms: 0,
             },
@@ -264,25 +252,8 @@ impl<'conn> OutboxWrite<'conn> {
         &mut self,
         seq_id: u64,
         lease_gen: u64,
-    ) -> Result<yomi_storage::LeaseAck, StorageError> {
+    ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
         super::sql_ack::lease_ack(self.conn, seq_id, lease_gen)
-    }
-
-    pub(crate) fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
-        super::sql_ack::target_acked(self.conn, kind, local)
-    }
-
-    pub(crate) fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError> {
-        super::sql_ack::canonical_local(self.conn, kind, local)
-    }
-
-    pub(crate) fn retarget_ack_marker(
-        &mut self,
-        kind: u16,
-        dropped: u64,
-        winner: u64,
-    ) -> Result<(), StorageError> {
-        super::sql_ack::retarget_ack_marker(self.conn, kind, dropped, winner)
     }
 }
 
@@ -317,7 +288,6 @@ fn fetch_state(
                 row.get::<_, i64>(9)?,
                 row.get::<_, i64>(10)?,
                 row.get::<_, i64>(11)?,
-                row.get::<_, i64>(12)?,
             ))
         })
         .optional()
@@ -337,7 +307,6 @@ fn fetch_state(
             claim,
             lease_gen,
             failed_at,
-            op_kind,
         )) => Ok(Some(OutboxState {
             seq_id,
             target_kind: u16::try_from(kind).map_err(|_| StorageError::Corrupt)?,
@@ -350,7 +319,6 @@ fn fetch_state(
             attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
             status: u8::try_from(status).map_err(|_| StorageError::Corrupt)?,
             claimable: claim != 0,
-            op_kind: u16::try_from(op_kind).map_err(|_| StorageError::Corrupt)?,
             lease_gen: take_u64(lease_gen),
             failed_at_ms: take_u64(failed_at),
         })),

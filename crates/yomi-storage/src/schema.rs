@@ -313,7 +313,7 @@ WHERE status = 1 AND lease_until_ms <= ?1";
 
 pub const OUTBOX_CLAIM_SQL: &str = "\
 SELECT seq_id, target_kind, target_local, waiting_kind, waiting_local,
-    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen, op_kind
+    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen
 FROM outbox
 WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
 ORDER BY created_at_ms ASC, seq_id ASC
@@ -326,7 +326,7 @@ RETURNING lease_gen";
 
 pub const OUTBOX_STATE_SQL: &str = "\
 SELECT target_kind, target_local, waiting_kind, waiting_local, created_at_ms,
-    lease_until_ms, next_retry_at_ms, attempts, status, claimable, lease_gen, failed_at_ms, op_kind
+    lease_until_ms, next_retry_at_ms, attempts, status, claimable, lease_gen, failed_at_ms
 FROM outbox WHERE seq_id = ?1";
 
 pub const OUTBOX_FAIL_SQL: &str = "\
@@ -404,7 +404,7 @@ ORDER BY failed_at_ms ASC, seq_id ASC";
 pub const OUTBOX_READY_PLAN_SQL: &str = "\
 EXPLAIN QUERY PLAN
 SELECT seq_id, target_kind, target_local, waiting_kind, waiting_local,
-    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen, op_kind
+    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen
 FROM outbox
 WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
 ORDER BY created_at_ms ASC, seq_id ASC

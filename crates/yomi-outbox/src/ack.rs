@@ -1,17 +1,11 @@
-use yomi_storage::{ACK_MARKER_MAX_BYTES, LeaseWrite, StorageError, StorageTx};
+use yomi_storage::{ACK_MARKER_MAX_BYTES, LeaseAck, LeaseWrite, StorageError, StorageTx};
 
-use crate::{LeaseOutcome, OutboxEntryMeta, OutboxWorker};
+use crate::{LeaseOutcome, OutboxWorker};
 
 impl OutboxWorker {
-    /// True when the target already has a persisted remote or ack marker.
-    /// Follows one alias hop. A chained alias is `Constraint`.
-    pub fn is_already_acked(
-        &self,
-        tx: &mut dyn StorageTx,
-        meta: OutboxEntryMeta,
-    ) -> Result<bool, StorageError> {
-        let target = meta.target();
-        tx.target_acked(target.kind.0, target.local_raw)
+    /// True when the claimed target already has a persisted remote or ack marker.
+    pub fn is_already_acked(&self, lease: LeaseAck) -> bool {
+        lease.acked
     }
 
     /// Finish a leased row. Requires `lease_gen`; a stale or missing row is `Stale`.
@@ -36,7 +30,10 @@ impl OutboxWorker {
         {
             return Err(StorageError::Constraint);
         }
-        let canonical = tx.canonical_local(state.target_kind, state.target_local)?;
+        let canonical = match ack_marker {
+            Some(_) => crate::canonical_local(tx, state.target_kind, state.target_local)?,
+            None => state.target_local,
+        };
         match tx.complete_outbox(seq_id, lease_gen)? {
             LeaseWrite::Stale => Ok(LeaseOutcome::Stale),
             LeaseWrite::Applied => {

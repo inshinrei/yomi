@@ -35,10 +35,9 @@ fn encode_create(
     seq: u64,
     local: u64,
     now_ms: u64,
-) -> (EncodeLease<()>, u64) {
+) -> EncodeLease<String> {
     let mut edge = yomi_outbox::open_edge(store).unwrap();
-    let mut lease_gen = 0;
-    let encoded = yomi_outbox::edge_commit(store, worker, &mut edge, now_ms, |cx| {
+    yomi_outbox::edge_commit(store, worker, &mut edge, now_ms, |cx| {
         let claimed = cx
             .with_worker(|worker, tx| worker.claim_next(tx, now_ms, true))
             .map_err(yomi_storage::map_err)?
@@ -46,15 +45,13 @@ fn encode_create(
         if claimed.0.seq_id() != seq {
             return Err(yomi_id::PersistError::Constraint);
         }
-        lease_gen = claimed.2;
         assert_eq!(
-            claimed.0.req_local().to_req_id(),
+            LocalId::<()>::from_raw(claimed.0.target().local_raw).to_req_id(),
             LocalId::<()>::from_raw(local).to_req_id()
         );
         cx.encode_claimed::<yomi_id::IntAckCodec>(seq, claimed.2, &())
     })
-    .unwrap();
-    (encoded, lease_gen)
+    .unwrap()
 }
 
 #[test]
@@ -66,8 +63,17 @@ fn mem_restart_skips_create_when_remote_or_marker_exists() {
             .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(local), 1, &payload(1, local), 11))
             .unwrap();
         let mut worker = OutboxWorker::with_defaults();
-        let (ready, lease_gen) = encode_create(&mut store, &mut worker, seq, local, 11);
-        assert_eq!(ready, EncodeLease::Ready(()), "seed {seed}");
+        let ready = encode_create(&mut store, &mut worker, seq, local, 11);
+        assert_eq!(
+            ready,
+            EncodeLease::Ready(
+                LocalId::<()>::from_raw(local)
+                    .to_req_id()
+                    .as_str()
+                    .to_string()
+            ),
+            "seed {seed}"
+        );
         let persist_remote = seed % 3 != 1;
         let persist_marker = seed % 3 != 0;
         store
@@ -83,7 +89,7 @@ fn mem_restart_skips_create_when_remote_or_marker_exists() {
             .unwrap();
         let mut restarted = store.clone();
         let mut worker = OutboxWorker::with_defaults();
-        let (again, _) = encode_create(&mut restarted, &mut worker, seq, local, 50_000);
+        let again = encode_create(&mut restarted, &mut worker, seq, local, 50_000);
         assert_eq!(again, EncodeLease::Acked, "seed {seed}");
         assert!(
             restarted
@@ -92,7 +98,6 @@ fn mem_restart_skips_create_when_remote_or_marker_exists() {
                 .is_none(),
             "seed {seed}"
         );
-        assert!(lease_gen > 0, "seed {seed}");
     }
 }
 
@@ -103,13 +108,19 @@ fn mem_crash_before_ack_resends_the_same_req_id() {
         .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(9), 1, &payload(1, 9), 11))
         .unwrap();
     let mut worker = OutboxWorker::with_defaults();
-    let (first, _) = encode_create(&mut store, &mut worker, seq, 9, 11);
-    assert_eq!(first, EncodeLease::Ready(()));
+    let first = encode_create(&mut store, &mut worker, seq, 9, 11);
+    assert_eq!(
+        first,
+        EncodeLease::Ready(LocalId::<()>::from_raw(9).to_req_id().as_str().to_string())
+    );
     let claimed_req = LocalId::<()>::from_raw(9).to_req_id();
     let mut restarted = store.clone();
     let mut worker = OutboxWorker::with_defaults();
-    let (second, _) = encode_create(&mut restarted, &mut worker, seq, 9, 50_000);
-    assert_eq!(second, EncodeLease::Ready(()));
+    let second = encode_create(&mut restarted, &mut worker, seq, 9, 50_000);
+    assert_eq!(
+        second,
+        EncodeLease::Ready(LocalId::<()>::from_raw(9).to_req_id().as_str().to_string())
+    );
     assert_eq!(claimed_req, "9");
     assert_eq!(
         restarted
@@ -137,7 +148,10 @@ fn mem_non_create_on_bound_target_still_sends() {
         cx.encode_claimed::<yomi_id::IntAckCodec>(seq, claimed.2, &())
     })
     .unwrap();
-    assert_eq!(encoded, EncodeLease::Ready(()));
+    assert_eq!(
+        encoded,
+        EncodeLease::Ready(LocalId::<()>::from_raw(9).to_req_id().as_str().to_string())
+    );
 }
 
 #[test]
@@ -189,7 +203,8 @@ fn mem_cold_map_follows_alias_to_the_bound_winner() {
     let mut worker = OutboxWorker::with_defaults();
     store
         .write_tx(|tx| {
-            let _ = worker.claim_next(tx, 11, true)?;
+            let claimed = worker.claim_next(tx, 11, true)?;
+            assert_eq!(claimed.unwrap().0.seq_id(), seq);
             tx.insert_id(&int_row(8, 70))?;
             tx.insert_alias(1, 4, 8)?;
             Ok(())
@@ -198,7 +213,7 @@ fn mem_cold_map_follows_alias_to_the_bound_winner() {
     let mut cold = MemOutbox::default();
     cold.clone_from(&store);
     let mut worker = OutboxWorker::with_defaults();
-    let (encoded, _) = encode_create(&mut cold, &mut worker, seq, 4, 50_000);
+    let encoded = encode_create(&mut cold, &mut worker, seq, 4, 50_000);
     assert_eq!(encoded, EncodeLease::Acked);
 }
 
@@ -245,5 +260,8 @@ fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
             .unwrap()
             .is_none()
     );
-    assert!(store.write_tx(|tx| tx.target_acked(1, 8)).unwrap());
+    assert_eq!(
+        store.write_tx(|tx| tx.ack_marker(1, 8)).unwrap().as_deref(),
+        Some("win")
+    );
 }

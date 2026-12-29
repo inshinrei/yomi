@@ -88,6 +88,7 @@ pub trait WaitPort {
         dep: EntityKey,
     ) -> Result<ParkWrite, PersistError>;
     fn wake(&mut self, dep: EntityKey) -> Result<usize, PersistError>;
+    fn lease_held(&mut self, seq_id: u64, lease_gen: u64) -> Result<bool, PersistError>;
     fn row_pending(&mut self, seq_id: u64) -> Result<bool, PersistError>;
 }
 

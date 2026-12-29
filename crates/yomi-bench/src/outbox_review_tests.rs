@@ -30,6 +30,7 @@ impl CodecBoundary for StuckCodec {
         _cap: &CodecCap,
         _ids: &IdMap,
         payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
         let (_, _, keys) = LocalPayload::decode(payload.as_bytes()).unwrap();
         Err(EncodeWait::PendingRemote(keys[0]))
@@ -48,8 +49,8 @@ impl CodecBoundary for StuckCodec {
         ack_remote(cap, ack)
     }
 
-    fn is_create_op(op_kind: u16) -> bool {
-        op_kind == 1
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
     }
 }
 
@@ -63,6 +64,7 @@ impl CodecBoundary for BindOnDecode {
         cap: &CodecCap,
         ids: &IdMap,
         payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
         let (_, _, keys) = LocalPayload::decode(payload.as_bytes()).unwrap();
         for key in keys {
@@ -71,8 +73,8 @@ impl CodecBoundary for BindOnDecode {
         Ok(payload.as_bytes().to_vec())
     }
 
-    fn is_create_op(op_kind: u16) -> bool {
-        op_kind == 1
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
     }
 
     fn decode_inbound<D: yomi_id::IdDecode>(

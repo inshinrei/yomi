@@ -8,6 +8,7 @@ impl yomi_id::CodecBoundary for ProbeCodec {
         _cap: &yomi_id::CodecCap,
         _ids: &yomi_id::IdMap,
         _payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, yomi_id::EncodeWait> {
         Ok(())
     }

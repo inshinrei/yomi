@@ -19,6 +19,7 @@ impl CodecBoundary for AckCodec {
         _cap: &CodecCap,
         _ids: &IdMap,
         _payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
         Ok(())
     }
@@ -38,6 +39,10 @@ impl CodecBoundary for AckCodec {
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
         let id = i64::from_le_bytes(ack.try_into().map_err(|_| CodecError::Decode)?);
         Ok(cap.remote_i64(id))
+    }
+
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
     }
 }
 use yomi_storage::{

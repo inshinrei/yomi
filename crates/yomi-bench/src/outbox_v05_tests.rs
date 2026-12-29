@@ -15,21 +15,28 @@ use super::outbox_v03_support::{
     CHAT, ChatCodec, ack_i64, ack_scoped, bind, bind_scoped, key, migrated, scratch,
 };
 
-struct CountStore<'a> {
-    store: &'a mut NativeStore,
-    reads: Rc<Cell<u32>>,
-    parent_aliases: Rc<Cell<u32>>,
+pub(crate) struct CountStore<'a> {
+    pub(crate) store: &'a mut NativeStore,
+    pub(crate) reads: Rc<Cell<u32>>,
+    pub(crate) calls: Rc<Cell<u32>>,
+    pub(crate) parent_aliases: Rc<Cell<u32>>,
 }
 
-struct CountTx<'a> {
+pub(crate) struct CountTx<'a> {
     tx: &'a mut dyn StorageTx,
     reads: Rc<Cell<u32>>,
+    calls: Rc<Cell<u32>>,
     parent_aliases: Rc<Cell<u32>>,
 }
 
 impl CountTx<'_> {
     fn note(&self) {
         self.reads.set(self.reads.get().saturating_add(1));
+        self.bump();
+    }
+
+    fn bump(&self) {
+        self.calls.set(self.calls.get().saturating_add(1));
     }
 }
 
@@ -47,11 +54,13 @@ impl StoragePort for CountStore<'_> {
         body: impl FnOnce(&mut dyn StorageTx) -> Result<R, StorageError>,
     ) -> Result<R, StorageError> {
         let reads = Rc::clone(&self.reads);
+        let calls = Rc::clone(&self.calls);
         let parent_aliases = Rc::clone(&self.parent_aliases);
         self.store.write_tx(|tx| {
             body(&mut CountTx {
                 tx,
                 reads,
+                calls,
                 parent_aliases,
             })
         })
@@ -71,9 +80,11 @@ impl StoragePort for CountStore<'_> {
 
 impl IdWrite for CountTx<'_> {
     fn insert_id(&mut self, row: &IdRow) -> Result<(), StorageError> {
+        self.bump();
         self.tx.insert_id(row)
     }
     fn delete_id(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
+        self.bump();
         self.tx.delete_id(kind, local)
     }
     fn id_by_local(&mut self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError> {
@@ -85,6 +96,7 @@ impl IdWrite for CountTx<'_> {
         self.tx.id_by_remote(key)
     }
     fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
+        self.bump();
         self.tx.insert_alias(kind, dropped, winner)
     }
     fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
@@ -96,15 +108,19 @@ impl IdWrite for CountTx<'_> {
         self.tx.alias_winner(kind, dropped)
     }
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError> {
+        self.bump();
         self.tx.retarget_alias(kind, from, to)
     }
     fn id_high_water(&mut self) -> Result<u64, StorageError> {
+        self.bump();
         self.tx.id_high_water()
     }
     fn alias_count(&mut self) -> Result<u64, StorageError> {
+        self.bump();
         self.tx.alias_count()
     }
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
+        self.bump();
         self.tx.note_local(local)
     }
     fn scoped_children(
@@ -112,6 +128,7 @@ impl IdWrite for CountTx<'_> {
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<Vec<(u16, u64, i64)>, StorageError> {
+        self.bump();
         self.tx.scoped_children(parent_kind, parent_local)
     }
     fn rewrite_outbox_local(
@@ -120,27 +137,34 @@ impl IdWrite for CountTx<'_> {
         dropped: u64,
         winner: u64,
     ) -> Result<(), StorageError> {
+        self.bump();
         self.tx.rewrite_outbox_local(kind, dropped, winner)
     }
     fn evict_alias(&mut self) -> Result<(), StorageError> {
+        self.bump();
         self.tx.evict_alias()
     }
 }
 
 impl StorageTx for CountTx<'_> {
     fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
+        self.bump();
         self.tx.put_entity(kind, local, bytes)
     }
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
+        self.bump();
         self.tx.entity_bytes(kind, local)
     }
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
+        self.bump();
         self.tx.insert_outbox(row)
     }
     fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
+        self.bump();
         self.tx.outbox_row(seq_id)
     }
     fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
+        self.bump();
         self.tx.outbox_state(seq_id)
     }
     fn claim_outbox(
@@ -148,12 +172,15 @@ impl StorageTx for CountTx<'_> {
         now_ms: u64,
         lease_ms: u64,
     ) -> Result<Option<OutboxClaim>, StorageError> {
+        self.bump();
         self.tx.claim_outbox(now_ms, lease_ms)
     }
     fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
+        self.bump();
         self.tx.fail_outbox(fail)
     }
     fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError> {
+        self.bump();
         self.tx.park_outbox(park)
     }
     fn wake_outbox(
@@ -161,6 +188,7 @@ impl StorageTx for CountTx<'_> {
         waiting_kind: u16,
         waiting_local: u64,
     ) -> Result<usize, StorageError> {
+        self.bump();
         self.tx.wake_outbox(waiting_kind, waiting_local)
     }
     fn prune_outbox_dead_letter(
@@ -169,40 +197,29 @@ impl StorageTx for CountTx<'_> {
         max_age_ms: u64,
         max_rows: usize,
     ) -> Result<usize, StorageError> {
+        self.bump();
         self.tx
             .prune_outbox_dead_letter(now_ms, max_age_ms, max_rows)
     }
     fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
+        self.bump();
         self.tx.ack_marker(kind, local)
     }
     fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError> {
+        self.bump();
         self.tx.put_ack_marker(kind, local, marker)
     }
     fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError> {
+        self.bump();
         self.tx.complete_outbox(seq_id, lease_gen)
     }
     fn lease_ack(
         &mut self,
         seq_id: u64,
         lease_gen: u64,
-    ) -> Result<yomi_storage::LeaseAck, StorageError> {
-        self.note();
+    ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
+        self.bump();
         self.tx.lease_ack(seq_id, lease_gen)
-    }
-    fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
-        self.note();
-        self.tx.target_acked(kind, local)
-    }
-    fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError> {
-        self.tx.canonical_local(kind, local)
-    }
-    fn retarget_ack_marker(
-        &mut self,
-        kind: u16,
-        dropped: u64,
-        winner: u64,
-    ) -> Result<(), StorageError> {
-        self.tx.retarget_ack_marker(kind, dropped, winner)
     }
 }
 
@@ -216,6 +233,7 @@ impl CodecBoundary for ManyCodec {
         _cap: &CodecCap,
         _ids: &yomi_id::IdMap,
         payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
         Ok(payload.to_le_bytes().to_vec())
     }
@@ -243,6 +261,10 @@ impl CodecBoundary for ManyCodec {
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
         ChatCodec::remote_from_ack(cap, ack)
     }
+
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
+    }
 }
 
 fn warm_reads(
@@ -259,6 +281,7 @@ fn warm_reads(
     let mut counted = CountStore {
         store: &mut store,
         reads: Rc::clone(&reads),
+        calls: Rc::new(Cell::new(0)),
         parent_aliases: Rc::new(Cell::new(0)),
     };
     yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 12, |body| {
@@ -326,6 +349,7 @@ fn scoped_miss_reads_the_parent_alias_once() {
     let mut counted = CountStore {
         store: &mut store,
         reads: Rc::clone(&reads),
+        calls: Rc::new(Cell::new(0)),
         parent_aliases: Rc::clone(&parent_aliases),
     };
     let payload = yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 12, |body| {
@@ -340,6 +364,7 @@ fn scoped_miss_reads_the_parent_alias_once() {
     let mut counted = CountStore {
         store: &mut store,
         reads: Rc::clone(&reads),
+        calls: Rc::new(Cell::new(0)),
         parent_aliases: Rc::clone(&parent_aliases),
     };
     parent_aliases.set(0);

@@ -258,25 +258,8 @@ impl StorageTx for MemTxStore {
         &mut self,
         _seq_id: u64,
         _lease_gen: u64,
-    ) -> Result<yomi_storage::LeaseAck, StorageError> {
+    ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
         Err(StorageError::Constraint)
-    }
-
-    fn target_acked(&mut self, _kind: u16, _local: u64) -> Result<bool, StorageError> {
-        Ok(false)
-    }
-
-    fn canonical_local(&mut self, _kind: u16, local: u64) -> Result<u64, StorageError> {
-        Ok(local)
-    }
-
-    fn retarget_ack_marker(
-        &mut self,
-        _kind: u16,
-        _dropped: u64,
-        _winner: u64,
-    ) -> Result<(), StorageError> {
-        Ok(())
     }
 }
 

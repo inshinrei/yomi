@@ -115,6 +115,13 @@ impl WaitPort for OutboxWaits<'_> {
             .map_err(map_err)
     }
 
+    fn lease_held(&mut self, seq_id: u64, lease_gen: u64) -> Result<bool, PersistError> {
+        let Some(state) = self.tx_mut().outbox_state(seq_id).map_err(map_err)? else {
+            return Ok(false);
+        };
+        Ok(state.status == crate::OutboxStatus::Leased as u8 && state.lease_gen == lease_gen)
+    }
+
     fn row_pending(&mut self, seq_id: u64) -> Result<bool, PersistError> {
         let state = self
             .tx_mut()
