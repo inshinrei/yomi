@@ -90,6 +90,14 @@ impl StoreRead for MemOutbox {
     fn entity_count(&self) -> Result<u64, StorageError> {
         Ok(0)
     }
+
+    fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .markers
+            .iter()
+            .find(|marker| marker.0 == kind && marker.1 == local)
+            .map(|marker| marker.2.clone()))
+    }
 }
 
 impl StoragePort for MemOutbox {

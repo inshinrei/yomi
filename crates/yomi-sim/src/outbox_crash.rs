@@ -233,10 +233,6 @@ impl StorageTx for MemTxStore {
         Err(StorageError::Constraint)
     }
 
-    fn ack_marker(&mut self, _kind: u16, _local: u64) -> Result<Option<String>, StorageError> {
-        Ok(None)
-    }
-
     fn put_ack_marker(
         &mut self,
         _kind: u16,

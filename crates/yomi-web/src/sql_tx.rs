@@ -61,10 +61,6 @@ impl StorageTx for Writer<'_> {
         self.outbox_ops()?.prune(now_ms, max_age_ms, max_rows)
     }
 
-    fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
-        self.outbox_ops()?.ack_marker(kind, local)
-    }
-
     fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError> {
         self.outbox_ops()?.put_ack_marker(kind, local, marker)
     }

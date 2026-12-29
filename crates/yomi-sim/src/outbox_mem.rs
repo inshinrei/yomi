@@ -279,14 +279,6 @@ impl StorageTx for MemOutbox {
         Ok(pruned)
     }
 
-    fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
-        Ok(self
-            .markers
-            .iter()
-            .find(|marker| marker.0 == kind && marker.1 == local)
-            .map(|marker| marker.2.clone()))
-    }
-
     fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError> {
         if marker.len() > ACK_MARKER_MAX_BYTES {
             return Err(StorageError::Constraint);

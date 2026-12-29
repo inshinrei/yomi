@@ -43,6 +43,7 @@ pub trait StoreRead: IdRead {
     fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;
     fn outbox_count(&self) -> Result<u64, StorageError>;
     fn entity_count(&self) -> Result<u64, StorageError>;
+    fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError>;
 }
 
 pub trait StorageTx: IdWrite {
@@ -66,7 +67,6 @@ pub trait StorageTx: IdWrite {
         max_age_ms: u64,
         max_rows: usize,
     ) -> Result<usize, StorageError>;
-    fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError>;
     fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError>;
     fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError>;
     fn lease_ack(&mut self, seq_id: u64, lease_gen: u64) -> Result<Option<LeaseAck>, StorageError>;

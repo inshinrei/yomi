@@ -31,7 +31,7 @@ pub use local::{EntityKey, EntityKind, LocalId};
 pub use map::{ALIAS_CAP, BindOutcome, COLD_CAP, IdMap, PAIR_CAP, TEXT_BYTE_CAP};
 pub use payload::{LocalPayload, PAYLOAD_CAP};
 pub use persist::{
-    EdgeTx, HighWater, IdDecode, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort,
+    EdgeTx, HighWater, IdDecode, IdPersist, ParkWrite, PersistError, RemoteCols, SendPrep, WaitPort,
 };
 #[cfg(feature = "race-harness")]
 pub use race::{ack_i64, poll_i64, read_i64};

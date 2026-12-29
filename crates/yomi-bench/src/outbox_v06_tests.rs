@@ -69,8 +69,8 @@ fn bind_and_complete_ack_commit_together() {
     );
     assert!(store.read_tx(|rx| rx.outbox_row(seq)).unwrap().is_none());
     store
-        .write_tx(|tx| {
-            assert_eq!(tx.ack_marker(CHAT.0, chat.raw())?.as_deref(), Some("ok"));
+        .read_tx(|rx| {
+            assert_eq!(rx.ack_marker(CHAT.0, chat.raw())?.as_deref(), Some("ok"));
             Ok(())
         })
         .unwrap();

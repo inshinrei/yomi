@@ -147,13 +147,13 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
     })
     .map_err(|err| format!("fail outbox marker collapse {err:?}"))?;
     let moved = store
-        .write_tx(|tx| tx.ack_marker(1, 9))
+        .read_tx(|rx| rx.ack_marker(1, 9))
         .map_err(|err| format!("fail outbox marker read {err:?}"))?;
     if moved.as_deref() != Some("web") {
         return Err("fail outbox marker winner".to_string());
     }
     let gone = store
-        .write_tx(|tx| tx.ack_marker(1, 4))
+        .read_tx(|rx| rx.ack_marker(1, 4))
         .map_err(|err| format!("fail outbox marker dropped {err:?}"))?;
     if gone.is_some() {
         return Err("fail outbox marker stayed".to_string());

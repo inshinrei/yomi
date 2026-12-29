@@ -150,7 +150,7 @@ fn sqlite_crash_after_200_issues_zero_duplicate_posts_across_100_seeds() {
             .read_tx(|rx| rx.outbox_row(watch))
             .unwrap()
             .map(|row| row.op_kind)
-            .unwrap_or(1);
+            .unwrap();
         let again = send(&mut store, &mut worker, &mut server, watch, 90_000);
         if watch_op == 1 {
             assert_eq!(again, EncodeLease::Acked, "seed {seed}");
@@ -205,11 +205,11 @@ fn sqlite_crash_before_commit_leaves_complete_unapplied() {
         Ok(())
     });
     assert!(crashed.is_ok());
-    let mut store = open_migrated(&path);
+    let store = open_migrated(&path);
     assert!(store.read_tx(|rx| rx.outbox_row(seq)).unwrap().is_some());
     store
-        .write_tx(|tx| {
-            assert!(tx.ack_marker(1, 9)?.is_none());
+        .read_tx(|rx| {
+            assert!(rx.ack_marker(1, 9)?.is_none());
             Ok(())
         })
         .unwrap();
@@ -245,18 +245,29 @@ fn sqlite_marker_collapse_both_orders_and_alias_eviction() {
     })
     .unwrap();
     store
+        .read_tx(|rx| {
+            assert_eq!(rx.ack_marker(1, winner.raw())?.as_deref(), Some("drop"));
+            assert!(rx.ack_marker(1, dropped.raw())?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    store
         .write_tx(|tx| {
-            assert_eq!(tx.ack_marker(1, winner.raw())?.as_deref(), Some("drop"));
-            assert!(tx.ack_marker(1, dropped.raw())?.is_none());
             for n in 0..1_030u64 {
                 tx.insert_alias(1, 1_000 + n, winner.raw())?;
             }
             tx.evict_alias()?;
             assert!(tx.alias_winner(1, dropped.raw())?.is_none());
-            assert_eq!(tx.ack_marker(1, winner.raw())?.as_deref(), Some("drop"));
             Ok(())
         })
         .unwrap();
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.ack_marker(1, winner.raw()))
+            .unwrap()
+            .as_deref(),
+        Some("drop")
+    );
 
     let later = edge.mint_local::<()>(CHAT);
     let holder = edge.mint_local::<()>(CHAT);
@@ -279,9 +290,9 @@ fn sqlite_marker_collapse_both_orders_and_alias_eviction() {
         .unwrap();
     assert_eq!(applied, LeaseOutcome::Applied);
     store
-        .write_tx(|tx| {
-            assert_eq!(tx.ack_marker(1, holder.raw())?.as_deref(), Some("late"));
-            assert!(tx.ack_marker(1, later.raw())?.is_none());
+        .read_tx(|rx| {
+            assert_eq!(rx.ack_marker(1, holder.raw())?.as_deref(), Some("late"));
+            assert!(rx.ack_marker(1, later.raw())?.is_none());
             Ok(())
         })
         .unwrap();
@@ -326,10 +337,23 @@ fn sqlite_non_create_stale_marker_and_missing_park() {
         .write_tx(|tx| worker.complete_ack(tx, create, lease_gen + 1, Some("ok")))
         .unwrap();
     assert_eq!(stale, LeaseOutcome::Stale);
+    assert!(
+        store
+            .read_tx(|rx| rx.ack_marker(1, local.raw()))
+            .unwrap()
+            .is_none()
+    );
     let applied = store
         .write_tx(|tx| worker.complete_ack(tx, create, lease_gen, Some("etag")))
         .unwrap();
     assert_eq!(applied, LeaseOutcome::Applied);
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.ack_marker(1, local.raw()))
+            .unwrap()
+            .as_deref(),
+        Some("etag")
+    );
     let missing = store
         .write_tx(|tx| worker.complete_ack(tx, create, lease_gen, None))
         .unwrap();

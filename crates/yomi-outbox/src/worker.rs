@@ -142,11 +142,7 @@ impl OutboxWorker {
         if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
             return Ok(LeaseOutcome::Stale);
         }
-        let local = crate::canonical_local(tx, dep.kind.0, dep.local_raw)?;
-        let canonical = EntityKey {
-            kind: dep.kind,
-            local_raw: local,
-        };
+        let canonical = crate::canonical_key(tx, dep)?;
         let bound = tx
             .id_by_local(canonical.kind.0, canonical.local_raw)?
             .is_some();
@@ -188,17 +184,6 @@ impl OutboxWorker {
             .saturating_add(u64::try_from(pruned).unwrap_or(u64::MAX));
         Ok(pruned)
     }
-}
-
-/// One alias hop. A chained alias is `Constraint`.
-pub fn canonical_local(tx: &mut dyn StorageTx, kind: u16, local: u64) -> Result<u64, StorageError> {
-    let Some(winner) = tx.alias_winner(kind, local)? else {
-        return Ok(local);
-    };
-    if tx.alias_winner(kind, winner)?.is_some() {
-        return Err(StorageError::Constraint);
-    }
-    Ok(winner)
 }
 
 /// Park when the dependency is still unbound; otherwise requeue as Pending.

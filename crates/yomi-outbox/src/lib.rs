@@ -10,11 +10,12 @@ mod meta;
 mod waits;
 mod worker;
 
+pub use ack::AckDecision;
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
 pub use drive::{EdgeBody, edge_commit, open_edge};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
 pub use waits::OutboxWaits;
-pub use worker::{LeaseOutcome, OutboxWorker, canonical_local, failure_decision, park_decision};
+pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};
@@ -127,7 +128,10 @@ impl OutboxWorker {
     }
 }
 
-fn canonical_key(tx: &mut dyn StorageTx, key: EntityKey) -> Result<EntityKey, StorageError> {
+pub(crate) fn canonical_key(
+    tx: &mut dyn StorageTx,
+    key: EntityKey,
+) -> Result<EntityKey, StorageError> {
     let Some(winner) = tx.alias_winner(key.kind.0, key.local_raw)? else {
         return Ok(key);
     };

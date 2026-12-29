@@ -3,7 +3,7 @@ use yomi_storage::{
     ACK_MARKER_MAX_BYTES, COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL,
     OUTBOX_COMPLETE_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL,
     OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL,
-    OUTBOX_WAKE_SQL, OutboxClaim, OutboxFail, OutboxPark, OutboxState, SELECT_ACK_SQL,
+    OUTBOX_WAKE_SQL, OutboxClaim, OutboxFail, OutboxPark, OutboxState,
     StorageError, UPSERT_ACK_SQL, put_u64, take_u64,
 };
 
@@ -200,19 +200,6 @@ impl<'conn> OutboxWrite<'conn> {
         aged.checked_add(evicted).ok_or(StorageError::Corrupt)
     }
 
-    pub(crate) fn ack_marker(
-        &mut self,
-        kind: u16,
-        local: u64,
-    ) -> Result<Option<String>, StorageError> {
-        self.conn
-            .prepare_cached(SELECT_ACK_SQL)
-            .map_err(map_err)?
-            .query_row(params![i64::from(kind), put_u64(local)], |row| row.get(0))
-            .optional()
-            .map_err(map_row_err)
-    }
-
     pub(crate) fn put_ack_marker(
         &mut self,
         kind: u16,
@@ -266,6 +253,21 @@ impl<'conn> OutboxRead<'conn> {
 
     pub(crate) fn state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
         fetch_state(&mut self.state, seq_id)
+    }
+
+    pub(crate) fn ack_marker(
+        conn: &Connection,
+        kind: u16,
+        local: u64,
+    ) -> Result<Option<String>, StorageError> {
+        conn.prepare_cached(yomi_storage::SELECT_ACK_SQL)
+            .map_err(map_err)?
+            .query_row(
+                params![i64::from(kind), yomi_storage::put_u64(local)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_row_err)
     }
 }
 

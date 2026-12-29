@@ -105,10 +105,10 @@ fn quiesce_after_complete_ack_releases_fcntl_locks() {
     assert!(any_locks_held(&path));
     store.quiesce(1_000).unwrap();
     assert!(!any_locks_held(&path));
-    let mut store = migrated(&path);
+    let store = migrated(&path);
     store
-        .write_tx(|tx| {
-            assert_eq!(tx.ack_marker(1, 9)?.as_deref(), Some("ok"));
+        .read_tx(|rx| {
+            assert_eq!(rx.ack_marker(1, 9)?.as_deref(), Some("ok"));
             Ok(())
         })
         .unwrap();

@@ -200,19 +200,6 @@ impl<'conn> OutboxWrite<'conn> {
         aged.checked_add(evicted).ok_or(StorageError::Corrupt)
     }
 
-    pub(crate) fn ack_marker(
-        &mut self,
-        kind: u16,
-        local: u64,
-    ) -> Result<Option<String>, StorageError> {
-        self.conn
-            .prepare_cached(SELECT_ACK_SQL)
-            .map_err(map_err)?
-            .query_row(params![i64::from(kind), put_u64(local)], |row| row.get(0))
-            .optional()
-            .map_err(map_row_err)
-    }
-
     pub(crate) fn put_ack_marker(
         &mut self,
         kind: u16,
@@ -266,6 +253,18 @@ impl<'conn> OutboxRead<'conn> {
 
     pub(crate) fn state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
         fetch_state(&mut self.state, seq_id)
+    }
+
+    pub(crate) fn ack_marker(
+        conn: &Connection,
+        kind: u16,
+        local: u64,
+    ) -> Result<Option<String>, StorageError> {
+        conn.prepare_cached(SELECT_ACK_SQL)
+            .map_err(map_err)?
+            .query_row(params![i64::from(kind), put_u64(local)], |row| row.get(0))
+            .optional()
+            .map_err(map_row_err)
     }
 }
 

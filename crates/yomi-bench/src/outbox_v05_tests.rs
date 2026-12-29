@@ -201,10 +201,6 @@ impl StorageTx for CountTx<'_> {
         self.tx
             .prune_outbox_dead_letter(now_ms, max_age_ms, max_rows)
     }
-    fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
-        self.bump();
-        self.tx.ack_marker(kind, local)
-    }
     fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError> {
         self.bump();
         self.tx.put_ack_marker(kind, local, marker)

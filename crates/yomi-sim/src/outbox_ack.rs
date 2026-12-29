@@ -169,7 +169,7 @@ fn mem_stale_complete_ack_changes_zero_rows() {
         .unwrap();
     assert_eq!(stale, LeaseOutcome::Stale);
     assert!(store.write_tx(|tx| tx.outbox_row(seq)).unwrap().is_some());
-    assert!(store.write_tx(|tx| tx.ack_marker(1, 9)).unwrap().is_none());
+    assert!(store.read_tx(|rx| rx.ack_marker(1, 9)).unwrap().is_none());
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn mem_complete_ack_keeps_the_marker_after_the_row_is_gone() {
         .unwrap();
     assert!(store.write_tx(|tx| tx.outbox_row(seq)).unwrap().is_none());
     assert_eq!(
-        store.write_tx(|tx| tx.ack_marker(1, 9)).unwrap().as_deref(),
+        store.read_tx(|rx| rx.ack_marker(1, 9)).unwrap().as_deref(),
         Some("etag")
     );
     assert_eq!(worker.in_flight_seq(), 0);
@@ -230,10 +230,10 @@ fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
         })
         .unwrap();
     assert_eq!(
-        store.write_tx(|tx| tx.ack_marker(1, 8)).unwrap().as_deref(),
+        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
         Some("drop")
     );
-    assert!(store.write_tx(|tx| tx.ack_marker(1, 4)).unwrap().is_none());
+    assert!(store.read_tx(|rx| rx.ack_marker(1, 4)).unwrap().is_none());
     store
         .write_tx(|tx| {
             tx.put_ack_marker(1, 8, "win")?;
@@ -242,7 +242,7 @@ fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
         })
         .unwrap();
     assert_eq!(
-        store.write_tx(|tx| tx.ack_marker(1, 8)).unwrap().as_deref(),
+        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
         Some("win")
     );
     store
@@ -261,7 +261,7 @@ fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
             .is_none()
     );
     assert_eq!(
-        store.write_tx(|tx| tx.ack_marker(1, 8)).unwrap().as_deref(),
+        store.read_tx(|rx| rx.ack_marker(1, 8)).unwrap().as_deref(),
         Some("win")
     );
 }

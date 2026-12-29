@@ -1,6 +1,9 @@
 use alloc::vec::Vec;
 
-use yomi_id::{EntityKey, HighWater, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
+use yomi_id::{
+    EntityKey, HighWater, IdPersist, LocalId, ParkWrite, PersistError, RemoteCols, SendPrep,
+    WaitPort,
+};
 use yomi_storage::{StorageError, StorageTx, TxIds};
 
 use crate::{LeaseOutcome, OutboxWorker};
@@ -115,11 +118,31 @@ impl WaitPort for OutboxWaits<'_> {
             .map_err(map_err)
     }
 
-    fn lease_held(&mut self, seq_id: u64, lease_gen: u64) -> Result<bool, PersistError> {
-        let Some(state) = self.tx_mut().outbox_state(seq_id).map_err(map_err)? else {
-            return Ok(false);
-        };
-        Ok(state.status == crate::OutboxStatus::Leased as u8 && state.lease_gen == lease_gen)
+    fn prepare_send(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+        is_create: fn(u16) -> bool,
+    ) -> Result<SendPrep, PersistError> {
+        let Self { ids, worker, .. } = self;
+        match worker
+            .is_already_acked(ids.tx_mut(), seq_id, lease_gen, is_create)
+            .map_err(map_err)?
+        {
+            crate::AckDecision::Stale => Ok(SendPrep::Stale),
+            crate::AckDecision::Send { target_local } => {
+                Ok(SendPrep::Ready(LocalId::from_raw(target_local)))
+            }
+            crate::AckDecision::Skip => {
+                match worker
+                    .complete_ack(ids.tx_mut(), seq_id, lease_gen, None)
+                    .map_err(map_err)?
+                {
+                    LeaseOutcome::Applied => Ok(SendPrep::Acked),
+                    LeaseOutcome::Stale => Ok(SendPrep::Stale),
+                }
+            }
+        }
     }
 
     fn row_pending(&mut self, seq_id: u64) -> Result<bool, PersistError> {

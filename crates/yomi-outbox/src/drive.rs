@@ -52,41 +52,7 @@ impl EdgeBody<'_, '_, '_> {
         lease_gen: u64,
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
-        self.session.guarded(|session| {
-            let lease = session
-                .tx()
-                .tx_mut()
-                .lease_ack(seq_id, lease_gen)
-                .map_err(yomi_storage::map_err)?;
-            let Some(lease) = lease else {
-                return Ok(EncodeLease::Stale);
-            };
-            if !lease.held {
-                return Ok(EncodeLease::Stale);
-            }
-            let acked = {
-                let (worker, _) = session.tx().worker_and_tx();
-                worker.is_already_acked(lease)
-            };
-            if C::is_create_op(lease.op_kind) && acked {
-                let outcome = {
-                    let (worker, tx) = session.tx().worker_and_tx();
-                    worker
-                        .complete_ack(tx, seq_id, lease_gen, None)
-                        .map_err(yomi_storage::map_err)?
-                };
-                return Ok(match outcome {
-                    LeaseOutcome::Applied => EncodeLease::Acked,
-                    LeaseOutcome::Stale => EncodeLease::Stale,
-                });
-            }
-            session.encode_held::<C>(
-                seq_id,
-                lease_gen,
-                payload,
-                LocalId::from_raw(lease.target_local),
-            )
-        })
+        self.session.encode_claimed::<C>(seq_id, lease_gen, payload)
     }
 
     pub fn complete_ack(

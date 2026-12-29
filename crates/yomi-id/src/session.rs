@@ -51,27 +51,19 @@ impl<T: EdgeTx> EdgeSession<'_, T> {
         seq_id: u64,
         lease_gen: u64,
         payload: &C::DomainPayload,
-        target: LocalId<()>,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
         self.guarded(|session| {
-            if !session.tx.lease_held(seq_id, lease_gen)? {
-                return Ok(EncodeLease::Stale);
+            match session
+                .tx
+                .prepare_send(seq_id, lease_gen, C::is_create_op)?
+            {
+                crate::SendPrep::Stale => Ok(EncodeLease::Stale),
+                crate::SendPrep::Acked => Ok(EncodeLease::Acked),
+                crate::SendPrep::Ready(target) => session
+                    .edge
+                    .encode_claimed::<C>(session.tx, seq_id, lease_gen, payload, target),
             }
-            session
-                .edge
-                .encode_claimed::<C>(session.tx, seq_id, lease_gen, payload, target)
         })
-    }
-
-    pub fn encode_held<C: CodecBoundary>(
-        &mut self,
-        seq_id: u64,
-        lease_gen: u64,
-        payload: &C::DomainPayload,
-        target: LocalId<()>,
-    ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
-        self.edge
-            .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload, target)
     }
 
     pub fn guarded<R>(

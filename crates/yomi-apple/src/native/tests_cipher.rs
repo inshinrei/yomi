@@ -157,10 +157,10 @@ fn encrypted_complete_ack_round_trip() {
         })
         .unwrap();
     store.quiesce(1_000).unwrap();
-    let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    let store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
     store
-        .write_tx(|tx| {
-            assert_eq!(tx.ack_marker(1, 9)?.as_deref(), Some("ok"));
+        .read_tx(|rx| {
+            assert_eq!(rx.ack_marker(1, 9)?.as_deref(), Some("ok"));
             Ok(())
         })
         .unwrap();

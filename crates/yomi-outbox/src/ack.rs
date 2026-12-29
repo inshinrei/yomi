@@ -1,11 +1,36 @@
-use yomi_storage::{ACK_MARKER_MAX_BYTES, LeaseAck, LeaseWrite, StorageError, StorageTx};
+use yomi_storage::{ACK_MARKER_MAX_BYTES, LeaseWrite, StorageError, StorageTx};
 
 use crate::{LeaseOutcome, OutboxWorker};
 
+/// Decision from the single pre-send lease read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckDecision {
+    Stale,
+    Skip,
+    Send { target_local: u64 },
+}
+
 impl OutboxWorker {
-    /// True when the claimed target already has a persisted remote or ack marker.
-    pub fn is_already_acked(&self, lease: LeaseAck) -> bool {
-        lease.acked
+    /// One lease read. A held create whose target already has a remote or marker is `Skip`.
+    pub fn is_already_acked(
+        &self,
+        tx: &mut dyn StorageTx,
+        seq_id: u64,
+        lease_gen: u64,
+        is_create: fn(u16) -> bool,
+    ) -> Result<AckDecision, StorageError> {
+        let Some(lease) = tx.lease_ack(seq_id, lease_gen)? else {
+            return Ok(AckDecision::Stale);
+        };
+        if !lease.held {
+            return Ok(AckDecision::Stale);
+        }
+        if is_create(lease.op_kind) && lease.acked {
+            return Ok(AckDecision::Skip);
+        }
+        Ok(AckDecision::Send {
+            target_local: lease.target_local,
+        })
     }
 
     /// Finish a leased row. Requires `lease_gen`; a stale or missing row is `Stale`.
@@ -31,7 +56,16 @@ impl OutboxWorker {
             return Err(StorageError::Constraint);
         }
         let canonical = match ack_marker {
-            Some(_) => crate::canonical_local(tx, state.target_kind, state.target_local)?,
+            Some(_) => {
+                crate::canonical_key(
+                    tx,
+                    yomi_id::EntityKey {
+                        kind: yomi_id::EntityKind(state.target_kind),
+                        local_raw: state.target_local,
+                    },
+                )?
+                .local_raw
+            }
             None => state.target_local,
         };
         match tx.complete_outbox(seq_id, lease_gen)? {
