@@ -33,7 +33,10 @@ impl CodecBoundary for ChatCodec {
         for dep in keys {
             ids.require_remote(cap, dep.kind, LocalId::<()>::from_raw(dep.local_raw))?;
         }
-        Ok(payload.as_bytes().to_vec())
+        let req = LocalId::<()>::from_raw(payload.target().local_raw).to_req_id();
+        let mut wire = req.as_bytes().to_vec();
+        wire.extend_from_slice(payload.as_bytes());
+        Ok(wire)
     }
 
     fn decode_inbound<D: yomi_id::IdDecode>(

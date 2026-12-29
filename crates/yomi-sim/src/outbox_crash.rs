@@ -232,6 +232,27 @@ impl StorageTx for MemTxStore {
     ) -> Result<usize, StorageError> {
         Err(StorageError::Constraint)
     }
+
+    fn ack_marker(&mut self, _kind: u16, _local: u64) -> Result<Option<String>, StorageError> {
+        Ok(None)
+    }
+
+    fn put_ack_marker(
+        &mut self,
+        _kind: u16,
+        _local: u64,
+        _marker: &str,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn complete_outbox(
+        &mut self,
+        _seq_id: u64,
+        _lease_gen: u64,
+    ) -> Result<yomi_storage::LeaseWrite, StorageError> {
+        Err(StorageError::Constraint)
+    }
 }
 
 fn fold(mut hash: u64, bytes: &[u8]) -> u64 {

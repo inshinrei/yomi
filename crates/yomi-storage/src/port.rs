@@ -1,3 +1,4 @@
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::error::{DurabilityMode, StorageError};
@@ -65,6 +66,9 @@ pub trait StorageTx: IdWrite {
         max_age_ms: u64,
         max_rows: usize,
     ) -> Result<usize, StorageError>;
+    fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError>;
+    fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError>;
+    fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +104,7 @@ pub struct OutboxState {
     pub attempts: u8,
     pub status: u8,
     pub claimable: bool,
+    pub op_kind: u16,
     pub lease_gen: u64,
     pub failed_at_ms: u64,
 }

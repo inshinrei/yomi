@@ -78,6 +78,7 @@ impl StoreRead for MemOutbox {
                 attempts: row.attempts,
                 status: row.status,
                 claimable: row.claimable,
+                op_kind: row.op_kind,
                 lease_gen: row.lease_gen,
                 failed_at_ms: row.failed_at_ms,
             }))

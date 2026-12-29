@@ -69,6 +69,12 @@ impl IdMap {
         self.issued(local)
     }
 
+    /// True when this map already holds a remote for `local` or its alias winner.
+    /// Does not return the remote, so callers need no `CodecCap`.
+    pub fn has_bound(&self, kind: crate::EntityKind, local: u64) -> bool {
+        self.remote_at(kind.0, local).is_some()
+    }
+
     pub(crate) fn forget_pair(&mut self, kind: u16, local: u64) {
         if let Some(index) = self.find_local(kind, local) {
             self.detach(index);

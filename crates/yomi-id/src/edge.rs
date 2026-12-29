@@ -16,6 +16,7 @@ pub enum EncodeLease<W> {
     Parked,
     Requeued,
     Stale,
+    Acked,
 }
 
 impl IdEdge {

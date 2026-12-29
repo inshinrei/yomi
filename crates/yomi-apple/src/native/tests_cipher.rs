@@ -122,6 +122,52 @@ fn encrypted_park_and_wake_round_trip() {
 }
 
 #[test]
+fn encrypted_complete_ack_round_trip() {
+    let path = scratch("ack-marker");
+    let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    let payload = yomi_id::LocalPayload::encode(
+        1,
+        yomi_id::EntityKey {
+            kind: yomi_id::EntityKind(1),
+            local_raw: 9,
+        },
+        &[],
+    )
+    .unwrap();
+    let seq = store
+        .write_tx(|tx| {
+            tx.insert_outbox(&yomi_storage::OutboxInsert {
+                target_kind: 1,
+                target_local: 9,
+                op_kind: 1,
+                payload: payload.as_bytes(),
+                now_ms: 11,
+            })
+        })
+        .unwrap();
+    let mut worker = yomi_outbox::OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let claimed = worker.claim_next(tx, 11, true)?.unwrap();
+            worker.complete_ack(tx, seq, claimed.2, Some("ok"))?;
+            Ok(())
+        })
+        .unwrap();
+    store.quiesce(1_000).unwrap();
+    let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    store
+        .write_tx(|tx| {
+            assert_eq!(tx.ack_marker(1, 9)?.as_deref(), Some("ok"));
+            Ok(())
+        })
+        .unwrap();
+    assert!(store.read_tx(|rx| rx.outbox_row(seq)).unwrap().is_none());
+}
+
+#[test]
 fn right_key_reads_committed_rows() {
     let path = scratch("right");
     let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();

@@ -25,6 +25,8 @@ fn hydrate_restores_a_persisted_pair_after_a_cold_map() {
     assert!(cold.admit_issued(&codec, local.raw()));
     assert!(cold.hydrate_remote(&codec, kind, local, remote));
     assert!(cold.require_remote(&codec, kind, local).is_ok());
+    assert!(cold.has_bound(kind, local.raw()));
+    assert!(!IdMap::new().has_bound(kind, local.raw()));
 }
 
 #[test]

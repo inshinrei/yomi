@@ -1,14 +1,16 @@
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use yomi_storage::{
-    COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL,
-    OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL, OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL,
-    OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL, OUTBOX_WAKE_SQL, OutboxClaim,
-    OutboxFail, OutboxPark, OutboxState, StorageError, put_u64, take_u64,
+    ACK_MARKER_MAX_BYTES, COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL,
+    OUTBOX_COMPLETE_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL,
+    OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL,
+    OUTBOX_WAKE_SQL, OutboxClaim, OutboxFail, OutboxPark, OutboxState, SELECT_ACK_SQL,
+    StorageError, UPSERT_ACK_SQL, put_u64, take_u64,
 };
 
 use crate::sql::{map_err, map_row_err};
 
 pub(crate) struct OutboxWrite<'conn> {
+    conn: &'conn Connection,
     demote: CachedStatement<'conn>,
     promote: CachedStatement<'conn>,
     recover: CachedStatement<'conn>,
@@ -31,6 +33,7 @@ pub(crate) struct OutboxRead<'conn> {
 impl<'conn> OutboxWrite<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
+            conn,
             demote: conn.prepare_cached(OUTBOX_DEMOTE_SQL).map_err(map_err)?,
             promote: conn.prepare_cached(OUTBOX_PROMOTE_SQL).map_err(map_err)?,
             recover: conn.prepare_cached(OUTBOX_RECOVER_SQL).map_err(map_err)?,
@@ -73,12 +76,23 @@ impl<'conn> OutboxWrite<'conn> {
                     row.get::<_, i64>(7)?,
                     row.get::<_, i64>(8)?,
                     row.get::<_, Vec<u8>>(10)?,
+                    row.get::<_, i64>(12)?,
                 ))
             })
             .optional()
             .map_err(map_row_err)?;
-        let Some((seq, kind, local, wait_kind, wait_local, created, retry, attempts, payload)) =
-            found
+        let Some((
+            seq,
+            kind,
+            local,
+            wait_kind,
+            wait_local,
+            created,
+            retry,
+            attempts,
+            payload,
+            op_kind,
+        )) = found
         else {
             return Ok(None);
         };
@@ -105,6 +119,7 @@ impl<'conn> OutboxWrite<'conn> {
                 attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
                 status: 1,
                 claimable: false,
+                op_kind: u16::try_from(op_kind).map_err(|_| StorageError::Corrupt)?,
                 lease_gen: take_u64(lease_gen),
                 failed_at_ms: 0,
             },
@@ -196,6 +211,54 @@ impl<'conn> OutboxWrite<'conn> {
         };
         aged.checked_add(evicted).ok_or(StorageError::Corrupt)
     }
+
+    pub(crate) fn ack_marker(
+        &mut self,
+        kind: u16,
+        local: u64,
+    ) -> Result<Option<String>, StorageError> {
+        self.conn
+            .prepare_cached(SELECT_ACK_SQL)
+            .map_err(map_err)?
+            .query_row(params![i64::from(kind), put_u64(local)], |row| row.get(0))
+            .optional()
+            .map_err(map_row_err)
+    }
+
+    pub(crate) fn put_ack_marker(
+        &mut self,
+        kind: u16,
+        local: u64,
+        marker: &str,
+    ) -> Result<(), StorageError> {
+        if marker.len() > ACK_MARKER_MAX_BYTES {
+            return Err(StorageError::Constraint);
+        }
+        self.conn
+            .prepare_cached(UPSERT_ACK_SQL)
+            .map_err(map_err)?
+            .execute(params![i64::from(kind), put_u64(local), marker])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<LeaseWrite, StorageError> {
+        let changed = self
+            .conn
+            .prepare_cached(OUTBOX_COMPLETE_SQL)
+            .map_err(map_err)?
+            .execute(params![put_u64(seq_id), put_u64(lease_gen)])
+            .map_err(map_err)?;
+        if changed == 1 {
+            Ok(LeaseWrite::Applied)
+        } else {
+            Ok(LeaseWrite::Stale)
+        }
+    }
 }
 
 impl<'conn> OutboxRead<'conn> {
@@ -229,6 +292,7 @@ fn fetch_state(
                 row.get::<_, i64>(9)?,
                 row.get::<_, i64>(10)?,
                 row.get::<_, i64>(11)?,
+                row.get::<_, i64>(12)?,
             ))
         })
         .optional()
@@ -248,6 +312,7 @@ fn fetch_state(
             claim,
             lease_gen,
             failed_at,
+            op_kind,
         )) => Ok(Some(OutboxState {
             seq_id,
             target_kind: u16::try_from(kind).map_err(|_| StorageError::Corrupt)?,
@@ -260,6 +325,7 @@ fn fetch_state(
             attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
             status: u8::try_from(status).map_err(|_| StorageError::Corrupt)?,
             claimable: claim != 0,
+            op_kind: u16::try_from(op_kind).map_err(|_| StorageError::Corrupt)?,
             lease_gen: take_u64(lease_gen),
             failed_at_ms: take_u64(failed_at),
         })),

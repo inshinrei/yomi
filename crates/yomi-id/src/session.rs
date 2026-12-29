@@ -14,6 +14,14 @@ impl<T: EdgeTx> EdgeSession<'_, T> {
         self.tx
     }
 
+    pub fn ids(&self) -> &crate::IdMap {
+        self.edge.ids()
+    }
+
+    pub fn ids_and_tx(&mut self) -> (&crate::IdMap, &mut T) {
+        (self.edge.ids(), self.tx)
+    }
+
     pub fn mint_local<U>(&mut self, kind: EntityKind) -> LocalId<U> {
         self.edge.mint_local(kind)
     }

@@ -142,6 +142,15 @@ impl StorageTx for FailTx<'_> {
         self.tx
             .prune_outbox_dead_letter(now_ms, max_age_ms, max_rows)
     }
+    fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
+        self.tx.ack_marker(kind, local)
+    }
+    fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError> {
+        self.tx.put_ack_marker(kind, local, marker)
+    }
+    fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError> {
+        self.tx.complete_outbox(seq_id, lease_gen)
+    }
 }
 
 #[test]

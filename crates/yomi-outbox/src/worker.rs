@@ -37,6 +37,10 @@ impl OutboxWorker {
         self.in_flight_seq
     }
 
+    pub(crate) fn clear_in_flight(&mut self) {
+        self.in_flight_seq = 0;
+    }
+
     pub(crate) fn restore_tx_state(&mut self, in_flight_seq: u64, dead_letter_pruned: u64) {
         self.in_flight_seq = in_flight_seq;
         self.dead_letter_pruned = dead_letter_pruned;
@@ -269,7 +273,7 @@ fn meta_from_claim(claim: &OutboxClaim) -> Result<OutboxEntryMeta, StorageError>
     if claim.state.waiting_kind.is_some() != claim.state.waiting_local.is_some() {
         return Err(StorageError::Corrupt);
     }
-    Ok(OutboxEntryMeta::from_store(
+    let mut meta = OutboxEntryMeta::from_store(
         claim.state.seq_id,
         EntityKey {
             kind: EntityKind(claim.state.target_kind),
@@ -280,5 +284,7 @@ fn meta_from_claim(claim: &OutboxClaim) -> Result<OutboxEntryMeta, StorageError>
         claim.state.next_retry_at_ms,
         claim.state.attempts,
         status,
-    ))
+    );
+    meta.set_op_kind(claim.state.op_kind);
+    Ok(meta)
 }

@@ -4,7 +4,7 @@ use yomi_id::{
 };
 use yomi_storage::{StorageError, StoragePort, StorageTx};
 
-use crate::{OutboxWaits, OutboxWorker};
+use crate::{LeaseOutcome, OutboxWaits, OutboxWorker, skip_create};
 
 /// Codec-edge work plus domain writes in one `write_tx`.
 pub struct EdgeBody<'r, 'e, 't> {
@@ -14,6 +14,10 @@ pub struct EdgeBody<'r, 'e, 't> {
 impl EdgeBody<'_, '_, '_> {
     pub fn tx(&mut self) -> &mut dyn StorageTx {
         self.session.tx().tx_mut()
+    }
+
+    pub fn ids(&self) -> &yomi_id::IdMap {
+        self.session.ids()
     }
 
     pub fn with_worker<R>(
@@ -52,7 +56,64 @@ impl EdgeBody<'_, '_, '_> {
         lease_gen: u64,
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
+        if self.skip_acked(seq_id, lease_gen)? {
+            return Ok(EncodeLease::Acked);
+        }
         self.session.encode_claimed::<C>(seq_id, lease_gen, payload)
+    }
+
+    pub fn complete_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+        ack_marker: Option<&str>,
+    ) -> Result<LeaseOutcome, PersistError> {
+        let (worker, tx) = self.session.tx().worker_and_tx();
+        worker
+            .complete_ack(tx, seq_id, lease_gen, ack_marker)
+            .map_err(yomi_storage::map_err)
+    }
+
+    fn skip_acked(&mut self, seq_id: u64, lease_gen: u64) -> Result<bool, PersistError> {
+        let (ids, waits) = self.session.ids_and_tx();
+        let (worker, tx) = waits.worker_and_tx();
+        let state = tx
+            .outbox_state(seq_id)
+            .map_err(yomi_storage::map_err)?
+            .ok_or(PersistError::Constraint)?;
+        if state.status != crate::OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
+            return Ok(false);
+        }
+        let row = tx
+            .outbox_row(seq_id)
+            .map_err(yomi_storage::map_err)?
+            .ok_or(PersistError::Constraint)?;
+        let mut meta = crate::OutboxEntryMeta::from_store(
+            seq_id,
+            yomi_id::EntityKey {
+                kind: yomi_id::EntityKind(row.target_kind),
+                local_raw: row.target_local,
+            },
+            row.created_at_ms,
+            state.lease_until_ms,
+            state.next_retry_at_ms,
+            state.attempts,
+            crate::OutboxStatus::Leased,
+        );
+        meta.set_op_kind(row.op_kind);
+        let acked = worker
+            .is_already_acked(ids, tx, meta)
+            .map_err(yomi_storage::map_err)?;
+        if !skip_create(row.op_kind, acked) {
+            return Ok(false);
+        }
+        match worker
+            .complete_ack(tx, seq_id, lease_gen, None)
+            .map_err(yomi_storage::map_err)?
+        {
+            LeaseOutcome::Applied => Ok(true),
+            LeaseOutcome::Stale => Ok(false),
+        }
     }
 }
 

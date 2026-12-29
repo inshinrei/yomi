@@ -2,8 +2,10 @@ use alloc::string::String;
 
 use crate::plan::Migration;
 
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
+/// Ack-marker bytes kept after `complete_ack`. Longer markers are `Constraint`.
+pub const ACK_MARKER_MAX_BYTES: usize = 64;
 
 pub const ID_MAP_SQL: &str = "\
 CREATE TABLE id_map (
@@ -120,7 +122,19 @@ UPDATE id_high_water SET high = max(high, coalesce((SELECT max(waiting_local) FR
 CREATE INDEX id_map_parent ON id_map (parent_kind, parent_local) WHERE shape = 3;
 ";
 
-pub static ID_MIGRATIONS: [Migration; 5] = [
+/// v6 keeps every v5 row. `complete_ack` deletes the outbox row, so the
+/// marker lives in `ack_marker` keyed by the claimed target. One row per
+/// acked local; markers are never evicted.
+pub const ACK_MARKER_SQL_V6: &str = "\
+CREATE TABLE ack_marker (
+    kind INTEGER NOT NULL CHECK (kind >= 0 AND kind <= 65535),
+    local INTEGER NOT NULL,
+    marker TEXT NOT NULL CHECK (length(CAST(marker AS BLOB)) <= 64),
+    PRIMARY KEY (kind, local)
+) STRICT, WITHOUT ROWID;
+";
+
+pub static ID_MIGRATIONS: [Migration; 6] = [
     Migration {
         version: 1,
         sql: ID_MAP_SQL,
@@ -140,6 +154,10 @@ pub static ID_MIGRATIONS: [Migration; 5] = [
     Migration {
         version: 5,
         sql: ID_ALIAS_SQL_V5,
+    },
+    Migration {
+        version: 6,
+        sql: ACK_MARKER_SQL_V6,
     },
 ];
 
@@ -295,7 +313,7 @@ WHERE status = 1 AND lease_until_ms <= ?1";
 
 pub const OUTBOX_CLAIM_SQL: &str = "\
 SELECT seq_id, target_kind, target_local, waiting_kind, waiting_local,
-    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen
+    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen, op_kind
 FROM outbox
 WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
 ORDER BY created_at_ms ASC, seq_id ASC
@@ -308,7 +326,7 @@ RETURNING lease_gen";
 
 pub const OUTBOX_STATE_SQL: &str = "\
 SELECT target_kind, target_local, waiting_kind, waiting_local, created_at_ms,
-    lease_until_ms, next_retry_at_ms, attempts, status, claimable, lease_gen, failed_at_ms
+    lease_until_ms, next_retry_at_ms, attempts, status, claimable, lease_gen, failed_at_ms, op_kind
 FROM outbox WHERE seq_id = ?1";
 
 pub const OUTBOX_FAIL_SQL: &str = "\
@@ -348,6 +366,16 @@ UPDATE outbox SET
     waiting_local = NULL
 WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
 
+pub const OUTBOX_COMPLETE_SQL: &str = "\
+DELETE FROM outbox WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?2";
+
+pub const SELECT_ACK_SQL: &str = "\
+SELECT marker FROM ack_marker WHERE kind = ?1 AND local = ?2";
+
+pub const UPSERT_ACK_SQL: &str = "\
+INSERT INTO ack_marker (kind, local, marker) VALUES (?1, ?2, ?3)
+ON CONFLICT(kind, local) DO UPDATE SET marker = excluded.marker";
+
 pub const OUTBOX_AGE_SQL: &str = "\
 DELETE FROM outbox WHERE status = 3 AND failed_at_ms <= ?1";
 
@@ -376,7 +404,7 @@ ORDER BY failed_at_ms ASC, seq_id ASC";
 pub const OUTBOX_READY_PLAN_SQL: &str = "\
 EXPLAIN QUERY PLAN
 SELECT seq_id, target_kind, target_local, waiting_kind, waiting_local,
-    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen
+    created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, payload, lease_gen, op_kind
 FROM outbox
 WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
 ORDER BY created_at_ms ASC, seq_id ASC
