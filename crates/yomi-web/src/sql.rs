@@ -3,11 +3,10 @@ use std::vec::Vec;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
-    IdRow, IdWrite, LeaseWrite, OLDEST_ALIAS_SQL, OutboxClaim, OutboxFail, OutboxInsert,
-    OutboxPark, OutboxRow, OutboxState, RETARGET_ALIAS_SQL, RemoteKey, SELECT_ALIAS_SQL,
-    SELECT_BY_LOCAL, SELECT_BY_REMOTE, StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA,
-    put_u64, remote_shape, take_u64,
+    DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite,
+    LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow, OutboxState,
+    RETARGET_ALIAS_SQL, RemoteKey, SELECT_BY_LOCAL, SELECT_BY_REMOTE, StorageError, StorageTx,
+    StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
 };
 
 use crate::outbox::{OutboxRead, OutboxWrite};
@@ -196,10 +195,14 @@ pub(crate) struct Writer<'conn> {
     delete: CachedStatement<'conn>,
     domain: Option<DomainWrite<'conn>>,
     outbox: Option<OutboxWrite<'conn>>,
-    high: u64,
-    pending: u64,
-    mark: bool,
-    loaded: bool,
+    mark: HighMark,
+}
+
+#[derive(Clone, Copy)]
+enum HighMark {
+    Cold,
+    Skip,
+    Live { high: u64, pending: u64 },
 }
 
 impl<'conn> Writer<'conn> {
@@ -212,38 +215,51 @@ impl<'conn> Writer<'conn> {
             delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
             domain: None,
             outbox: None,
-            high: 0,
-            pending: 0,
-            mark: false,
-            loaded: false,
+            mark: HighMark::Cold,
         })
     }
 
     fn load_mark(&mut self) -> Result<(), StorageError> {
-        if self.loaded {
+        if !matches!(self.mark, HighMark::Cold) {
             return Ok(());
         }
-        self.loaded = true;
-        if read_user_version(self.conn)? < 5 {
-            return Ok(());
+        match self.conn.prepare_cached(ID_HIGH_WATER_SQL) {
+            Ok(mut stmt) => {
+                let found: i64 = stmt.query_row([], |row| row.get(0)).map_err(map_row_err)?;
+                let high = take_u64(found);
+                self.mark = HighMark::Live {
+                    high,
+                    pending: high,
+                };
+                Ok(())
+            }
+            Err(err) => {
+                if read_user_version(self.conn)? < 5 {
+                    self.mark = HighMark::Skip;
+                    Ok(())
+                } else {
+                    Err(map_err(err))
+                }
+            }
         }
-        let high = fetch_high_water(self.conn)?;
-        self.high = high;
-        self.pending = high;
-        self.mark = true;
-        Ok(())
     }
 
     pub(crate) fn flush_high(&mut self) -> Result<(), StorageError> {
-        if !self.loaded || !self.mark || self.pending <= self.high {
+        let HighMark::Live { high, pending } = self.mark else {
+            return Ok(());
+        };
+        if pending <= high {
             return Ok(());
         }
         self.conn
             .prepare_cached(yomi_storage::NOTE_HIGH_WATER_SQL)
             .map_err(map_err)?
-            .execute(params![put_u64(self.pending)])
+            .execute(params![put_u64(pending)])
             .map_err(map_err)?;
-        self.high = self.pending;
+        self.mark = HighMark::Live {
+            high: pending,
+            pending,
+        };
         Ok(())
     }
 
@@ -341,7 +357,10 @@ impl IdWrite for Writer<'_> {
 
     fn id_high_water(&mut self) -> Result<u64, StorageError> {
         self.load_mark()?;
-        Ok(self.high.max(self.pending))
+        match self.mark {
+            HighMark::Live { high, pending } => Ok(high.max(pending)),
+            HighMark::Cold | HighMark::Skip => Ok(0),
+        }
     }
 
     fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
@@ -359,8 +378,13 @@ impl IdWrite for Writer<'_> {
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
         self.load_mark()?;
-        if self.mark && local > self.pending {
-            self.pending = local;
+        if let HighMark::Live { high, pending } = self.mark
+            && local > pending
+        {
+            self.mark = HighMark::Live {
+                high,
+                pending: local,
+            };
         }
         Ok(())
     }
@@ -401,41 +425,7 @@ impl IdWrite for Writer<'_> {
     }
 }
 
-fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
-    let found: i64 = conn
-        .prepare_cached(ID_HIGH_WATER_SQL)
-        .map_err(map_err)?
-        .query_row([], |row| row.get(0))
-        .map_err(map_row_err)?;
-    Ok(take_u64(found))
-}
-
-fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
-    let found: i64 = conn
-        .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
-        .map_err(map_row_err)?;
-    Ok(take_u64(found))
-}
-
-fn fetch_oldest_alias(conn: &Connection) -> Result<Option<(u16, u64)>, StorageError> {
-    conn.query_row(OLDEST_ALIAS_SQL, [], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-    })
-    .optional()
-    .map_err(map_row_err)
-    .map(|found| found.map(|(kind, dropped)| (u16::try_from(kind).unwrap_or(0), take_u64(dropped))))
-}
-
-fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
-    conn.prepare_cached(SELECT_ALIAS_SQL)
-        .map_err(map_err)?
-        .query_row(params![i64::from(kind), put_u64(dropped)], |row| {
-            row.get::<_, i64>(0)
-        })
-        .optional()
-        .map_err(map_row_err)
-        .map(|found| found.map(take_u64))
-}
+use crate::sql_high::{fetch_alias, fetch_alias_count, fetch_high_water, fetch_oldest_alias};
 
 impl StorageTx for Writer<'_> {
     fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {

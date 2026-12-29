@@ -204,10 +204,14 @@ pub(crate) struct Writer<'conn> {
     delete: CachedStatement<'conn>,
     domain: Option<DomainWrite<'conn>>,
     outbox: Option<OutboxWrite<'conn>>,
-    high: u64,
-    pending: u64,
-    mark: bool,
-    loaded: bool,
+    mark: HighMark,
+}
+
+#[derive(Clone, Copy)]
+enum HighMark {
+    Cold,
+    Skip,
+    Live { high: u64, pending: u64 },
 }
 
 impl<'conn> Writer<'conn> {
@@ -220,38 +224,51 @@ impl<'conn> Writer<'conn> {
             delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
             domain: None,
             outbox: None,
-            high: 0,
-            pending: 0,
-            mark: false,
-            loaded: false,
+            mark: HighMark::Cold,
         })
     }
 
     fn load_mark(&mut self) -> Result<(), StorageError> {
-        if self.loaded {
+        if !matches!(self.mark, HighMark::Cold) {
             return Ok(());
         }
-        self.loaded = true;
-        if read_user_version(self.conn)? < 5 {
-            return Ok(());
+        match self.conn.prepare_cached(ID_HIGH_WATER_SQL) {
+            Ok(mut stmt) => {
+                let found: i64 = stmt.query_row([], |row| row.get(0)).map_err(map_row_err)?;
+                let high = take_u64(found);
+                self.mark = HighMark::Live {
+                    high,
+                    pending: high,
+                };
+                Ok(())
+            }
+            Err(err) => {
+                if read_user_version(self.conn)? < 5 {
+                    self.mark = HighMark::Skip;
+                    Ok(())
+                } else {
+                    Err(map_err(err))
+                }
+            }
         }
-        let high = fetch_high_water(self.conn)?;
-        self.high = high;
-        self.pending = high;
-        self.mark = true;
-        Ok(())
     }
 
     pub(crate) fn flush_high(&mut self) -> Result<(), StorageError> {
-        if !self.loaded || !self.mark || self.pending <= self.high {
+        let HighMark::Live { high, pending } = self.mark else {
+            return Ok(());
+        };
+        if pending <= high {
             return Ok(());
         }
         self.conn
             .prepare_cached(NOTE_HIGH_WATER_SQL)
             .map_err(map_err)?
-            .execute(params![put_u64(self.pending)])
+            .execute(params![put_u64(pending)])
             .map_err(map_err)?;
-        self.high = self.pending;
+        self.mark = HighMark::Live {
+            high: pending,
+            pending,
+        };
         Ok(())
     }
 
@@ -349,7 +366,10 @@ impl IdWrite for Writer<'_> {
 
     fn id_high_water(&mut self) -> Result<u64, StorageError> {
         self.load_mark()?;
-        Ok(self.high.max(self.pending))
+        match self.mark {
+            HighMark::Live { high, pending } => Ok(high.max(pending)),
+            HighMark::Cold | HighMark::Skip => Ok(0),
+        }
     }
 
     fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
@@ -367,8 +387,13 @@ impl IdWrite for Writer<'_> {
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
         self.load_mark()?;
-        if self.mark && local > self.pending {
-            self.pending = local;
+        if let HighMark::Live { high, pending } = self.mark
+            && local > pending
+        {
+            self.mark = HighMark::Live {
+                high,
+                pending: local,
+            };
         }
         Ok(())
     }
