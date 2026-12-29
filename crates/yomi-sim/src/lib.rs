@@ -54,3 +54,9 @@ mod outbox_ack_sqlite;
 
 #[cfg(test)]
 mod net_http;
+
+#[cfg(test)]
+mod poll_http;
+
+#[cfg(test)]
+mod poll_sqlite;

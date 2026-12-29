@@ -155,6 +155,10 @@ impl StorageTx for FailTx<'_> {
     ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
         self.tx.lease_ack(seq_id, lease_gen)
     }
+
+    fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError> {
+        self.tx.put_poll_url(url)
+    }
 }
 
 #[test]

@@ -103,7 +103,7 @@ impl RawRow {
 }
 
 pub(crate) struct Reader<'conn> {
-    conn: &'conn Connection,
+    pub(crate) conn: &'conn Connection,
     local: RefCell<CachedStatement<'conn>>,
     remote: RefCell<CachedStatement<'conn>>,
     domain: RefCell<Option<DomainRead<'conn>>>,
@@ -185,13 +185,17 @@ impl StoreRead for Reader<'_> {
         self.domain()?.entity_count()
     }
 
+    fn poll_url(&self) -> Result<Option<String>, StorageError> {
+        crate::sql_poll::poll_url(self.conn)
+    }
+
     fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
         crate::outbox::OutboxRead::ack_marker(self.conn, kind, local)
     }
 }
 
 pub(crate) struct Writer<'conn> {
-    conn: &'conn Connection,
+    pub(crate) conn: &'conn Connection,
     local: CachedStatement<'conn>,
     remote: CachedStatement<'conn>,
     insert: CachedStatement<'conn>,

@@ -11,6 +11,7 @@ mod port;
 mod row;
 mod schema;
 mod schema_ack;
+mod schema_poll;
 
 pub use blob::{
     BlobHostHook, BlobId, BlobIndex, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql,
@@ -48,6 +49,9 @@ pub use schema::{
 pub use schema_ack::{
     ACK_MARKER_RETENTION, COUNT_ACK_SQL, DELETE_ACK_SQL, LEASE_ACK_SQL, LIST_ACK_SQL,
     LIVE_OUTBOX_TARGET_SQL, RECLAIM_BOUND_ACK_SQL,
+};
+pub use schema_poll::{
+    POLL_CURSOR_SQL_V7, POLL_URL_MAX_BYTES, SELECT_POLL_URL_SQL, UPSERT_POLL_URL_SQL,
 };
 
 #[cfg(test)]

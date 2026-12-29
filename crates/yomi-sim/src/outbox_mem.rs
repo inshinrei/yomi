@@ -33,6 +33,7 @@ pub struct MemOutbox {
     pub(crate) alias_ord: u64,
     pub(crate) marker_ord: u64,
     pub(crate) markers: Vec<(u16, u64, String, u64)>,
+    pub(crate) poll_url: Option<String>,
 }
 
 impl MemOutbox {
@@ -332,6 +333,14 @@ impl StorageTx for MemOutbox {
             target_local: row.target_local,
             acked,
         }))
+    }
+
+    fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError> {
+        if url.is_empty() || url.len() > yomi_storage::POLL_URL_MAX_BYTES {
+            return Err(StorageError::Constraint);
+        }
+        self.poll_url = Some(url.to_string());
+        Ok(())
     }
 }
 

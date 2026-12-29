@@ -217,6 +217,11 @@ impl StorageTx for CountTx<'_> {
         self.bump();
         self.tx.lease_ack(seq_id, lease_gen)
     }
+
+    fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError> {
+        self.bump();
+        self.tx.put_poll_url(url)
+    }
 }
 
 struct ManyCodec;
