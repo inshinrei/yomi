@@ -3,6 +3,7 @@
 mod blob;
 #[cfg(feature = "encryption-sqlite3mc")]
 mod cipher;
+mod codec;
 
 use std::cell::RefCell;
 
@@ -11,6 +12,8 @@ use yomi_storage::{
     DurabilityMode, ID_MIGRATIONS, IdRow, RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
 };
 use yomi_web::{Intent, OpenRequest, ProfileId, WebStore};
+
+use codec::ProbeCodec;
 
 const P99_LIMIT_MS: f64 = 12.0;
 // Sahpool's first slot flushes sit outside the timed window. The 12 ms
@@ -142,7 +145,11 @@ async fn outbox_line() -> Result<(), String> {
         kind: yomi_id::EntityKind(1),
         local_raw: 9,
     };
-    let payload = yomi_id::LocalPayload::encode(1, target, &[])
+    let dep = yomi_id::EntityKey {
+        kind: yomi_id::EntityKind(1),
+        local_raw: 8,
+    };
+    let payload = yomi_id::LocalPayload::encode(1, target, &[dep])
         .map_err(|_| "fail outbox payload".to_string())?;
     let seq = store
         .write_tx(|tx| {
@@ -156,14 +163,51 @@ async fn outbox_line() -> Result<(), String> {
     let row = store
         .read_tx(|rx| rx.outbox_row(seq))
         .map_err(|err| format!("fail outbox row {err:?}"))?;
-    let _ = store.quiesce(5_000);
     if entity.as_deref() != Some(&b"optimistic"[..]) {
         return Err("fail outbox entity".to_string());
     }
     match row {
-        Some(found) if found.payload == payload.as_bytes() => Ok(()),
-        _ => Err("fail outbox row missing".to_string()),
+        Some(found) if found.payload == payload.as_bytes() => {}
+        _ => return Err("fail outbox row missing".to_string()),
     }
+    let mut worker = yomi_outbox::OutboxWorker::with_defaults();
+    let mut edge =
+        yomi_outbox::open_edge(&store).map_err(|err| format!("fail open edge {err:?}"))?;
+    store
+        .write_tx(|tx| {
+            let claimed = worker
+                .claim_next(tx, 11, true)?
+                .ok_or(yomi_storage::StorageError::Constraint)?;
+            worker.park_waiting_remote(tx, seq, claimed.2, dep)?;
+            Ok(())
+        })
+        .map_err(|err| format!("fail outbox wait {err:?}"))?;
+    let parked = store
+        .read_tx(|rx| rx.outbox_state(seq))
+        .map_err(|err| format!("fail outbox parked {err:?}"))?
+        .ok_or_else(|| "fail outbox parked missing".to_string())?;
+    if parked.status != 2 || parked.waiting_local != Some(8) || parked.attempts != 0 {
+        return Err("fail outbox not waiting".to_string());
+    }
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.bind_ack::<ProbeCodec>(
+            dep.kind,
+            yomi_id::LocalId::<()>::from_raw(8),
+            &80i64.to_le_bytes(),
+            |id, _| id,
+        )?;
+        Ok(())
+    })
+    .map_err(|err| format!("fail outbox bind {err:?}"))?;
+    let woken = store
+        .read_tx(|rx| rx.outbox_state(seq))
+        .map_err(|err| format!("fail outbox woken {err:?}"))?
+        .ok_or_else(|| "fail outbox woken missing".to_string())?;
+    if woken.status != 0 || !woken.claimable || woken.attempts != 0 {
+        return Err("fail outbox wake".to_string());
+    }
+    let _ = store.quiesce(5_000);
+    Ok(())
 }
 
 async fn bench_line() -> Result<String, String> {

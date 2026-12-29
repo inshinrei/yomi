@@ -2,7 +2,7 @@ use alloc::string::String;
 
 use crate::plan::Migration;
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
 
 pub const ID_MAP_SQL: &str = "\
@@ -93,7 +93,34 @@ pub const OUTBOX_CLAIM_SQL_V4: &str = concat!(
     "BEGIN SELECT RAISE(ABORT, 'outbox claimable'); END;\n",
 );
 
-pub static ID_MIGRATIONS: [Migration; 4] = [
+/// v5 keeps every v4 row and persists collapse aliases so a dropped local
+/// still resolves after restart or alias-ring eviction.
+pub const ID_ALIAS_SQL_V5: &str = "\
+CREATE TABLE id_alias (
+    kind INTEGER NOT NULL CHECK (kind >= 0 AND kind <= 65535),
+    dropped INTEGER NOT NULL,
+    winner INTEGER NOT NULL,
+    ord INTEGER NOT NULL,
+    PRIMARY KEY (kind, dropped),
+    CHECK (dropped != winner)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX id_alias_winner ON id_alias (kind, winner);
+CREATE INDEX id_alias_ord ON id_alias (ord);
+CREATE TABLE id_high_water (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    high INTEGER NOT NULL CHECK (high >= 0),
+    alias_ord INTEGER NOT NULL CHECK (alias_ord >= 0)
+) STRICT;
+INSERT INTO id_high_water (id, high, alias_ord) VALUES (1, 0, 0);
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(local) FROM id_map), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(parent_local) FROM id_map), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(local) FROM entity), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(target_local) FROM outbox), 0));
+UPDATE id_high_water SET high = max(high, coalesce((SELECT max(waiting_local) FROM outbox), 0));
+CREATE INDEX id_map_parent ON id_map (parent_kind, parent_local) WHERE shape = 3;
+";
+
+pub static ID_MIGRATIONS: [Migration; 5] = [
     Migration {
         version: 1,
         sql: ID_MAP_SQL,
@@ -109,6 +136,10 @@ pub static ID_MIGRATIONS: [Migration; 4] = [
     Migration {
         version: 4,
         sql: OUTBOX_CLAIM_SQL_V4,
+    },
+    Migration {
+        version: 5,
+        sql: ID_ALIAS_SQL_V5,
     },
 ];
 
@@ -174,6 +205,58 @@ INSERT INTO id_map (
 
 pub const DELETE_ID_SQL: &str = "DELETE FROM id_map WHERE kind = ?1 AND local = ?2";
 
+pub const INSERT_ALIAS_SQL: &str = "\
+INSERT INTO id_alias (kind, dropped, winner, ord) VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT(kind, dropped) DO UPDATE SET winner = excluded.winner";
+
+pub const SELECT_ALIAS_SQL: &str = "\
+SELECT winner FROM id_alias WHERE kind = ?1 AND dropped = ?2";
+
+pub const RETARGET_ALIAS_SQL: &str = "\
+UPDATE id_alias INDEXED BY id_alias_winner SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
+
+/// Alias rows kept after collapse. Eviction deletes unpinned excess by `ord`.
+pub const ALIAS_RETENTION: u64 = 1_024;
+
+pub const LIST_ALIAS_SQL: &str = "SELECT kind, dropped FROM id_alias ORDER BY ord ASC";
+
+pub const ID_HIGH_WATER_SQL: &str = "SELECT high FROM id_high_water WHERE id = 1";
+
+pub const NOTE_HIGH_WATER_SQL: &str = "\
+UPDATE id_high_water SET high = max(high, ?1) WHERE id = 1";
+
+pub const NEXT_ALIAS_ORD_SQL: &str = "\
+UPDATE id_high_water SET alias_ord = alias_ord + 1 WHERE id = 1 RETURNING alias_ord";
+
+pub const COUNT_ALIAS_SQL: &str = "SELECT count(*) FROM id_alias";
+
+pub const PRUNE_ALIAS_SQL: &str = "DELETE FROM id_alias WHERE kind = ?1 AND dropped = ?2";
+
+pub const SCOPED_CHILDREN_SQL: &str = "\
+SELECT kind, local, remote_int FROM id_map
+WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
+
+pub const REWRITE_WAITING_SQL: &str = "\
+UPDATE outbox SET waiting_local = ?3
+WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
+
+/// Never-claimed rows may change `target_local`. Claimed rows keep reqId.
+pub const REWRITE_ROW_TARGET_SQL: &str = "\
+UPDATE outbox SET target_local = ?2
+WHERE seq_id = ?1 AND lease_gen = 0 AND attempts = 0 AND status IN (0, 2)";
+
+pub const LIVE_OUTBOX_SQL: &str = "\
+SELECT seq_id, payload, target_kind, target_local, lease_gen, attempts, status
+FROM outbox";
+
+pub const PIN_OUTBOX_SQL: &str = "\
+SELECT payload, target_kind, target_local, waiting_kind, waiting_local
+FROM outbox WHERE status != 3";
+
+pub const OUTBOX_PAYLOAD_SQL: &str = "SELECT payload FROM outbox";
+
+pub const WRITE_PAYLOAD_SQL: &str = "UPDATE outbox SET payload = ?2 WHERE seq_id = ?1";
+
 pub const UPSERT_ENTITY_SQL: &str = "\
 INSERT INTO entity (kind, local, bytes) VALUES (?1, ?2, ?3)
 ON CONFLICT(kind, local) DO UPDATE SET bytes = excluded.bytes";
@@ -237,6 +320,33 @@ UPDATE outbox SET
     lease_until_ms = 0,
     failed_at_ms = ?6
 WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?7";
+
+pub const OUTBOX_PARK_SQL: &str = "\
+UPDATE outbox SET
+    status = 2,
+    claimable = 0,
+    lease_until_ms = 0,
+    waiting_kind = ?2,
+    waiting_local = ?3
+WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?4";
+
+pub const OUTBOX_REQUEUE_SQL: &str = "\
+UPDATE outbox SET
+    status = 0,
+    claimable = 1,
+    lease_until_ms = 0,
+    waiting_kind = NULL,
+    waiting_local = NULL
+WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?2";
+
+pub const OUTBOX_WAKE_SQL: &str = "\
+UPDATE outbox SET
+    status = 0,
+    claimable = 1,
+    lease_until_ms = 0,
+    waiting_kind = NULL,
+    waiting_local = NULL
+WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
 
 pub const OUTBOX_AGE_SQL: &str = "\
 DELETE FROM outbox WHERE status = 3 AND failed_at_ms <= ?1";

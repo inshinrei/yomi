@@ -73,6 +73,14 @@ pub fn take_u64(value: i64) -> u64 {
     value as u64
 }
 
+pub fn take_u16(value: i64) -> Result<u16, crate::StorageError> {
+    u16::try_from(value).map_err(|_| crate::StorageError::Corrupt)
+}
+
+pub fn take_u8(value: i64) -> Result<u8, crate::StorageError> {
+    u8::try_from(value).map_err(|_| crate::StorageError::Corrupt)
+}
+
 fn canonical(
     shape: RemoteShape,
     parent_kind: u16,

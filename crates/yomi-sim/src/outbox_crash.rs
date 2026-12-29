@@ -2,6 +2,8 @@ use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{IdRow, OutboxInsert, OutboxRow, RemoteKey, StorageError, StorageTx};
 
+use std::vec::Vec;
+
 /// Crash points on the optimistic-row + outbox `write_tx` path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommitCrash {
@@ -96,6 +98,56 @@ impl yomi_storage::IdWrite for MemTxStore {
     fn id_by_remote(&mut self, _key: &RemoteKey) -> Result<Option<u64>, StorageError> {
         Ok(None)
     }
+
+    fn insert_alias(
+        &mut self,
+        _kind: u16,
+        _dropped: u64,
+        _winner: u64,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn alias_winner(&mut self, _kind: u16, _dropped: u64) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+
+    fn retarget_alias(&mut self, _kind: u16, _from: u64, _to: u64) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn id_high_water(&mut self) -> Result<u64, StorageError> {
+        Ok(0)
+    }
+
+    fn alias_count(&mut self) -> Result<u64, StorageError> {
+        Ok(0)
+    }
+
+    fn note_local(&mut self, _local: u64) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn scoped_children(
+        &mut self,
+        _parent_kind: u16,
+        _parent_local: u64,
+    ) -> Result<Vec<(u16, u64, i64)>, StorageError> {
+        Ok(Vec::new())
+    }
+
+    fn rewrite_outbox_local(
+        &mut self,
+        _kind: u16,
+        _dropped: u64,
+        _winner: u64,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn evict_alias(&mut self) -> Result<(), StorageError> {
+        Ok(())
+    }
 }
 
 impl StorageTx for MemTxStore {
@@ -162,6 +214,21 @@ impl StorageTx for MemTxStore {
         _now_ms: u64,
         _max_age_ms: u64,
         _max_rows: usize,
+    ) -> Result<usize, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn park_outbox(
+        &mut self,
+        _park: &yomi_storage::OutboxPark,
+    ) -> Result<yomi_storage::LeaseWrite, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn wake_outbox(
+        &mut self,
+        _waiting_kind: u16,
+        _waiting_local: u64,
     ) -> Result<usize, StorageError> {
         Err(StorageError::Constraint)
     }

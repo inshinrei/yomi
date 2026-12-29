@@ -5,6 +5,8 @@ mod outbox;
 mod preflight;
 mod rows;
 mod sql;
+mod sql_rewrite;
+mod sql_tx;
 mod store;
 mod version;
 
@@ -45,3 +47,6 @@ mod tests_cipher;
 
 #[cfg(test)]
 mod tests_outbox;
+
+#[cfg(test)]
+mod tests_outbox_wait;

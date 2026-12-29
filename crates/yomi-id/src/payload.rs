@@ -67,6 +67,58 @@ impl LocalPayload {
         let body: PayloadBody = postcard::from_bytes(bytes).map_err(|_| CodecError::Decode)?;
         Ok((body.op_kind, body.target, body.keys))
     }
+
+    /// Walk payload keys without building a key vector.
+    pub fn walk(
+        bytes: &[u8],
+        mut visit: impl FnMut(EntityKey),
+    ) -> Result<(u16, EntityKey), CodecError> {
+        if bytes.len() > PAYLOAD_CAP {
+            return Err(CodecError::Decode);
+        }
+        let mut at = 0usize;
+        let op_kind =
+            u16::try_from(read_varint(bytes, &mut at)?).map_err(|_| CodecError::Decode)?;
+        let target = read_key(bytes, &mut at)?;
+        let count = read_varint(bytes, &mut at)?;
+        let mut seen = 0u64;
+        while seen < count {
+            visit(read_key(bytes, &mut at)?);
+            seen += 1;
+        }
+        if at != bytes.len() {
+            return Err(CodecError::Decode);
+        }
+        Ok((op_kind, target))
+    }
+}
+
+fn read_key(bytes: &[u8], at: &mut usize) -> Result<EntityKey, CodecError> {
+    let kind = u16::try_from(read_varint(bytes, at)?).map_err(|_| CodecError::Decode)?;
+    let local_raw = read_varint(bytes, at)?;
+    Ok(EntityKey {
+        kind: EntityKind(kind),
+        local_raw,
+    })
+}
+
+fn read_varint(bytes: &[u8], at: &mut usize) -> Result<u64, CodecError> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let Some(&byte) = bytes.get(*at) else {
+            return Err(CodecError::Decode);
+        };
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+        shift = shift.saturating_add(7);
+        if shift >= 64 {
+            return Err(CodecError::Decode);
+        }
+    }
 }
 
 impl Serialize for EntityKind {

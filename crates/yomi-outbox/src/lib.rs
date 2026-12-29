@@ -4,12 +4,16 @@
 extern crate alloc;
 
 mod backoff;
+mod drive;
 mod meta;
+mod waits;
 mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
+pub use drive::{EdgeBody, edge_commit, open_edge};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
-pub use worker::{LeaseOutcome, OutboxWorker, failure_decision};
+pub use waits::OutboxWaits;
+pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};
@@ -62,14 +66,77 @@ impl OutboxWorker {
         now_ms: u64,
     ) -> Result<u64, StorageError> {
         Self::check_enqueue(target, op_kind, payload)?;
+        let aliases = tx.alias_count()?;
+        let mut high = target.local_raw;
+        Payload::walk(payload.as_bytes(), |key| {
+            high = high.max(key.local_raw);
+        })
+        .map_err(|_| StorageError::Constraint)?;
+        tx.note_local(high)?;
+        if aliases == 0 {
+            return tx.insert_outbox(&OutboxInsert {
+                target_kind: target.kind.0,
+                target_local: target.local_raw,
+                op_kind,
+                payload: payload.as_bytes(),
+                now_ms,
+            });
+        }
+        let canon_target = canonical_key(tx, target)?;
+        let mut changed = canon_target != target;
+        let mut walk_err = None;
+        Payload::walk(payload.as_bytes(), |key| match canonical_key(tx, key) {
+            Ok(canon) if canon != key => changed = true,
+            Ok(_) => {}
+            Err(err) => walk_err = Some(err),
+        })
+        .map_err(|_| StorageError::Constraint)?;
+        if let Some(err) = walk_err {
+            return Err(err);
+        }
+        if !changed {
+            return tx.insert_outbox(&OutboxInsert {
+                target_kind: canon_target.kind.0,
+                target_local: canon_target.local_raw,
+                op_kind,
+                payload: payload.as_bytes(),
+                now_ms,
+            });
+        }
+        let mut canon = alloc::vec::Vec::new();
+        Payload::walk(payload.as_bytes(), |key| {
+            canon.push(key);
+        })
+        .map_err(|_| StorageError::Constraint)?;
+        let mut next = alloc::vec::Vec::with_capacity(canon.len());
+        for key in canon {
+            next.push(canonical_key(tx, key)?);
+        }
+        let (store_target, bytes) = match Payload::encode(op_kind, canon_target, &next) {
+            Ok(rewritten) => (canon_target, rewritten.as_bytes().to_vec()),
+            Err(_) => (target, payload.as_bytes().to_vec()),
+        };
         tx.insert_outbox(&OutboxInsert {
-            target_kind: target.kind.0,
-            target_local: target.local_raw,
+            target_kind: store_target.kind.0,
+            target_local: store_target.local_raw,
             op_kind,
-            payload: payload.as_bytes(),
+            payload: &bytes,
             now_ms,
         })
     }
+}
+
+fn canonical_key(tx: &mut dyn StorageTx, key: EntityKey) -> Result<EntityKey, StorageError> {
+    let Some(winner) = tx.alias_winner(key.kind.0, key.local_raw)? else {
+        return Ok(key);
+    };
+    if tx.alias_winner(key.kind.0, winner)?.is_some() {
+        return Err(StorageError::Constraint);
+    }
+    Ok(EntityKey {
+        kind: key.kind,
+        local_raw: winner,
+    })
 }
 
 const _: () = {
@@ -87,6 +154,8 @@ const _: () = {
     assert!(core::mem::align_of::<OutboxWorker>() == 8);
     assert!(core::mem::size_of::<LeaseOutcome>() == 1);
     assert!(core::mem::align_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 40);
+    assert!(core::mem::align_of::<yomi_storage::OutboxPark>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -97,6 +166,8 @@ const _: () = {
     assert!(core::mem::align_of::<OutboxWorker>() == 8);
     assert!(core::mem::size_of::<LeaseOutcome>() == 1);
     assert!(core::mem::align_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 40);
+    assert!(core::mem::align_of::<yomi_storage::OutboxPark>() == 8);
 };
 
 #[cfg(test)]
@@ -145,19 +216,27 @@ mod tests {
     }
 
     #[test]
-    fn set_waiting_on_rejects_leased_and_failed() {
-        for status in [OutboxStatus::Leased, OutboxStatus::Failed] {
-            let mut meta = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
-            meta.force_status(status);
-            assert_eq!(
-                meta.set_waiting_on(Some(key(2, 8))),
-                Err(super::WaitingError::Status)
-            );
-            assert_eq!(meta.status(), status);
-            assert_eq!(meta.waiting_on(), None);
-            assert_eq!(meta.set_waiting_on(None), Err(super::WaitingError::Status));
-            assert_eq!(meta.status(), status);
-        }
+    fn set_waiting_on_parks_a_lease_and_rejects_failed() {
+        let mut leased = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+        leased.force_status(OutboxStatus::Leased);
+        leased.set_waiting_on(Some(key(2, 8))).unwrap();
+        assert_eq!(leased.status(), OutboxStatus::WaitingRemote);
+        assert_eq!(leased.waiting_on(), Some(key(2, 8)));
+        assert_eq!(leased.lease_until_ms(), 0);
+
+        let mut failed = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+        failed.force_status(OutboxStatus::Failed);
+        assert_eq!(
+            failed.set_waiting_on(Some(key(2, 8))),
+            Err(super::WaitingError::Status)
+        );
+        assert_eq!(failed.status(), OutboxStatus::Failed);
+        assert_eq!(failed.waiting_on(), None);
+        assert_eq!(
+            failed.set_waiting_on(None),
+            Err(super::WaitingError::Status)
+        );
+        assert_eq!(failed.status(), OutboxStatus::Failed);
     }
 
     #[test]

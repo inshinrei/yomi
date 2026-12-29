@@ -62,6 +62,66 @@ fn encrypted_v3_enqueue_round_trips() {
 }
 
 #[test]
+fn encrypted_park_and_wake_round_trip() {
+    let path = scratch("outbox-wait");
+    let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    let seq = store
+        .write_tx(|tx| {
+            tx.insert_outbox(&yomi_storage::OutboxInsert {
+                target_kind: 2,
+                target_local: 3,
+                op_kind: 2,
+                payload: b"m",
+                now_ms: 11,
+            })
+        })
+        .unwrap();
+    let mut worker = yomi_outbox::OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let claimed = worker.claim_next(tx, 11, true)?.unwrap();
+            worker.park_waiting_remote(
+                tx,
+                seq,
+                claimed.2,
+                yomi_id::EntityKey {
+                    kind: yomi_id::EntityKind(1),
+                    local_raw: 9,
+                },
+            )?;
+            tx.insert_id(&yomi_storage::IdRow {
+                kind: 1,
+                local: 9,
+                shape: yomi_storage::RemoteShape::Int64,
+                parent_kind: 0,
+                parent_local: 0,
+                remote_int: 90,
+                remote_text: String::new(),
+            })?;
+            worker.on_remote_bound(
+                tx,
+                yomi_id::EntityKey {
+                    kind: yomi_id::EntityKind(1),
+                    local_raw: 9,
+                },
+                12,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    store.quiesce(1_000).unwrap();
+    let store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();
+    let state = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
+    assert_eq!(state.status, 0);
+    assert!(state.claimable);
+    assert_eq!(state.attempts, 0);
+    assert_eq!(state.waiting_kind, None);
+}
+
+#[test]
 fn right_key_reads_committed_rows() {
     let path = scratch("right");
     let mut store = NativeStore::open_with_key(&path, SCHEMA_VERSION, Some(&KEY)).unwrap();

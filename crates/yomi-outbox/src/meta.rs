@@ -144,11 +144,13 @@ impl OutboxEntryMeta {
             Some(key) => {
                 if self.status != OutboxStatus::Pending
                     && self.status != OutboxStatus::WaitingRemote
+                    && self.status != OutboxStatus::Leased
                 {
                     return Err(WaitingError::Status);
                 }
                 self.waiting_kind = key.kind.0;
                 self.waiting_local = key.local_raw;
+                self.lease_until_ms = 0;
                 self.status = OutboxStatus::WaitingRemote;
                 Ok(())
             }

@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 smallvec = { version = "=1.16.7", default-features = false }
 yomi-core = { path = "../yomi-core" }
-yomi-id = { path = "../yomi-id" }
+yomi-id = { path = "../yomi-id", features = ["test-harness"] }
 yomi-outbox = { path = "../yomi-outbox" }
 yomi-prim = { path = "../yomi-prim" }
 yomi-storage = { path = "../yomi-storage" }

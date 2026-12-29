@@ -1,8 +1,9 @@
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use yomi_storage::{
     COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL,
-    OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECOVER_SQL,
-    OUTBOX_STATE_SQL, OutboxClaim, OutboxFail, OutboxState, StorageError, put_u64, take_u64,
+    OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL, OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL,
+    OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL, OUTBOX_WAKE_SQL, OutboxClaim,
+    OutboxFail, OutboxPark, OutboxState, StorageError, put_u64, take_u64,
 };
 
 use crate::sql::{map_err, map_row_err};
@@ -15,6 +16,9 @@ pub(crate) struct OutboxWrite<'conn> {
     lease: CachedStatement<'conn>,
     state: CachedStatement<'conn>,
     fail: CachedStatement<'conn>,
+    park: CachedStatement<'conn>,
+    requeue: CachedStatement<'conn>,
+    wake: CachedStatement<'conn>,
     age: CachedStatement<'conn>,
     failed_count: CachedStatement<'conn>,
     evict: CachedStatement<'conn>,
@@ -34,6 +38,9 @@ impl<'conn> OutboxWrite<'conn> {
             lease: conn.prepare_cached(OUTBOX_LEASE_SQL).map_err(map_err)?,
             state: conn.prepare_cached(OUTBOX_STATE_SQL).map_err(map_err)?,
             fail: conn.prepare_cached(OUTBOX_FAIL_SQL).map_err(map_err)?,
+            park: conn.prepare_cached(OUTBOX_PARK_SQL).map_err(map_err)?,
+            requeue: conn.prepare_cached(OUTBOX_REQUEUE_SQL).map_err(map_err)?,
+            wake: conn.prepare_cached(OUTBOX_WAKE_SQL).map_err(map_err)?,
             age: conn.prepare_cached(OUTBOX_AGE_SQL).map_err(map_err)?,
             failed_count: conn.prepare_cached(COUNT_FAILED_SQL).map_err(map_err)?,
             evict: conn.prepare_cached(OUTBOX_EVICT_SQL).map_err(map_err)?,
@@ -123,6 +130,40 @@ impl<'conn> OutboxWrite<'conn> {
         } else {
             Ok(LeaseWrite::Stale)
         }
+    }
+
+    pub(crate) fn park(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError> {
+        let changed = match (park.waiting_kind, park.waiting_local) {
+            (Some(kind), Some(local)) => self
+                .park
+                .execute(params![
+                    put_u64(park.seq_id),
+                    i64::from(kind),
+                    put_u64(local),
+                    put_u64(park.lease_gen),
+                ])
+                .map_err(map_err)?,
+            (None, None) => self
+                .requeue
+                .execute(params![put_u64(park.seq_id), put_u64(park.lease_gen)])
+                .map_err(map_err)?,
+            _ => return Err(StorageError::Constraint),
+        };
+        if changed == 1 {
+            Ok(LeaseWrite::Applied)
+        } else {
+            Ok(LeaseWrite::Stale)
+        }
+    }
+
+    pub(crate) fn wake(
+        &mut self,
+        waiting_kind: u16,
+        waiting_local: u64,
+    ) -> Result<usize, StorageError> {
+        self.wake
+            .execute(params![i64::from(waiting_kind), put_u64(waiting_local)])
+            .map_err(map_err)
     }
 
     pub(crate) fn prune(

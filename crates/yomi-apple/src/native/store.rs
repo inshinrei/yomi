@@ -65,10 +65,10 @@ impl NativeStore {
 
     /// `BEGIN IMMEDIATE`, run `body`, then [`crash_close`] without `COMMIT`.
     #[cfg(feature = "crash-harness")]
-    pub fn crash_before_commit(
+    pub fn crash_before_commit<R>(
         &mut self,
-        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
+        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<R, StorageError>,
+    ) -> Result<R, StorageError> {
         let result = {
             let Some(conn) = self.conn.as_ref() else {
                 return Err(StorageError::Closed);
@@ -78,7 +78,13 @@ impl NativeStore {
             body(&mut writer)
         };
         let closed = self.crash_close();
-        result.and(closed)
+        match result {
+            Err(err) => Err(err),
+            Ok(value) => {
+                closed?;
+                Ok(value)
+            }
+        }
     }
 
     pub fn blobs<'a, H: yomi_storage::BlobHostHook>(
@@ -123,7 +129,9 @@ impl StoragePort for NativeStore {
         };
         in_tx(conn, BEGIN_IMMEDIATE, || {
             let mut writer = Writer::prepare(conn)?;
-            body(&mut writer)
+            let result = body(&mut writer)?;
+            writer.flush_high()?;
+            Ok(result)
         })
     }
 
@@ -182,10 +190,33 @@ fn map_plan(err: PlanError) -> StorageError {
     }
 }
 
+fn backfill_payload_high(conn: &Connection) -> Result<(), StorageError> {
+    let mut stmt = conn
+        .prepare(yomi_storage::OUTBOX_PAYLOAD_SQL)
+        .map_err(map_err)?;
+    let mut rows = stmt.query([]).map_err(map_err)?;
+    let mut high = 0u64;
+    while let Some(row) = rows.next().map_err(map_err)? {
+        let payload: Vec<u8> = row.get(0).map_err(map_err)?;
+        high = high.max(yomi_storage::payload_high(&payload)?);
+    }
+    drop(rows);
+    drop(stmt);
+    conn.execute(
+        yomi_storage::NOTE_HIGH_WATER_SQL,
+        rusqlite::params![yomi_storage::put_u64(high)],
+    )
+    .map_err(map_err)?;
+    Ok(())
+}
+
 fn apply_step(conn: &Connection, step: &Migration) -> Result<(), StorageError> {
     let version = pragma_assign("user_version", u64::from(step.version));
     in_tx(conn, BEGIN_IMMEDIATE, || {
         conn.execute_batch(step.sql).map_err(map_err)?;
+        if step.version == 5 {
+            backfill_payload_high(conn)?;
+        }
         conn.execute_batch(&version).map_err(map_err)?;
         Ok(())
     })

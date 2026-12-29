@@ -4,6 +4,8 @@ mod outbox_crash;
 mod outbox_lease;
 #[cfg(test)]
 mod outbox_mem;
+#[cfg(test)]
+mod outbox_mem_port;
 mod replay;
 mod rng;
 mod sim;
@@ -35,3 +37,9 @@ mod outbox_sqlite;
 
 #[cfg(test)]
 mod outbox_lease_sqlite;
+
+#[cfg(test)]
+mod outbox_wait;
+
+#[cfg(test)]
+mod outbox_wait_sqlite;

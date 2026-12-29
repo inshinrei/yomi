@@ -674,6 +674,7 @@ dependencies = [
 name = "yomi-storage"
 version = "0.0.0"
 dependencies = [
+ "yomi-id",
  "yomi-prim",
 ]
 

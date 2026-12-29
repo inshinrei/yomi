@@ -2,8 +2,9 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, LeaseWrite, OutboxClaim, OutboxFail,
-    OutboxInsert, OutboxRow, OutboxState, RemoteKey, StorageError, StorageTx, StoreRead,
+    COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
+    IdRow, IdWrite, NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OutboxRow, OutboxState,
+    RETARGET_ALIAS_SQL, RemoteKey, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL, StorageError, StoreRead,
     USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
 };
 
@@ -163,6 +164,14 @@ impl IdRead for Reader<'_> {
         let mut stmt = self.remote.try_borrow_mut().map_err(|_| StorageError::Io)?;
         fetch_remote(&mut stmt, key)
     }
+
+    fn alias_winner(&self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
+        fetch_alias(self.conn, kind, dropped)
+    }
+
+    fn id_high_water(&self) -> Result<u64, StorageError> {
+        fetch_high_water(self.conn)
+    }
 }
 
 impl StoreRead for Reader<'_> {
@@ -195,6 +204,14 @@ pub(crate) struct Writer<'conn> {
     delete: CachedStatement<'conn>,
     domain: Option<DomainWrite<'conn>>,
     outbox: Option<OutboxWrite<'conn>>,
+    mark: HighMark,
+}
+
+#[derive(Clone, Copy)]
+enum HighMark {
+    Cold,
+    Skip,
+    Live { high: u64, pending: u64 },
 }
 
 impl<'conn> Writer<'conn> {
@@ -207,10 +224,55 @@ impl<'conn> Writer<'conn> {
             delete: conn.prepare_cached(DELETE_ID_SQL).map_err(map_err)?,
             domain: None,
             outbox: None,
+            mark: HighMark::Cold,
         })
     }
 
-    fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
+    fn load_mark(&mut self) -> Result<(), StorageError> {
+        if !matches!(self.mark, HighMark::Cold) {
+            return Ok(());
+        }
+        match self.conn.prepare_cached(ID_HIGH_WATER_SQL) {
+            Ok(mut stmt) => {
+                let found: i64 = stmt.query_row([], |row| row.get(0)).map_err(map_row_err)?;
+                let high = take_u64(found);
+                self.mark = HighMark::Live {
+                    high,
+                    pending: high,
+                };
+                Ok(())
+            }
+            Err(err) => {
+                if read_user_version(self.conn)? < 5 {
+                    self.mark = HighMark::Skip;
+                    Ok(())
+                } else {
+                    Err(map_err(err))
+                }
+            }
+        }
+    }
+
+    pub(crate) fn flush_high(&mut self) -> Result<(), StorageError> {
+        let HighMark::Live { high, pending } = self.mark else {
+            return Ok(());
+        };
+        if pending <= high {
+            return Ok(());
+        }
+        self.conn
+            .prepare_cached(NOTE_HIGH_WATER_SQL)
+            .map_err(map_err)?
+            .execute(params![put_u64(pending)])
+            .map_err(map_err)?;
+        self.mark = HighMark::Live {
+            high: pending,
+            pending,
+        };
+        Ok(())
+    }
+
+    pub(crate) fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
         if self.domain.is_none() {
             self.domain = Some(DomainWrite::prepare(self.conn)?);
         }
@@ -220,7 +282,7 @@ impl<'conn> Writer<'conn> {
         }
     }
 
-    fn outbox_ops(&mut self) -> Result<&mut OutboxWrite<'conn>, StorageError> {
+    pub(crate) fn outbox_ops(&mut self) -> Result<&mut OutboxWrite<'conn>, StorageError> {
         if self.outbox.is_none() {
             self.outbox = Some(OutboxWrite::prepare(self.conn)?);
         }
@@ -245,6 +307,10 @@ impl IdWrite for Writer<'_> {
                 row.remote_text.as_str(),
             ])
             .map_err(map_err)?;
+        self.note_local(row.local)?;
+        if row.parent_local != 0 {
+            self.note_local(row.parent_local)?;
+        }
         Ok(())
     }
 
@@ -263,47 +329,125 @@ impl IdWrite for Writer<'_> {
     fn id_by_remote(&mut self, key: &RemoteKey) -> Result<Option<u64>, StorageError> {
         fetch_remote(&mut self.remote, key)
     }
+
+    fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
+        if dropped == winner {
+            return Err(StorageError::Constraint);
+        }
+        let ord: i64 = self
+            .conn
+            .query_row(NEXT_ALIAS_ORD_SQL, [], |row| row.get(0))
+            .map_err(map_err)?;
+        self.conn
+            .prepare_cached(INSERT_ALIAS_SQL)
+            .map_err(map_err)?
+            .execute(params![
+                i64::from(kind),
+                put_u64(dropped),
+                put_u64(winner),
+                ord
+            ])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
+        fetch_alias(self.conn, kind, dropped)
+    }
+
+    fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError> {
+        self.conn
+            .prepare_cached(RETARGET_ALIAS_SQL)
+            .map_err(map_err)?
+            .execute(params![i64::from(kind), put_u64(from), put_u64(to)])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn id_high_water(&mut self) -> Result<u64, StorageError> {
+        self.load_mark()?;
+        match self.mark {
+            HighMark::Live { high, pending } => Ok(high.max(pending)),
+            HighMark::Cold | HighMark::Skip => Ok(0),
+        }
+    }
+
+    fn alias_count(&mut self) -> Result<u64, StorageError> {
+        fetch_alias_count(self.conn)
+    }
+
+    fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
+        self.load_mark()?;
+        if let HighMark::Live { high, pending } = self.mark
+            && local > pending
+        {
+            self.mark = HighMark::Live {
+                high,
+                pending: local,
+            };
+        }
+        Ok(())
+    }
+
+    fn scoped_children(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<Vec<(u16, u64, i64)>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(SCOPED_CHILDREN_SQL)
+            .map_err(map_err)?;
+        let mut rows = stmt
+            .query(params![i64::from(parent_kind), put_u64(parent_local)])
+            .map_err(map_err)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(map_err)? {
+            let kind: i64 = row.get(0).map_err(map_row_err)?;
+            let local: i64 = row.get(1).map_err(map_row_err)?;
+            let id: i64 = row.get(2).map_err(map_row_err)?;
+            out.push((yomi_storage::take_u16(kind)?, take_u64(local), id));
+        }
+        Ok(out)
+    }
+
+    fn rewrite_outbox_local(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        super::sql_rewrite::rewrite_live(self.conn, kind, dropped, winner)
+    }
+
+    fn evict_alias(&mut self) -> Result<(), StorageError> {
+        super::sql_rewrite::evict_excess(self.conn)
+    }
 }
 
-impl StorageTx for Writer<'_> {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
-        self.domain()?.put_entity(kind, local, bytes)
-    }
+fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
+    let found: i64 = conn
+        .prepare_cached(ID_HIGH_WATER_SQL)
+        .map_err(map_err)?
+        .query_row([], |row| row.get(0))
+        .map_err(map_row_err)?;
+    Ok(take_u64(found))
+}
 
-    fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
-        self.domain()?.entity_bytes(kind, local)
-    }
+pub(crate) fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
+    let found: i64 = conn
+        .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
+        .map_err(map_row_err)?;
+    Ok(take_u64(found))
+}
 
-    fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
-        self.domain()?.insert_outbox(row)
-    }
-
-    fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
-        self.domain()?.outbox_row(seq_id)
-    }
-
-    fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
-        self.outbox_ops()?.state(seq_id)
-    }
-
-    fn claim_outbox(
-        &mut self,
-        now_ms: u64,
-        lease_ms: u64,
-    ) -> Result<Option<OutboxClaim>, StorageError> {
-        self.outbox_ops()?.claim(now_ms, lease_ms)
-    }
-
-    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
-        self.outbox_ops()?.fail(fail)
-    }
-
-    fn prune_outbox_dead_letter(
-        &mut self,
-        now_ms: u64,
-        max_age_ms: u64,
-        max_rows: usize,
-    ) -> Result<usize, StorageError> {
-        self.outbox_ops()?.prune(now_ms, max_age_ms, max_rows)
-    }
+fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
+    conn.prepare_cached(SELECT_ALIAS_SQL)
+        .map_err(map_err)?
+        .query_row(params![i64::from(kind), put_u64(dropped)], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(map_row_err)
+        .map(|found| found.map(take_u64))
 }

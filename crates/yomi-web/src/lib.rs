@@ -17,6 +17,10 @@ mod rows;
 #[cfg(target_arch = "wasm32")]
 mod sql;
 #[cfg(target_arch = "wasm32")]
+mod sql_high;
+#[cfg(target_arch = "wasm32")]
+mod sql_rewrite;
+#[cfg(target_arch = "wasm32")]
 mod store;
 
 pub use choice::{

@@ -126,6 +126,17 @@ impl IdMap {
         LocalId::from_raw(self.mint_raw())
     }
 
+    pub fn next_local(&self) -> u64 {
+        self.next_local
+    }
+
+    /// Raise the issued high-water so persisted locals are not reissued.
+    pub fn restore_high_water(&mut self, _cap: &CodecCap, high: u64) {
+        if high >= self.next_local {
+            self.next_local = high.saturating_add(1);
+        }
+    }
+
     pub fn resolve_or_mint<T>(
         &mut self,
         _cap: &CodecCap,
@@ -263,7 +274,7 @@ impl IdMap {
         local
     }
 
-    fn issued(&self, raw: u64) -> bool {
+    pub(crate) fn issued(&self, raw: u64) -> bool {
         raw > 0 && raw < self.next_local
     }
 
@@ -279,7 +290,7 @@ impl IdMap {
             .store(true, Ordering::Relaxed);
     }
 
-    fn rebind(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
+    pub(crate) fn rebind(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
         self.forget_cold(kind, local, &remote);
         if let Some(index) = self.find_local(kind, local) {
             self.detach(index);

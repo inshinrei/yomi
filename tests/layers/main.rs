@@ -13,8 +13,10 @@ pub(crate) fn clean(hits: &[String]) {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
+#[cfg(unix)]
 struct Dir(std::path::PathBuf);
 
+#[cfg(unix)]
 impl Drop for Dir {
     #[allow(clippy::disallowed_methods)]
     fn drop(&mut self) {
@@ -301,6 +303,7 @@ fn include_str_and_include_bytes_outside_the_crate_fail() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 #[allow(clippy::disallowed_methods)]
 fn symlink_targets_outside_the_crate_fail() {

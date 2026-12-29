@@ -87,23 +87,23 @@ fn v3_outbox_rows_survive_the_claim_migration() {
             "INSERT INTO outbox (
                 target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
                 created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
-            ) VALUES (1, 7, NULL, NULL, 1, x'70', 11, 0, 11, 0, 0);
+            ) VALUES (1, 7, NULL, NULL, 1, x'01010700', 11, 0, 11, 0, 0);
             INSERT INTO outbox (
                 target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
                 created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
-            ) VALUES (1, 8, NULL, NULL, 1, x'70', 12, 0, 1012, 1, 0);
+            ) VALUES (1, 8, NULL, NULL, 1, x'01010800', 12, 0, 1012, 1, 0);
             INSERT INTO outbox (
                 target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
                 created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
-            ) VALUES (1, 9, NULL, NULL, 1, x'70', 13, 50, 13, 0, 1);
+            ) VALUES (1, 9, NULL, NULL, 1, x'01010900', 13, 50, 13, 0, 1);
             INSERT INTO outbox (
                 target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
                 created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
-            ) VALUES (1, 10, 1, 7, 1, x'70', 14, 0, 14, 0, 2);
+            ) VALUES (1, 10, 1, 7, 1, x'01010a00', 14, 0, 14, 0, 2);
             INSERT INTO outbox (
                 target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
                 created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
-            ) VALUES (1, 11, NULL, NULL, 1, x'70', 15, 0, 15, 5, 3);",
+            ) VALUES (1, 11, NULL, NULL, 1, x'01010b00', 15, 0, 15, 5, 3);",
         )
         .unwrap();
     }

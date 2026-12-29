@@ -1,5 +1,7 @@
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
-use yomi_outbox::{OutboxConfig, OutboxEntryMeta, OutboxWorker, failure_decision, retry_delay_ms};
+use yomi_outbox::{
+    OutboxConfig, OutboxEntryMeta, OutboxWorker, failure_decision, park_decision, retry_delay_ms,
+};
 use yomi_storage::OutboxState;
 
 use crate::alloc::NoAllocGuard;
@@ -44,6 +46,10 @@ fn backoff_and_failure_decision_allocate_nothing() {
         lease_gen: 1,
         failed_at_ms: 0,
     };
+    let target = EntityKey {
+        kind: EntityKind(1),
+        local_raw: 9,
+    };
     let guard = NoAllocGuard::new();
     for _ in 0..100 {
         assert_eq!(retry_delay_ms(cfg, 1, 0), 1_000);
@@ -55,6 +61,10 @@ fn backoff_and_failure_decision_allocate_nothing() {
         let offline = failure_decision(cfg, state, true, false, None, 11, 0);
         assert_eq!(offline.status, 0);
         assert_eq!(offline.attempts, 0);
+        let park = park_decision(1, 1, target, false);
+        assert_eq!(park.waiting_local, Some(9));
+        let requeue = park_decision(1, 1, target, true);
+        assert_eq!(requeue.waiting_kind, None);
     }
     drop(guard);
 }

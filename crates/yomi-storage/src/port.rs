@@ -7,6 +7,8 @@ use crate::row::{IdRow, RemoteKey};
 pub trait IdRead {
     fn id_by_local(&self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError>;
     fn id_by_remote(&self, key: &RemoteKey) -> Result<Option<u64>, StorageError>;
+    fn alias_winner(&self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError>;
+    fn id_high_water(&self) -> Result<u64, StorageError>;
 }
 
 pub trait IdWrite {
@@ -14,6 +16,24 @@ pub trait IdWrite {
     fn delete_id(&mut self, kind: u16, local: u64) -> Result<bool, StorageError>;
     fn id_by_local(&mut self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError>;
     fn id_by_remote(&mut self, key: &RemoteKey) -> Result<Option<u64>, StorageError>;
+    fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError>;
+    fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError>;
+    fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError>;
+    fn id_high_water(&mut self) -> Result<u64, StorageError>;
+    fn alias_count(&mut self) -> Result<u64, StorageError>;
+    fn note_local(&mut self, local: u64) -> Result<(), StorageError>;
+    fn scoped_children(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<alloc::vec::Vec<(u16, u64, i64)>, StorageError>;
+    fn rewrite_outbox_local(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError>;
+    fn evict_alias(&mut self) -> Result<(), StorageError>;
 }
 
 pub trait StoreRead: IdRead {
@@ -36,6 +56,9 @@ pub trait StorageTx: IdWrite {
         lease_ms: u64,
     ) -> Result<Option<OutboxClaim>, StorageError>;
     fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError>;
+    fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError>;
+    fn wake_outbox(&mut self, waiting_kind: u16, waiting_local: u64)
+    -> Result<usize, StorageError>;
     fn prune_outbox_dead_letter(
         &mut self,
         now_ms: u64,
@@ -102,6 +125,15 @@ pub struct OutboxFail {
     pub claimable: bool,
     pub lease_gen: u64,
     pub failed_at_ms: u64,
+}
+
+/// Lease-fenced park. `waiting_*` are `None` when the dependency is already bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxPark {
+    pub seq_id: u64,
+    pub lease_gen: u64,
+    pub waiting_kind: Option<u16>,
+    pub waiting_local: Option<u64>,
 }
 
 pub trait StoragePort {
