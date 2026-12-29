@@ -131,17 +131,6 @@ impl IdEdge {
 
     /// Drop uncommitted map mutations. `next_local` never falls below a handed-out local.
     pub(crate) fn abort(&mut self, high_water: u64) {
-        abort_memory(self, high_water);
-    }
-}
-
-/// Roll memory back after a failed driver transaction.
-pub fn abort_memory(edge: &mut IdEdge, high_water: u64) {
-    edge.abort_inner(high_water);
-}
-
-impl IdEdge {
-    fn abort_inner(&mut self, high_water: u64) {
         let keep = self
             .ids
             .next_local()

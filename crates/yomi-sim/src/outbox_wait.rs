@@ -52,7 +52,7 @@ fn persist_and_wake(
     now_ms: u64,
 ) -> usize {
     let mut edge = yomi_outbox::open_edge_tx(tx).unwrap();
-    yomi_outbox::edge_in_tx(worker, tx, &mut edge, now_ms, |body| {
+    yomi_outbox::edge_commit_tx(worker, tx, &mut edge, now_ms, |body| {
         body.bind_ack::<yomi_id::IntAckCodec>(
             EntityKind(row.kind),
             yomi_id::LocalId::<()>::from_raw(row.local),
@@ -73,7 +73,7 @@ fn persist_collapse(
     now_ms: u64,
 ) -> usize {
     let mut edge = yomi_outbox::open_edge_tx(tx).unwrap();
-    let outcome = yomi_outbox::edge_in_tx(worker, tx, &mut edge, now_ms, |body| {
+    let outcome = yomi_outbox::edge_commit_tx(worker, tx, &mut edge, now_ms, |body| {
         body.bind_ack::<yomi_id::IntAckCodec>(
             EntityKind(winner.kind),
             yomi_id::LocalId::<()>::from_raw(winner.local),

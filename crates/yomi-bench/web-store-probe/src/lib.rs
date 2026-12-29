@@ -189,19 +189,16 @@ async fn outbox_line() -> Result<(), String> {
     if parked.status != 2 || parked.waiting_local != Some(8) || parked.attempts != 0 {
         return Err("fail outbox not waiting".to_string());
     }
-    store
-        .write_tx(|tx| {
-            yomi_outbox::edge_in_tx(&mut worker, tx, &mut edge, 12, |body| {
-                body.bind_ack::<ProbeCodec>(
-                    dep.kind,
-                    yomi_id::LocalId::<()>::from_raw(8),
-                    &80i64.to_le_bytes(),
-                    |id, _| id,
-                )?;
-                Ok(())
-            })
-        })
-        .map_err(|err| format!("fail outbox bind {err:?}"))?;
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.bind_ack::<ProbeCodec>(
+            dep.kind,
+            yomi_id::LocalId::<()>::from_raw(8),
+            &80i64.to_le_bytes(),
+            |id, _| id,
+        )?;
+        Ok(())
+    })
+    .map_err(|err| format!("fail outbox bind {err:?}"))?;
     let woken = store
         .read_tx(|rx| rx.outbox_state(seq))
         .map_err(|err| format!("fail outbox woken {err:?}"))?

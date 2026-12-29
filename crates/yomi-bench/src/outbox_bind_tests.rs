@@ -86,13 +86,12 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
     let mut worker = OutboxWorker::with_defaults();
     store
         .crash_before_commit(|tx| {
-            yomi_outbox::edge_in_tx(&mut worker, tx, &mut edge, 12, |body| {
+            yomi_outbox::edge_discard_tx(&mut worker, tx, &mut edge, 12, |body| {
                 body.bind_ack::<AckCodec>(CHAT, chat, &70i64.to_le_bytes(), |id, _| id)?;
                 Ok(())
             })
         })
         .unwrap();
-    yomi_outbox::abort_edge(&store, &mut edge).unwrap();
     let next = edge.mint_local::<()>(CHAT);
     assert!(next.raw() > chat.raw());
     drop(store);

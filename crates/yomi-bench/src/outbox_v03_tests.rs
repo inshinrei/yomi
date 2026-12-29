@@ -146,14 +146,15 @@ fn leased_claim_bytes_still_resolve_after_collapse_and_evict() {
     let stored = LocalPayload::decode(&held).unwrap();
     let held_payload = LocalPayload::encode(stored.0, stored.1, &stored.2).unwrap();
     let mut cold = yomi_outbox::open_edge(&store).unwrap();
-    let encoded = store
-        .write_tx(|tx| {
-            let state = tx.outbox_state(seq)?.unwrap();
-            yomi_outbox::edge_in_tx(&mut worker, tx, &mut cold, 12, |body| {
-                body.encode_claimed::<ChatCodec>(seq, state.lease_gen, &held_payload)
-            })
-        })
-        .unwrap();
+    let encoded = yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
+        let state = body
+            .tx()
+            .outbox_state(seq)
+            .map_err(yomi_storage::map_err)?
+            .ok_or(yomi_id::PersistError::Constraint)?;
+        body.encode_claimed::<ChatCodec>(seq, state.lease_gen, &held_payload)
+    })
+    .unwrap();
     assert!(
         matches!(encoded, EncodeLease::Ready(_)),
         "held claim bytes parked or failed: {encoded:?}"
@@ -243,6 +244,28 @@ fn bind_outside_the_driver_does_not_leave_memory_dirty() {
             .require_remote(&CodecCap::new(), CHAT, chat)
             .is_err(),
         "memory stayed bound after a rolled-back bind outside the driver"
+    );
+}
+
+#[test]
+fn existing_tx_driver_aborts_memory_on_failure() {
+    let path = scratch("tx-abort");
+    let mut store = migrated(&path);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let chat = edge.mint_local::<()>(CHAT);
+    let mut worker = OutboxWorker::with_defaults();
+    let err: Result<(), yomi_storage::StorageError> = store.write_tx(|tx| {
+        yomi_outbox::edge_commit_tx(&mut worker, tx, &mut edge, 12, |body| {
+            body.bind_ack::<ChatCodec>(CHAT, chat, &ack_i64(70), |id, _| id)?;
+            Err(yomi_id::PersistError::Constraint)
+        })
+    });
+    assert!(err.is_err());
+    assert!(
+        edge.ids()
+            .require_remote(&CodecCap::new(), CHAT, chat)
+            .is_err(),
+        "memory stayed bound after a failed existing-tx driver"
     );
 }
 

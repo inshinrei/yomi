@@ -67,15 +67,16 @@ fn encode(
     payload: &LocalPayload,
     now_ms: u64,
 ) -> EncodeLease<Vec<u8>> {
-    store
-        .write_tx(|tx| {
-            let claimed = worker.claim_next(tx, now_ms, true)?.unwrap();
-            assert_eq!(claimed.0.seq_id(), seq);
-            yomi_outbox::edge_in_tx(worker, tx, edge, now_ms, |body| {
-                body.encode_claimed::<ChatCodec>(seq, claimed.2, payload)
-            })
-        })
-        .unwrap()
+    yomi_outbox::edge_commit(store, worker, edge, now_ms, |body| {
+        let claimed = body
+            .claim_next(now_ms, true)?
+            .ok_or(yomi_id::PersistError::Constraint)?;
+        if claimed.0.seq_id() != seq {
+            return Err(yomi_id::PersistError::Constraint);
+        }
+        body.encode_claimed::<ChatCodec>(seq, claimed.2, payload)
+    })
+    .unwrap()
 }
 
 fn bind(

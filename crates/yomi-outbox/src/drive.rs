@@ -1,6 +1,6 @@
 use yomi_id::{
-    BindOutcome, CodecBoundary, EdgeSession, EncodeLease, EntityKind, HighWater, IdEdge, LocalId,
-    PersistError,
+    BindOutcome, CodecBoundary, EncodeLease, EntityKind, HighWater, IdEdge, LocalId, PersistError,
+    drive_edge, rollback_edge,
 };
 use yomi_storage::{StorageError, StoragePort, StorageTx};
 
@@ -25,6 +25,16 @@ impl EdgeBody<'_> {
         self.edge.mint_local(kind)
     }
 
+    pub fn claim_next(
+        &mut self,
+        now_ms: u64,
+        online: bool,
+    ) -> Result<Option<(crate::OutboxEntryMeta, alloc::vec::Vec<u8>, u64)>, PersistError> {
+        self.waits
+            .claim_next(now_ms, online)
+            .map_err(yomi_storage::map_err)
+    }
+
     pub fn bind_ack<C: CodecBoundary>(
         &mut self,
         kind: EntityKind,
@@ -32,19 +42,18 @@ impl EdgeBody<'_> {
         ack: &[u8],
         prefer_visible: impl Fn(LocalId<()>, LocalId<()>) -> LocalId<()>,
     ) -> Result<BindOutcome<()>, PersistError> {
-        EdgeSession::attach(self.edge, &mut self.waits).bind_ack::<C, (), _>(
-            kind,
-            optimistic,
-            ack,
-            prefer_visible,
-        )
+        drive_edge(self.edge, &mut self.waits, |session| {
+            session.bind_ack::<C, (), _>(kind, optimistic, ack, prefer_visible)
+        })
     }
 
     pub fn decode<C: CodecBoundary>(
         &mut self,
         raw: &[u8],
     ) -> Result<C::DomainPayload, PersistError> {
-        EdgeSession::attach(self.edge, &mut self.waits).decode::<C>(raw)
+        drive_edge(self.edge, &mut self.waits, |session| {
+            session.decode::<C>(raw)
+        })
     }
 
     pub fn encode_claimed<C: CodecBoundary>(
@@ -53,8 +62,9 @@ impl EdgeBody<'_> {
         lease_gen: u64,
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
-        EdgeSession::attach(self.edge, &mut self.waits)
-            .encode_claimed::<C>(seq_id, lease_gen, payload)
+        drive_edge(self.edge, &mut self.waits, |session| {
+            session.encode_claimed::<C>(seq_id, lease_gen, payload)
+        })
     }
 }
 
@@ -90,25 +100,54 @@ pub fn open_edge_tx(tx: &mut dyn StorageTx) -> Result<IdEdge, StorageError> {
     IdEdge::open(&mut TxHigh { tx }).map_err(yomi_storage::persist_err)
 }
 
-/// Run codec-edge work already inside a caller `write_tx`.
-pub fn edge_in_tx<R>(
+fn edge_in_tx<R>(
     worker: &mut OutboxWorker,
     tx: &mut dyn StorageTx,
     edge: &mut IdEdge,
     now_ms: u64,
     body: impl FnOnce(&mut EdgeBody<'_>) -> Result<R, PersistError>,
 ) -> Result<R, StorageError> {
-    {
-        let mut waits = OutboxWaits::new(&mut *worker, &mut *tx, now_ms);
-        EdgeSession::attach(edge, &mut waits)
-            .restore()
-            .map_err(yomi_storage::persist_err)?;
-    }
     let mut body_cx = EdgeBody {
         edge,
         waits: OutboxWaits::new(worker, tx, now_ms),
     };
     body(&mut body_cx).map_err(yomi_storage::persist_err)
+}
+
+fn abort_from_tx(tx: &mut dyn StorageTx, edge: &mut IdEdge) {
+    rollback_edge(edge, &mut TxHigh { tx });
+}
+
+fn abort_edge<S: StoragePort>(store: &S, edge: &mut IdEdge) {
+    rollback_edge(edge, &mut StoreHigh { store });
+}
+
+/// Run codec-edge work in an existing write_tx. Memory rolls back if the body fails.
+pub fn edge_commit_tx<R>(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    edge: &mut IdEdge,
+    now_ms: u64,
+    body: impl FnOnce(&mut EdgeBody<'_>) -> Result<R, PersistError>,
+) -> Result<R, StorageError> {
+    let result = edge_in_tx(worker, tx, edge, now_ms, body);
+    if result.is_err() {
+        abort_from_tx(tx, edge);
+    }
+    result
+}
+
+/// Run codec-edge work in a tx that will not commit. Memory always rolls back.
+pub fn edge_discard_tx<R>(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    edge: &mut IdEdge,
+    now_ms: u64,
+    body: impl FnOnce(&mut EdgeBody<'_>) -> Result<R, PersistError>,
+) -> Result<R, StorageError> {
+    let result = edge_in_tx(worker, tx, edge, now_ms, body);
+    abort_from_tx(tx, edge);
+    result
 }
 
 /// Run codec-edge work in `write_tx`. On failure, memory always rolls back
@@ -125,15 +164,7 @@ where
 {
     let result = store.write_tx(|tx| edge_in_tx(worker, tx, edge, now_ms, body));
     if result.is_err() {
-        abort_edge(store, edge)?;
+        abort_edge(store, edge);
     }
     result
-}
-
-pub fn abort_edge<S: StoragePort>(store: &S, edge: &mut IdEdge) -> Result<(), StorageError> {
-    let high = store
-        .read_tx(|rx| rx.id_high_water())
-        .unwrap_or_else(|_| edge.next_local().saturating_sub(1));
-    yomi_id::abort_memory(edge, high);
-    Ok(())
 }

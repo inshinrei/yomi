@@ -2,19 +2,15 @@ use crate::edge::IdEdge;
 use crate::persist::{EdgeTx, PersistError};
 use crate::{BindOutcome, CodecBoundary, EncodeLease, EntityKind, LocalId};
 
-/// Scoped codec-edge handle. Bind, decode, encode, and abort run only here.
+/// Scoped codec-edge handle. Constructed only by [`drive_edge`].
 pub struct EdgeSession<'a> {
     edge: &'a mut IdEdge,
     tx: &'a mut dyn EdgeTx,
 }
 
 impl<'a> EdgeSession<'a> {
-    pub fn attach(edge: &'a mut IdEdge, tx: &'a mut dyn EdgeTx) -> Self {
+    fn attach(edge: &'a mut IdEdge, tx: &'a mut dyn EdgeTx) -> Self {
         Self { edge, tx }
-    }
-
-    pub fn restore(&mut self) -> Result<(), PersistError> {
-        self.edge.restore(self.tx)
     }
 
     pub fn mint_local<T>(&mut self, kind: EntityKind) -> LocalId<T> {
@@ -53,8 +49,31 @@ impl<'a> EdgeSession<'a> {
         self.edge
             .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload)
     }
+}
 
-    pub fn abort(&mut self, high_water: u64) {
-        self.edge.abort(high_water);
+/// Restore, run codec-edge work, and abort memory if the body fails.
+pub fn drive_edge<R>(
+    edge: &mut IdEdge,
+    tx: &mut dyn EdgeTx,
+    body: impl FnOnce(&mut EdgeSession<'_>) -> Result<R, PersistError>,
+) -> Result<R, PersistError> {
+    let mut session = EdgeSession::attach(edge, tx);
+    session.edge.restore(session.tx)?;
+    let result = body(&mut session);
+    if result.is_err() {
+        let high = session
+            .tx
+            .high_water()
+            .unwrap_or_else(|_| session.edge.next_local().saturating_sub(1));
+        session.edge.abort(high);
     }
+    result
+}
+
+/// Roll memory back from a persisted high-water reader.
+pub fn rollback_edge(edge: &mut IdEdge, persist: &mut dyn crate::HighWater) {
+    let high = persist
+        .read_high_water()
+        .unwrap_or_else(|_| edge.next_local().saturating_sub(1));
+    edge.abort(high);
 }
