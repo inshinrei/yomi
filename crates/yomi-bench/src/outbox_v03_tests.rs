@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use yomi_id::{CodecCap, EncodeLease, EntityKind, IdEdge, LocalPayload};
-use yomi_outbox::{OutboxWaits, OutboxWorker};
+use yomi_id::{CodecCap, EncodeLease, EntityKind, LocalPayload};
+use yomi_outbox::OutboxWorker;
 use yomi_storage::StoragePort;
 
 use super::outbox_v03_support::{
@@ -12,7 +12,7 @@ use super::outbox_v03_support::{
 fn failed_row_does_not_block_alias_eviction() {
     let path = scratch("failed-evict");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let dropped = edge.mint_local::<()>(CHAT);
     let winner = edge.mint_local::<()>(CHAT);
     let payload = LocalPayload::encode(1, key(CHAT, dropped.raw()), &[]).unwrap();
@@ -54,7 +54,7 @@ fn failed_row_does_not_block_alias_eviction() {
 fn collapse_keeps_payload_that_would_exceed_the_cap() {
     let path = scratch("payload-cap");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let dropped = edge.mint_local::<()>(CHAT);
     while edge.next_local() < 300 {
         let _ = edge.mint_local::<()>(CHAT);
@@ -83,10 +83,39 @@ fn collapse_keeps_payload_that_would_exceed_the_cap() {
 }
 
 #[test]
+fn enqueue_keeps_payload_that_would_exceed_the_cap() {
+    let path = scratch("enqueue-cap");
+    let mut store = migrated(&path);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let dropped = edge.mint_local::<()>(CHAT);
+    while edge.next_local() < 300 {
+        let _ = edge.mint_local::<()>(CHAT);
+    }
+    let winner = edge.mint_local::<()>(CHAT);
+    let mut worker = OutboxWorker::with_defaults();
+    bind(&mut store, &mut worker, &mut edge, CHAT, winner, 9, false).unwrap();
+    bind(&mut store, &mut worker, &mut edge, CHAT, dropped, 9, true).unwrap();
+    let keys = [key(CHAT, dropped.raw()); 509];
+    let payload = LocalPayload::encode(2, key(MSG, 1), &keys).unwrap();
+    assert_eq!(payload.as_bytes().len(), 1_023);
+    let seq = store
+        .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(MSG, 1), 2, &payload, 12))
+        .expect("enqueue must keep bytes that would exceed the cap");
+    let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
+    assert_eq!(row.payload, payload.as_bytes());
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.alias_winner(CHAT.0, dropped.raw()))
+            .unwrap(),
+        Some(winner.raw())
+    );
+}
+
+#[test]
 fn leased_claim_bytes_still_resolve_after_collapse_and_evict() {
     let path = scratch("lease-pin");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let winner = edge.mint_local::<()>(CHAT);
     let dropped = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
@@ -116,13 +145,13 @@ fn leased_claim_bytes_still_resolve_after_collapse_and_evict() {
         .unwrap();
     let stored = LocalPayload::decode(&held).unwrap();
     let held_payload = LocalPayload::encode(stored.0, stored.1, &stored.2).unwrap();
-    let mut cold = IdEdge::open(0);
+    let mut cold = yomi_outbox::open_edge(&store).unwrap();
     let encoded = store
         .write_tx(|tx| {
             let state = tx.outbox_state(seq)?.unwrap();
-            let mut waits = OutboxWaits::new(&mut worker, tx, 12);
-            cold.encode_claimed::<ChatCodec>(&mut waits, seq, state.lease_gen, &held_payload)
-                .map_err(yomi_storage::persist_err)
+            yomi_outbox::edge_in_tx(&mut worker, tx, &mut cold, 12, |body| {
+                body.encode_claimed::<ChatCodec>(seq, state.lease_gen, &held_payload)
+            })
         })
         .unwrap();
     assert!(
@@ -140,8 +169,7 @@ fn mint_after_stored_mark_does_not_reissue() {
         .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(CHAT, 5), 1, &payload, 10))
         .unwrap();
     assert_eq!(store.read_tx(|rx| rx.id_high_water()).unwrap(), 5);
-    let high = store.read_tx(|rx| rx.id_high_water()).unwrap();
-    let mut edge = IdEdge::open(high);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let minted = edge.mint_local::<()>(CHAT);
     assert!(
         minted.raw() > 5,
@@ -154,11 +182,11 @@ fn mint_after_stored_mark_does_not_reissue() {
 fn cold_decode_reuses_a_remote_already_on_disk() {
     let path = scratch("cold-decode");
     let mut store = migrated(&path);
-    let mut warm = IdEdge::open(0);
+    let mut warm = yomi_outbox::open_edge(&store).unwrap();
     let holder = warm.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
     bind(&mut store, &mut worker, &mut warm, CHAT, holder, 70, false).unwrap();
-    let mut cold = IdEdge::open(0);
+    let mut cold = yomi_outbox::open_edge(&store).unwrap();
     let raw = 70i64.to_le_bytes();
     yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
         body.decode::<ChatCodec>(&raw)?;
@@ -177,7 +205,7 @@ fn cold_decode_reuses_a_remote_already_on_disk() {
 fn bind_commits_with_a_domain_write() {
     let path = scratch("bind-domain");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let chat = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
     yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
@@ -201,7 +229,7 @@ fn bind_commits_with_a_domain_write() {
 fn bind_outside_the_driver_does_not_leave_memory_dirty() {
     let path = scratch("bind-outside");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let chat = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
     let err: Result<(), yomi_storage::StorageError> =
@@ -222,7 +250,7 @@ fn bind_outside_the_driver_does_not_leave_memory_dirty() {
 fn scoped_grandchild_parent_follows_a_collapsed_child() {
     let path = scratch("grandchild");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let parent_winner = edge.mint_local::<()>(CHAT);
     let parent_dropped = edge.mint_local::<()>(CHAT);
     let child_dropped = edge.mint_local::<()>(MSG);
@@ -283,7 +311,7 @@ fn scoped_grandchild_parent_follows_a_collapsed_child() {
 fn cold_scoped_bind_persists_the_canonical_parent() {
     let path = scratch("canon-parent");
     let mut store = migrated(&path);
-    let mut edge = IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let parent_winner = edge.mint_local::<()>(CHAT);
     let parent_dropped = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
@@ -307,8 +335,7 @@ fn cold_scoped_bind_persists_the_canonical_parent() {
         true,
     )
     .unwrap();
-    let high = store.read_tx(|rx| rx.id_high_water()).unwrap();
-    let mut cold = IdEdge::open(high);
+    let mut cold = yomi_outbox::open_edge(&store).unwrap();
     let child = cold.mint_local::<()>(MSG);
     bind_scoped(
         &mut store,

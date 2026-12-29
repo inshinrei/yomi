@@ -171,7 +171,8 @@ async fn outbox_line() -> Result<(), String> {
         _ => return Err("fail outbox row missing".to_string()),
     }
     let mut worker = yomi_outbox::OutboxWorker::with_defaults();
-    let mut edge = yomi_id::IdEdge::open(0);
+    let mut edge =
+        yomi_outbox::open_edge(&store).map_err(|err| format!("fail open edge {err:?}"))?;
     store
         .write_tx(|tx| {
             let claimed = worker
@@ -190,16 +191,15 @@ async fn outbox_line() -> Result<(), String> {
     }
     store
         .write_tx(|tx| {
-            let mut waits = yomi_outbox::OutboxWaits::new(&mut worker, tx, 12);
-            edge.bind_ack_in_tx::<ProbeCodec, _, _>(
-                &mut waits,
-                dep.kind,
-                yomi_id::LocalId::<()>::from_raw(8),
-                &80i64.to_le_bytes(),
-                |id, _| id,
-            )
-            .map_err(yomi_storage::persist_err)?;
-            Ok(())
+            yomi_outbox::edge_in_tx(&mut worker, tx, &mut edge, 12, |body| {
+                body.bind_ack::<ProbeCodec>(
+                    dep.kind,
+                    yomi_id::LocalId::<()>::from_raw(8),
+                    &80i64.to_le_bytes(),
+                    |id, _| id,
+                )?;
+                Ok(())
+            })
         })
         .map_err(|err| format!("fail outbox bind {err:?}"))?;
     let woken = store

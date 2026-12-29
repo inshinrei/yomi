@@ -21,17 +21,22 @@ mod race;
 mod remote;
 mod route;
 mod scope;
+mod session;
 
-pub use codec::{CodecBoundary, CodecError, EncodeWait, IntAckCodec};
+#[cfg(feature = "test-harness")]
+pub use codec::IntAckCodec;
+pub use codec::{CodecBoundary, CodecError, EncodeWait};
+pub use edge::abort_memory;
 pub use edge::{EncodeLease, IdEdge};
 pub use local::{EntityKey, EntityKind, LocalId};
 pub use map::{ALIAS_CAP, BindOutcome, COLD_CAP, IdMap, PAIR_CAP, TEXT_BYTE_CAP};
 pub use payload::{LocalPayload, PAYLOAD_CAP};
-pub use persist::{EdgeTx, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
+pub use persist::{EdgeTx, HighWater, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
 #[cfg(feature = "race-harness")]
 pub use race::{ack_i64, poll_i64, read_i64};
 pub use remote::{BorrowedRemote, CodecCap, REMOTE_TEXT_MAX_BYTES, RemoteId, RemoteTextError};
 pub use route::RouteParamProjection;
+pub use session::EdgeSession;
 
 #[cfg(test)]
 extern crate std;

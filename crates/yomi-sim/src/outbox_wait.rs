@@ -51,15 +51,16 @@ fn persist_and_wake(
     row: &IdRow,
     now_ms: u64,
 ) -> usize {
-    let mut edge = yomi_id::IdEdge::open(tx.id_high_water().unwrap());
-    let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
-    edge.bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
-        &mut waits,
-        EntityKind(row.kind),
-        yomi_id::LocalId::<()>::from_raw(row.local),
-        &row.remote_int.to_le_bytes(),
-        |id, _| id,
-    )
+    let mut edge = yomi_outbox::open_edge_tx(tx).unwrap();
+    yomi_outbox::edge_in_tx(worker, tx, &mut edge, now_ms, |body| {
+        body.bind_ack::<yomi_id::IntAckCodec>(
+            EntityKind(row.kind),
+            yomi_id::LocalId::<()>::from_raw(row.local),
+            &row.remote_int.to_le_bytes(),
+            |id, _| id,
+        )?;
+        Ok(())
+    })
     .unwrap();
     edge.take_woke()
 }
@@ -71,25 +72,22 @@ fn persist_collapse(
     dropped: EntityKey,
     now_ms: u64,
 ) -> usize {
-    let mut edge = yomi_id::IdEdge::open(tx.id_high_water().unwrap());
-    let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
-    edge.bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
-        &mut waits,
-        EntityKind(winner.kind),
-        yomi_id::LocalId::<()>::from_raw(winner.local),
-        &winner.remote_int.to_le_bytes(),
-        |id, _| id,
-    )
-    .unwrap();
-    let outcome = edge
-        .bind_ack_in_tx::<yomi_id::IntAckCodec, _, _>(
-            &mut waits,
+    let mut edge = yomi_outbox::open_edge_tx(tx).unwrap();
+    let outcome = yomi_outbox::edge_in_tx(worker, tx, &mut edge, now_ms, |body| {
+        body.bind_ack::<yomi_id::IntAckCodec>(
+            EntityKind(winner.kind),
+            yomi_id::LocalId::<()>::from_raw(winner.local),
+            &winner.remote_int.to_le_bytes(),
+            |id, _| id,
+        )?;
+        body.bind_ack::<yomi_id::IntAckCodec>(
             dropped.kind,
             yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
             &winner.remote_int.to_le_bytes(),
             |_, holder| holder,
         )
-        .unwrap();
+    })
+    .unwrap();
     assert!(matches!(outcome, yomi_id::BindOutcome::Collapsed { .. }));
     edge.take_woke()
 }

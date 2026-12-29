@@ -1,4 +1,4 @@
-use crate::persist::{EdgeTx, IdPersist, ParkWrite, PersistError};
+use crate::persist::{EdgeTx, HighWater, IdPersist, ParkWrite, PersistError};
 use crate::{BindOutcome, CodecBoundary, CodecCap, EncodeWait, EntityKind, IdMap, LocalId};
 
 /// Cap and map owned at the codec edge. Hosts never name `CodecCap`.
@@ -19,17 +19,18 @@ pub enum EncodeLease<W> {
 }
 
 impl IdEdge {
-    /// Open from the persisted high-water mark. Minting is impossible before this.
-    pub fn open(high_water: u64) -> Self {
+    /// Load the persisted high-water mark. Callers cannot supply a mark.
+    pub fn open(persist: &mut dyn HighWater) -> Result<Self, PersistError> {
+        let high_water = persist.read_high_water()?;
         let cap = CodecCap::new();
         let mut ids = IdMap::new();
         ids.restore_high_water(&cap, high_water);
-        Self {
+        Ok(Self {
             cap,
             ids,
             handed: high_water.saturating_add(1).max(1),
             woke: 0,
-        }
+        })
     }
 
     pub fn take_woke(&mut self) -> usize {
@@ -53,7 +54,7 @@ impl IdEdge {
     }
 
     /// Reload issued locals from the persisted high-water mark.
-    pub fn restore(&mut self, tx: &mut dyn IdPersist) -> Result<(), PersistError> {
+    pub(crate) fn restore(&mut self, tx: &mut dyn IdPersist) -> Result<(), PersistError> {
         let high = tx.high_water()?;
         self.ids.restore_high_water(&self.cap, high);
         self.handed = self.handed.max(self.ids.next_local());
@@ -61,7 +62,7 @@ impl IdEdge {
     }
 
     /// Bind an ack on the live map inside the caller's transaction.
-    pub fn bind_ack_in_tx<C, T, F>(
+    pub(crate) fn bind_ack_in_tx<C, T, F>(
         &mut self,
         tx: &mut dyn EdgeTx,
         kind: EntityKind,
@@ -107,7 +108,7 @@ impl IdEdge {
     }
 
     /// Decode inbound bytes, persist every bind the codec made, and wake waiters.
-    pub fn decode_in_tx<C: CodecBoundary>(
+    pub(crate) fn decode_in_tx<C: CodecBoundary>(
         &mut self,
         tx: &mut dyn EdgeTx,
         raw: &[u8],
@@ -129,7 +130,18 @@ impl IdEdge {
     }
 
     /// Drop uncommitted map mutations. `next_local` never falls below a handed-out local.
-    pub fn abort(&mut self, high_water: u64) {
+    pub(crate) fn abort(&mut self, high_water: u64) {
+        abort_memory(self, high_water);
+    }
+}
+
+/// Roll memory back after a failed driver transaction.
+pub fn abort_memory(edge: &mut IdEdge, high_water: u64) {
+    edge.abort_inner(high_water);
+}
+
+impl IdEdge {
+    fn abort_inner(&mut self, high_water: u64) {
         let keep = self
             .ids
             .next_local()
@@ -142,7 +154,7 @@ impl IdEdge {
     }
 
     /// Encode a claimed payload. Hydrate each dep at most once, then park or requeue.
-    pub fn encode_claimed<C: CodecBoundary>(
+    pub(crate) fn encode_claimed<C: CodecBoundary>(
         &mut self,
         tx: &mut dyn EdgeTx,
         seq_id: u64,

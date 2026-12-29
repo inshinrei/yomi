@@ -139,7 +139,7 @@ fn alias_rejects_dropped_equal_to_winner() {
 fn alias_retention_keeps_a_parked_dropped_key() {
     let path = scratch("alias-retain");
     let mut store = migrated(&path);
-    let mut edge = yomi_id::IdEdge::open(0);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let dropped = edge.mint_local::<()>(yomi_id::EntityKind(1));
     let winner = edge.mint_local::<()>(yomi_id::EntityKind(1));
     let payload = LocalPayload::encode(1, key(1, dropped.raw()), &[]).unwrap();

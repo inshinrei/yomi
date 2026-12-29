@@ -32,8 +32,10 @@ pub trait CodecBoundary {
 }
 
 /// Codec whose ack is a little-endian `i64` remote.
+#[cfg(feature = "test-harness")]
 pub struct IntAckCodec;
 
+#[cfg(feature = "test-harness")]
 impl CodecBoundary for IntAckCodec {
     type DomainPayload = ();
     type WireBytes = ();
