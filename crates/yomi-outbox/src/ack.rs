@@ -1,36 +1,30 @@
+use yomi_id::{LocalId, SendPrep};
 use yomi_storage::{ACK_MARKER_MAX_BYTES, LeaseWrite, StorageError, StorageTx};
 
 use crate::{LeaseOutcome, OutboxWorker};
 
-/// Decision from the single pre-send lease read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AckDecision {
-    Stale,
-    Skip,
-    Send { target_local: u64 },
-}
-
 impl OutboxWorker {
-    /// One lease read. A held create whose target already has a remote or marker is `Skip`.
+    /// One lease read. A held create whose target already has a remote or marker is completed.
     pub fn is_already_acked(
-        &self,
+        &mut self,
         tx: &mut dyn StorageTx,
         seq_id: u64,
         lease_gen: u64,
         is_create: fn(u16) -> bool,
-    ) -> Result<AckDecision, StorageError> {
+    ) -> Result<SendPrep, StorageError> {
         let Some(lease) = tx.lease_ack(seq_id, lease_gen)? else {
-            return Ok(AckDecision::Stale);
+            return Ok(SendPrep::Stale);
         };
         if !lease.held {
-            return Ok(AckDecision::Stale);
+            return Ok(SendPrep::Stale);
         }
         if is_create(lease.op_kind) && lease.acked {
-            return Ok(AckDecision::Skip);
+            return Ok(match self.complete_ack(tx, seq_id, lease_gen, None)? {
+                LeaseOutcome::Applied => SendPrep::Acked,
+                LeaseOutcome::Stale => SendPrep::Stale,
+            });
         }
-        Ok(AckDecision::Send {
-            target_local: lease.target_local,
-        })
+        Ok(SendPrep::Ready(LocalId::from_raw(lease.target_local)))
     }
 
     /// Finish a leased row. Requires `lease_gen`; a stale or missing row is `Stale`.
