@@ -27,4 +27,8 @@ impl yomi_id::CodecBoundary for ProbeCodec {
         let id = i64::from_le_bytes(ack.try_into().map_err(|_| yomi_id::CodecError::Decode)?);
         Ok(cap.remote_i64(id))
     }
+
+    fn is_create_op(op_kind: u16) -> bool {
+        op_kind == 1
+    }
 }

@@ -15,7 +15,6 @@ pub struct OutboxEntryMeta {
     waiting_local: u64,
     target_kind: u16,
     waiting_kind: u16,
-    op_kind: u16,
     attempts: u8,
     status: OutboxStatus,
 }
@@ -58,7 +57,6 @@ impl OutboxEntryMeta {
             waiting_local: 0,
             target_kind: target.kind.0,
             waiting_kind: 0,
-            op_kind: 0,
             attempts: 0,
             status: OutboxStatus::Pending,
         }
@@ -82,14 +80,9 @@ impl OutboxEntryMeta {
             waiting_local: 0,
             target_kind: target.kind.0,
             waiting_kind: 0,
-            op_kind: 0,
             attempts,
             status,
         }
-    }
-
-    pub fn set_op_kind(&mut self, op_kind: u16) {
-        self.op_kind = op_kind;
     }
 
     pub const fn seq_id(self) -> u64 {
@@ -101,10 +94,6 @@ impl OutboxEntryMeta {
             kind: EntityKind(self.target_kind),
             local_raw: self.target_local,
         }
-    }
-
-    pub const fn op_kind(self) -> u16 {
-        self.op_kind
     }
 
     /// Stored target local that forms `reqId`. Collapse and lease recovery

@@ -36,7 +36,6 @@ fn encode_create(
     local: u64,
     now_ms: u64,
 ) -> (EncodeLease<()>, u64) {
-    let _ = payload(1, local);
     let mut edge = yomi_outbox::open_edge(store).unwrap();
     let mut lease_gen = 0;
     let encoded = yomi_outbox::edge_commit(store, worker, &mut edge, now_ms, |cx| {
@@ -93,7 +92,7 @@ fn mem_restart_skips_create_when_remote_or_marker_exists() {
                 .is_none(),
             "seed {seed}"
         );
-        let _ = lease_gen;
+        assert!(lease_gen > 0, "seed {seed}");
     }
 }
 
@@ -201,4 +200,50 @@ fn mem_cold_map_follows_alias_to_the_bound_winner() {
     let mut worker = OutboxWorker::with_defaults();
     let (encoded, _) = encode_create(&mut cold, &mut worker, seq, 4, 50_000);
     assert_eq!(encoded, EncodeLease::Acked);
+}
+
+#[test]
+fn mem_marker_moves_to_the_winner_and_survives_alias_eviction() {
+    let mut store = MemOutbox::default();
+    store
+        .write_tx(|tx| {
+            tx.put_ack_marker(1, 4, "drop")?;
+            tx.insert_id(&int_row(8, 70))?;
+            tx.insert_alias(1, 4, 8)?;
+            tx.rewrite_outbox_local(1, 4, 8)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.write_tx(|tx| tx.ack_marker(1, 8)).unwrap().as_deref(),
+        Some("drop")
+    );
+    assert!(store.write_tx(|tx| tx.ack_marker(1, 4)).unwrap().is_none());
+    store
+        .write_tx(|tx| {
+            tx.put_ack_marker(1, 8, "win")?;
+            tx.rewrite_outbox_local(1, 4, 8)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.write_tx(|tx| tx.ack_marker(1, 8)).unwrap().as_deref(),
+        Some("win")
+    );
+    store
+        .write_tx(|tx| {
+            for n in 0..1_030u64 {
+                tx.insert_alias(1, 100 + n, 8)?;
+            }
+            tx.evict_alias()?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        store
+            .write_tx(|tx| tx.alias_winner(1, 4))
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.write_tx(|tx| tx.target_acked(1, 8)).unwrap());
 }

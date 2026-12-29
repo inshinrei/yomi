@@ -259,6 +259,31 @@ impl<'conn> OutboxWrite<'conn> {
             Ok(LeaseWrite::Stale)
         }
     }
+
+    pub(crate) fn lease_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<yomi_storage::LeaseAck, StorageError> {
+        crate::sql_ack::lease_ack(self.conn, seq_id, lease_gen)
+    }
+
+    pub(crate) fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
+        crate::sql_ack::target_acked(self.conn, kind, local)
+    }
+
+    pub(crate) fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError> {
+        crate::sql_ack::canonical_local(self.conn, kind, local)
+    }
+
+    pub(crate) fn retarget_ack_marker(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        crate::sql_ack::retarget_ack_marker(self.conn, kind, dropped, winner)
+    }
 }
 
 impl<'conn> OutboxRead<'conn> {

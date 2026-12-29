@@ -33,9 +33,24 @@ impl CodecBoundary for ChatCodec {
         for dep in keys {
             ids.require_remote(cap, dep.kind, LocalId::<()>::from_raw(dep.local_raw))?;
         }
-        let req = LocalId::<()>::from_raw(payload.target().local_raw).to_req_id();
-        let mut wire = req.as_bytes().to_vec();
-        wire.extend_from_slice(payload.as_bytes());
+        Ok(payload.as_bytes().to_vec())
+    }
+
+    fn is_create_op(op_kind: u16) -> bool {
+        op_kind == 1
+    }
+
+    fn encode_claimed_wire(
+        cap: &CodecCap,
+        ids: &IdMap,
+        payload: &Self::DomainPayload,
+        req_local: u64,
+    ) -> Result<Self::WireBytes, EncodeWait> {
+        let mut wire = LocalId::<()>::from_raw(req_local)
+            .to_req_id()
+            .as_bytes()
+            .to_vec();
+        wire.extend_from_slice(&Self::encode_outbound(cap, ids, payload)?);
         Ok(wire)
     }
 

@@ -14,14 +14,6 @@ impl<T: EdgeTx> EdgeSession<'_, T> {
         self.tx
     }
 
-    pub fn ids(&self) -> &crate::IdMap {
-        self.edge.ids()
-    }
-
-    pub fn ids_and_tx(&mut self) -> (&crate::IdMap, &mut T) {
-        (self.edge.ids(), self.tx)
-    }
-
     pub fn mint_local<U>(&mut self, kind: EntityKind) -> LocalId<U> {
         self.edge.mint_local(kind)
     }
@@ -59,22 +51,23 @@ impl<T: EdgeTx> EdgeSession<'_, T> {
         seq_id: u64,
         lease_gen: u64,
         payload: &C::DomainPayload,
+        req_local: u64,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
         self.refuse()?;
         let result = self
             .edge
-            .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload);
+            .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload, req_local);
         self.latch(result)
     }
 
-    fn refuse(&self) -> Result<(), PersistError> {
+    pub fn refuse(&self) -> Result<(), PersistError> {
         match self.error {
             Some(err) => Err(err),
             None => Ok(()),
         }
     }
 
-    fn latch<R>(&mut self, result: Result<R, PersistError>) -> Result<R, PersistError> {
+    pub fn latch<R>(&mut self, result: Result<R, PersistError>) -> Result<R, PersistError> {
         if let Err(err) = result
             && self.error.is_none()
         {

@@ -3,8 +3,8 @@ use std::path::Path;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{
-    ID_MIGRATIONS, OUTBOX_COMPLETE_SQL, OutboxInsert, SCHEMA_VERSION, SELECT_ACK_SQL,
-    SELECT_BY_LOCAL, StoragePort,
+    ID_MIGRATIONS, LEASE_ACK_SQL, OUTBOX_COMPLETE_SQL, OutboxInsert, SCHEMA_VERSION,
+    SELECT_ACK_SQL, SELECT_BY_LOCAL, StoragePort,
 };
 
 use super::store::NativeStore;
@@ -62,6 +62,12 @@ fn ack_and_id_lookups_search_primary_keys_at_12k_rows() {
     assert!(done.contains("SEARCH"), "{done}");
     assert!(!done.contains("SCAN outbox\n"), "{done}");
     assert!(!done.contains("SCAN TABLE outbox"), "{done}");
+    let lease = explain(&store, LEASE_ACK_SQL);
+    assert!(lease.contains("SEARCH"), "{lease}");
+    assert!(!lease.contains("SCAN outbox"), "{lease}");
+    assert!(!lease.contains("SCAN id_map"), "{lease}");
+    assert!(!lease.contains("SCAN ack_marker"), "{lease}");
+    assert!(!lease.contains("SCAN id_alias"), "{lease}");
 }
 
 #[test]

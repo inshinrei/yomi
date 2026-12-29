@@ -17,6 +17,8 @@ mod rows;
 #[cfg(target_arch = "wasm32")]
 mod sql;
 #[cfg(target_arch = "wasm32")]
+mod sql_ack;
+#[cfg(target_arch = "wasm32")]
 mod sql_high;
 #[cfg(target_arch = "wasm32")]
 mod sql_rewrite;

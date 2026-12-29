@@ -86,7 +86,9 @@ impl OutboxWorker {
         now_ms: u64,
         jitter_u64: u64,
     ) -> Result<LeaseOutcome, StorageError> {
-        let state = tx.outbox_state(seq_id)?.ok_or(StorageError::Constraint)?;
+        let Some(state) = tx.outbox_state(seq_id)? else {
+            return Ok(LeaseOutcome::Stale);
+        };
         if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
             return Ok(LeaseOutcome::Stale);
         }
@@ -134,7 +136,9 @@ impl OutboxWorker {
         lease_gen: u64,
         dep: EntityKey,
     ) -> Result<LeaseOutcome, StorageError> {
-        let state = tx.outbox_state(seq_id)?.ok_or(StorageError::Constraint)?;
+        let Some(state) = tx.outbox_state(seq_id)? else {
+            return Ok(LeaseOutcome::Stale);
+        };
         if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
             return Ok(LeaseOutcome::Stale);
         }
@@ -273,7 +277,7 @@ fn meta_from_claim(claim: &OutboxClaim) -> Result<OutboxEntryMeta, StorageError>
     if claim.state.waiting_kind.is_some() != claim.state.waiting_local.is_some() {
         return Err(StorageError::Corrupt);
     }
-    let mut meta = OutboxEntryMeta::from_store(
+    Ok(OutboxEntryMeta::from_store(
         claim.state.seq_id,
         EntityKey {
             kind: EntityKind(claim.state.target_kind),
@@ -284,7 +288,5 @@ fn meta_from_claim(claim: &OutboxClaim) -> Result<OutboxEntryMeta, StorageError>
         claim.state.next_retry_at_ms,
         claim.state.attempts,
         status,
-    );
-    meta.set_op_kind(claim.state.op_kind);
-    Ok(meta)
+    ))
 }

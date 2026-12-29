@@ -10,6 +10,7 @@ mod plan;
 mod port;
 mod row;
 mod schema;
+mod schema_ack;
 
 pub use blob::{
     BlobHostHook, BlobId, BlobIndex, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql,
@@ -22,8 +23,8 @@ pub use edge::{
 pub use error::{DurabilityMode, StorageError};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{
-    IdRead, IdWrite, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow,
-    OutboxState, StoragePort, StorageTx, StoreRead,
+    IdRead, IdWrite, LeaseAck, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark,
+    OutboxRow, OutboxState, StoragePort, StorageTx, StoreRead,
 };
 pub use row::{IdRow, RemoteKey, RemoteShape, put_u64, remote_shape, take_u8, take_u16, take_u64};
 pub use schema::{
@@ -43,6 +44,9 @@ pub use schema::{
     SELECT_ALIAS_SQL, SELECT_BLOB_SQL, SELECT_BY_LOCAL, SELECT_BY_REMOTE, SELECT_ENTITY_SQL,
     SELECT_OUTBOX_SQL, TOUCH_BLOB_SQL, UPSERT_ACK_SQL, UPSERT_BLOB_SQL, UPSERT_ENTITY_SQL,
     USER_VERSION_PRAGMA, WRITE_PAYLOAD_SQL, pragma_assign,
+};
+pub use schema_ack::{
+    CANONICAL_LOCAL_SQL, DELETE_ACK_SQL, LEASE_ACK_SQL, RETARGET_ACK_SQL, TARGET_ACK_SQL,
 };
 
 #[cfg(test)]

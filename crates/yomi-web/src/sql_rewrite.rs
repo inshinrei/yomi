@@ -15,6 +15,7 @@ pub(crate) fn rewrite_live(
         .map_err(map_err)?
         .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
         .map_err(map_err)?;
+    crate::sql_ack::retarget_ack_marker(conn, kind, dropped, winner)?;
     let mut stmt = conn
         .prepare_cached(yomi_storage::LIVE_OUTBOX_SQL)
         .map_err(map_err)?;

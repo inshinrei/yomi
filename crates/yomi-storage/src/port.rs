@@ -69,6 +69,26 @@ pub trait StorageTx: IdWrite {
     fn ack_marker(&mut self, kind: u16, local: u64) -> Result<Option<String>, StorageError>;
     fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError>;
     fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError>;
+    fn lease_ack(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseAck, StorageError>;
+    fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError>;
+    fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError>;
+    fn retarget_ack_marker(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError>;
+}
+
+/// One lease read plus alias-resolved remote/marker presence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseAck {
+    pub missing: bool,
+    pub held: bool,
+    pub op_kind: u16,
+    pub target_kind: u16,
+    pub target_local: u64,
+    pub acked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

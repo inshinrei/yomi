@@ -1,4 +1,4 @@
-use yomi_storage::{IdRow, RemoteKey, RemoteShape, StorageError};
+use yomi_storage::{IdRow, RemoteKey, RemoteShape, StorageError, StorageTx};
 
 use super::outbox_mem::{MemOutbox, mem_high_water};
 
@@ -140,6 +140,7 @@ impl yomi_storage::IdWrite for MemOutbox {
                 }
             }
         }
+        self.retarget_ack_marker(kind, dropped, winner)?;
         Ok(())
     }
 

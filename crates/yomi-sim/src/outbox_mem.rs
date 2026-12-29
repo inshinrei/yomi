@@ -313,6 +313,97 @@ impl StorageTx for MemOutbox {
         self.rows.remove(index);
         Ok(LeaseWrite::Applied)
     }
+
+    fn lease_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<yomi_storage::LeaseAck, StorageError> {
+        let Some(row) = self.rows.iter().find(|row| row.seq_id == seq_id) else {
+            return Ok(yomi_storage::LeaseAck {
+                missing: true,
+                held: false,
+                op_kind: 0,
+                target_kind: 0,
+                target_local: 0,
+                acked: false,
+            });
+        };
+        let acked = self.acked_local(row.target_kind, row.target_local)?;
+        Ok(yomi_storage::LeaseAck {
+            missing: false,
+            held: row.status == 1 && row.lease_gen == lease_gen,
+            op_kind: row.op_kind,
+            target_kind: row.target_kind,
+            target_local: row.target_local,
+            acked,
+        })
+    }
+
+    fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
+        self.acked_local(kind, local)
+    }
+
+    fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError> {
+        self.canon(kind, local)
+    }
+
+    fn retarget_ack_marker(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        if let Some(marker) = self
+            .markers
+            .iter()
+            .find(|marker| marker.0 == kind && marker.1 == dropped)
+            .map(|marker| marker.2.clone())
+            && !self
+                .markers
+                .iter()
+                .any(|marker| marker.0 == kind && marker.1 == winner)
+        {
+            self.markers.push((kind, winner, marker));
+        }
+        self.markers
+            .retain(|marker| !(marker.0 == kind && marker.1 == dropped));
+        Ok(())
+    }
+}
+
+impl MemOutbox {
+    fn canon(&self, kind: u16, local: u64) -> Result<u64, StorageError> {
+        let Some(winner) = self
+            .aliases
+            .iter()
+            .find(|alias| alias.0 == kind && alias.1 == local)
+            .map(|alias| alias.2)
+        else {
+            return Ok(local);
+        };
+        if self
+            .aliases
+            .iter()
+            .any(|alias| alias.0 == kind && alias.1 == winner)
+        {
+            return Err(StorageError::Constraint);
+        }
+        Ok(winner)
+    }
+
+    fn acked_local(&self, kind: u16, local: u64) -> Result<bool, StorageError> {
+        let canonical = self.canon(kind, local)?;
+        let bound = self
+            .ids
+            .iter()
+            .any(|row| row.kind == kind && (row.local == local || row.local == canonical));
+        let marked = self
+            .markers
+            .iter()
+            .any(|marker| marker.0 == kind && (marker.1 == local || marker.1 == canonical));
+        Ok(bound || marked)
+    }
 }
 
 fn state_of(row: &MemRow) -> OutboxState {

@@ -72,4 +72,30 @@ impl StorageTx for Writer<'_> {
     fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError> {
         self.outbox_ops()?.complete(seq_id, lease_gen)
     }
+
+    fn lease_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<yomi_storage::LeaseAck, StorageError> {
+        self.outbox_ops()?.lease_ack(seq_id, lease_gen)
+    }
+
+    fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
+        self.outbox_ops()?.target_acked(kind, local)
+    }
+
+    fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError> {
+        self.outbox_ops()?.canonical_local(kind, local)
+    }
+
+    fn retarget_ack_marker(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        self.outbox_ops()?
+            .retarget_ack_marker(kind, dropped, winner)
+    }
 }

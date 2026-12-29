@@ -29,6 +29,22 @@ pub trait CodecBoundary {
 
     /// Ack bytes to a remote. Only a codec holding [`CodecCap`] builds `RemoteId`.
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<crate::RemoteId<T>, CodecError>;
+
+    /// True when this op creates the target's remote. Default: no op is a create.
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
+    }
+
+    /// Encode a claimed send. `req_local` is the stored target local.
+    fn encode_claimed_wire(
+        cap: &CodecCap,
+        ids: &IdMap,
+        payload: &Self::DomainPayload,
+        req_local: u64,
+    ) -> Result<Self::WireBytes, EncodeWait> {
+        let _ = req_local;
+        Self::encode_outbound(cap, ids, payload)
+    }
 }
 
 /// Codec whose ack is a little-endian `i64` remote.
@@ -63,6 +79,10 @@ impl CodecBoundary for IntAckCodec {
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<crate::RemoteId<T>, CodecError> {
         let id = i64::from_le_bytes(ack.try_into().map_err(|_| CodecError::Decode)?);
         Ok(cap.remote_i64(id))
+    }
+
+    fn is_create_op(op_kind: u16) -> bool {
+        op_kind == 1
     }
 }
 

@@ -66,9 +66,6 @@ fn backoff_and_failure_decision_allocate_nothing() {
         assert_eq!(park.waiting_local, Some(9));
         let requeue = park_decision(1, 1, target, true);
         assert_eq!(requeue.waiting_kind, None);
-        assert!(yomi_outbox::skip_create(1, true));
-        assert!(!yomi_outbox::skip_create(2, true));
-        assert!(!yomi_outbox::skip_create(1, false));
     }
     drop(guard);
 }

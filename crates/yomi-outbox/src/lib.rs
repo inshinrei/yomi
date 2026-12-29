@@ -10,7 +10,6 @@ mod meta;
 mod waits;
 mod worker;
 
-pub use ack::{CREATE_OP_KIND, skip_create};
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
 pub use drive::{EdgeBody, edge_commit, open_edge};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};

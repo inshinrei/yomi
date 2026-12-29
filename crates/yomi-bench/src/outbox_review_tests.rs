@@ -47,6 +47,10 @@ impl CodecBoundary for StuckCodec {
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
         ack_remote(cap, ack)
     }
+
+    fn is_create_op(op_kind: u16) -> bool {
+        op_kind == 1
+    }
 }
 
 struct BindOnDecode;
@@ -64,10 +68,11 @@ impl CodecBoundary for BindOnDecode {
         for key in keys {
             ids.require_remote(cap, key.kind, LocalId::<()>::from_raw(key.local_raw))?;
         }
-        let req = LocalId::<()>::from_raw(payload.target().local_raw).to_req_id();
-        let mut wire = req.as_bytes().to_vec();
-        wire.extend_from_slice(payload.as_bytes());
-        Ok(wire)
+        Ok(payload.as_bytes().to_vec())
+    }
+
+    fn is_create_op(op_kind: u16) -> bool {
+        op_kind == 1
     }
 
     fn decode_inbound<D: yomi_id::IdDecode>(

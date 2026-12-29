@@ -151,6 +151,27 @@ impl StorageTx for FailTx<'_> {
     fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError> {
         self.tx.complete_outbox(seq_id, lease_gen)
     }
+    fn lease_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<yomi_storage::LeaseAck, StorageError> {
+        self.tx.lease_ack(seq_id, lease_gen)
+    }
+    fn target_acked(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
+        self.tx.target_acked(kind, local)
+    }
+    fn canonical_local(&mut self, kind: u16, local: u64) -> Result<u64, StorageError> {
+        self.tx.canonical_local(kind, local)
+    }
+    fn retarget_ack_marker(
+        &mut self,
+        kind: u16,
+        dropped: u64,
+        winner: u64,
+    ) -> Result<(), StorageError> {
+        self.tx.retarget_ack_marker(kind, dropped, winner)
+    }
 }
 
 #[test]
