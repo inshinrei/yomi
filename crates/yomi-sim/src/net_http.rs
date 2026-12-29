@@ -32,11 +32,7 @@ impl Host {
         }
     }
 
-    fn submit(&mut self, req_id: u64, body: Vec<u8>) {
-        self.submit_call(req_id, HttpMethod::Post, RetryLimit::ExtraTries(0), body);
-    }
-
-    fn submit_call(&mut self, req_id: u64, method: HttpMethod, retry: RetryLimit, body: Vec<u8>) {
+    fn submit(&mut self, req_id: u64, method: HttpMethod, retry: RetryLimit, body: Vec<u8>) {
         self.machine
             .submit(
                 HttpCall {
@@ -106,7 +102,7 @@ impl Host {
 #[test]
 fn sim_offline_aborts_inflight_and_ignores_late_delivery() {
     let mut host = Host::ready(21);
-    host.submit(1, Vec::new());
+    host.submit(1, HttpMethod::Post, RetryLimit::ExtraTries(0), Vec::new());
     let effect = host.sent[0].1.clone();
     host.out.clear();
     host.machine
@@ -122,11 +118,10 @@ fn sim_offline_aborts_inflight_and_ignores_late_delivery() {
 fn sim_five_retryable_failures_trip_health() {
     let mut host = Host::ready(22);
     for req in 1..=5 {
-        host.submit(req, Vec::new());
+        host.submit(req, HttpMethod::Post, RetryLimit::ExtraTries(0), Vec::new());
         host.inject(req, NetFault::Retry429(1));
         host.out.clear();
         host.feed();
-        host.machine.cancel(req, &mut host.out);
         host.out.clear();
         host.sim.advance(1).unwrap();
     }
@@ -137,11 +132,10 @@ fn sim_five_retryable_failures_trip_health() {
 fn sim_ring_overwrites_after_fifty_retryable_faults() {
     let mut host = Host::ready(23);
     for req in 1..=51 {
-        host.submit(req, Vec::new());
+        host.submit(req, HttpMethod::Post, RetryLimit::ExtraTries(0), Vec::new());
         host.inject(req, NetFault::Retry429(1));
         host.out.clear();
         host.feed();
-        host.machine.cancel(req, &mut host.out);
         host.out.clear();
     }
     assert_eq!(host.machine.errors().len(), 50);
@@ -152,7 +146,7 @@ fn sim_ring_overwrites_after_fifty_retryable_faults() {
 #[test]
 fn sim_duplicate_delivery_finishes_once() {
     let mut host = Host::ready(24);
-    host.submit(2, Vec::new());
+    host.submit(2, HttpMethod::Post, RetryLimit::ExtraTries(0), Vec::new());
     host.inject(2, NetFault::Duplicate);
     host.out.clear();
     host.feed();
@@ -163,8 +157,8 @@ fn sim_duplicate_delivery_finishes_once() {
 #[test]
 fn sim_reorder_feeds_both_deliveries() {
     let mut host = Host::ready(25);
-    host.submit(3, Vec::new());
-    host.submit(4, Vec::new());
+    host.submit(3, HttpMethod::Post, RetryLimit::ExtraTries(0), Vec::new());
+    host.submit(4, HttpMethod::Post, RetryLimit::ExtraTries(0), Vec::new());
     host.inject(4, NetFault::Reorder);
     host.out.clear();
     host.feed();
@@ -178,7 +172,7 @@ fn sim_reorder_feeds_both_deliveries() {
 #[test]
 fn sim_retry_advances_to_next_due_and_succeeds() {
     let mut host = Host::ready(26);
-    host.submit_call(5, HttpMethod::Get, RetryLimit::MethodDefault, Vec::new());
+    host.submit(5, HttpMethod::Get, RetryLimit::MethodDefault, Vec::new());
     host.inject(5, NetFault::Retry429(1));
     host.out.clear();
     host.feed();
@@ -221,7 +215,7 @@ fn sim_codec_edge_round_trip_binds_remote() {
     let EncodeLease::Ready(wire) = wire else {
         panic!("codec edge encodes wire bytes");
     };
-    host.submit_call(
+    host.submit(
         seq,
         HttpMethod::Post,
         RetryLimit::ExtraTries(0),

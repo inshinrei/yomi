@@ -51,12 +51,50 @@ fn post_and_patch_do_not_retry_timeout_or_503_by_default() {
 }
 
 #[test]
+fn extra_tries_zero_finishes_get_on_timeout_and_503() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    let mut out = NetOut::new();
+
+    let mut timeout_call = anonymous(80);
+    timeout_call.retry = RetryLimit::ExtraTries(0);
+    machine.submit(timeout_call, 0, &mut out).unwrap();
+    let cancel_gen = send_gen(&out);
+    out.clear();
+    machine.on_outcome(
+        HostOutcome {
+            req_id: 80,
+            cancel_gen,
+            result: HostResult::Timeout,
+        },
+        1,
+        0,
+        &mut out,
+    );
+    assert_eq!(out.finish[0].kind, FinishKind::Timeout);
+    assert_eq!(machine.errors().get(0).unwrap().kind, ApiErrorKind::Timeout);
+    assert_eq!(machine.next_due_ms(), None);
+
+    let mut http_call = anonymous(81);
+    http_call.retry = RetryLimit::ExtraTries(0);
+    machine.submit(http_call, 2, &mut out).unwrap();
+    let cancel_gen = send_gen(&out);
+    out.clear();
+    machine.on_outcome(http(81, cancel_gen, 503), 3, 0, &mut out);
+    assert_eq!(out.finish[0].kind, FinishKind::Http);
+    assert_eq!(out.finish[0].status, 503);
+    assert_eq!(machine.errors().len(), 2);
+    machine.tick(10_000, 0, &mut out);
+    assert!(out.send.is_empty());
+}
+
+#[test]
 fn zero_retry_failures_still_trip_health() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    for req in 80..85 {
-        let mut call = post(req);
+    for req in 82..87 {
+        let mut call = anonymous(req);
         call.retry = RetryLimit::ExtraTries(0);
         machine.submit(call, req, &mut out).unwrap();
         let cancel_gen = send_gen(&out);
@@ -82,6 +120,36 @@ fn post_retries_when_opted_in() {
     machine.on_outcome(http(72, cancel_gen, 503), 0, 0, &mut out);
     assert!(out.finish.is_empty());
     assert_eq!(machine.next_due_ms(), Some(1_000));
+    machine.tick(1_000, 0, &mut out);
+    let cancel_gen = send_gen(&out);
+    out.clear();
+    machine.on_outcome(http(72, cancel_gen, 503), 1_000, 0, &mut out);
+    assert_eq!(out.finish[0].kind, FinishKind::Http);
+    assert_eq!(out.finish[0].status, 503);
+    assert_eq!(machine.next_due_ms(), None);
+}
+
+#[test]
+fn extra_tries_above_config_are_clamped() {
+    let mut machine = NetMachine::new(crate::RetryConfig {
+        extra_tries: 1,
+        ..crate::RetryConfig::DEFAULT
+    });
+    ready(&mut machine);
+    let mut out = NetOut::new();
+    let mut call = anonymous(87);
+    call.retry = RetryLimit::ExtraTries(8);
+    machine.submit(call, 0, &mut out).unwrap();
+    let cancel_gen = send_gen(&out);
+    out.clear();
+    machine.on_outcome(http(87, cancel_gen, 503), 0, 0, &mut out);
+    assert!(out.finish.is_empty());
+    machine.tick(1_000, 0, &mut out);
+    let cancel_gen = send_gen(&out);
+    out.clear();
+    machine.on_outcome(http(87, cancel_gen, 503), 1_000, 0, &mut out);
+    assert_eq!(out.finish[0].kind, FinishKind::Http);
+    assert_eq!(machine.next_due_ms(), None);
 }
 
 #[test]
@@ -102,6 +170,29 @@ fn silent_host_times_out_inflight_and_aborts() {
     assert_eq!(out.abort[0].cancel_gen, cancel_gen);
     assert_eq!(machine.errors().get(0).unwrap().kind, ApiErrorKind::Timeout);
     assert_eq!(machine.next_due_ms(), Some(1_060));
+}
+
+#[test]
+fn one_tick_expires_two_inflight_calls() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    let mut out = NetOut::new();
+    let mut first = anonymous(76);
+    first.timeout_ms = 15;
+    first.retry = RetryLimit::ExtraTries(0);
+    let mut second = anonymous(77);
+    second.timeout_ms = 15;
+    second.retry = RetryLimit::ExtraTries(0);
+    machine.submit(first, 0, &mut out).unwrap();
+    machine.submit(second, 0, &mut out).unwrap();
+    out.clear();
+    machine.tick(15, 0, &mut out);
+    assert_eq!(out.abort.len(), 2);
+    assert_eq!(out.abort[0].req_id, 76);
+    assert_eq!(out.abort[1].req_id, 77);
+    assert_eq!(out.finish.len(), 2);
+    assert_eq!(out.finish[0].kind, FinishKind::Timeout);
+    assert_eq!(out.finish[1].kind, FinishKind::Timeout);
 }
 
 #[test]
@@ -146,6 +237,11 @@ fn reset_session_cancels_waiting_inflight_and_retry_session_calls() {
     assert!(out.abort.is_empty());
     assert_eq!(out.send.len(), 1);
     assert_eq!(out.send[0].req_id, 91);
+    let anonymous_gen = out.send[0].cancel_gen;
+    out.clear();
+    machine.on_outcome(http(91, anonymous_gen, 200), 1, 0, &mut out);
+    assert_eq!(out.finish[0].req_id, 91);
+    assert_eq!(out.finish[0].kind, FinishKind::Ok);
 
     ready(&mut machine);
     out.clear();

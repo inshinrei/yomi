@@ -19,12 +19,16 @@ pub enum HttpMethod {
 
 impl HttpMethod {
     /// GET, HEAD, PUT, and DELETE retry under [`RetryLimit::MethodDefault`].
-    pub fn retries_by_default(self) -> bool {
+    pub(crate) fn retries_by_default(self) -> bool {
         matches!(self, Self::Get | Self::Head | Self::Put | Self::Delete)
     }
 }
 
-/// Per-call retry budget. Method default is not a numeric sentinel.
+/// Per-call retry budget, clamped by [`crate::RetryConfig::extra_tries`].
+///
+/// [`Self::MethodDefault`] retries GET, HEAD, PUT, and DELETE up to the config
+/// limit. POST and PATCH finish on the first retryable failure unless the call
+/// sets [`Self::ExtraTries`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetryLimit {
     MethodDefault,

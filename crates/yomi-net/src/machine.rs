@@ -123,11 +123,7 @@ impl NetMachine {
                 index += 1;
                 continue;
             }
-            let held = self.held.remove(index);
-            if let HoldState::Inflight { cancel_gen, .. } = held.state {
-                abort(held.call.req_id, cancel_gen, out);
-            }
-            finish(held.call.req_id, 0, FinishKind::Cancelled, Vec::new(), out);
+            drop_held(self.held.remove(index), FinishKind::Cancelled, out);
         }
     }
 
@@ -180,11 +176,7 @@ impl NetMachine {
         let Some(index) = self.held.iter().position(|held| held.call.req_id == req_id) else {
             return;
         };
-        let held = self.held.remove(index);
-        if let HoldState::Inflight { cancel_gen, .. } = held.state {
-            abort(held.call.req_id, cancel_gen, out);
-        }
-        finish(held.call.req_id, 0, FinishKind::Cancelled, Vec::new(), out);
+        drop_held(self.held.remove(index), FinishKind::Cancelled, out);
     }
 
     pub fn on_outcome(
@@ -348,10 +340,7 @@ impl NetMachine {
 
     fn fail_held(&mut self, out: &mut NetOut) {
         for held in self.held.drain(..) {
-            if let HoldState::Inflight { cancel_gen, .. } = held.state {
-                abort(held.call.req_id, cancel_gen, out);
-            }
-            finish(held.call.req_id, 0, FinishKind::Offline, Vec::new(), out);
+            drop_held(held, FinishKind::Offline, out);
         }
     }
 
@@ -382,6 +371,13 @@ fn finish(req_id: u64, status: u16, kind: FinishKind, body: Vec<u8>, out: &mut N
 
 fn abort(req_id: u64, cancel_gen: CancelGen, out: &mut NetOut) {
     out.abort.push(NetAbort { req_id, cancel_gen });
+}
+
+fn drop_held(held: Held, kind: FinishKind, out: &mut NetOut) {
+    if let HoldState::Inflight { cancel_gen, .. } = held.state {
+        abort(held.call.req_id, cancel_gen, out);
+    }
+    finish(held.call.req_id, 0, kind, Vec::new(), out);
 }
 
 enum ReadyTarget<'a> {
