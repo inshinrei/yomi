@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 compact_str = { version = "=0.9.0", default-features = false }
 smallvec = { version = "=1.16.7", default-features = false }
-yomi-core = { path = "../yomi-core" }
 yomi-prim = { path = "../yomi-prim" }
 yomi-storage = { path = "../yomi-storage" }
 

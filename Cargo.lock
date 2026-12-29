@@ -638,7 +638,6 @@ version = "0.0.0"
 dependencies = [
  "compact_str",
  "smallvec",
- "yomi-core",
  "yomi-prim",
  "yomi-storage",
 ]
@@ -669,7 +668,6 @@ version = "0.0.0"
 name = "yomi-sim"
 version = "0.0.0"
 dependencies = [
- "compact_str",
  "smallvec",
  "yomi-apple",
  "yomi-core",

@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use compact_str::CompactString;
 use smallvec::SmallVec;
 use yomi_prim::CancelGen;
@@ -15,8 +17,8 @@ pub enum HttpMethod {
     Head = 5,
 }
 
-/// Session calls wait for URL, live session, and a finished recovery flight.
-/// Anonymous calls skip the session and recovery waits.
+/// Session calls wait for the API base URL, a live session, and recovery.
+/// Anonymous calls carry their own absolute URL and skip those waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum RequestScope {
@@ -27,28 +29,21 @@ pub enum RequestScope {
 /// Request payload. Media stays behind `BlobId`; the host reads the slice at send time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestBody {
-    Empty,
     Bytes(Vec<u8>),
     BlobSlice { blob: BlobId, offset: u64, len: u32 },
 }
 
-/// L2 HTTP route. The L4 host attaches credentials when it executes the effect.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HttpRoute {
-    pub method: HttpMethod,
-    pub url: CompactString,
-    pub headers: SmallVec<[(CompactString, CompactString); 6]>,
-    pub timeout_ms: u32,
-    pub scope: RequestScope,
-    pub session_gen: u32,
-}
-
-/// One submitted call. `req_id` is the same id core put on `NetEffect`.
+/// One submitted call. Session `url` is a path; anonymous `url` is absolute.
+/// The L4 host attaches credentials when it executes the composed effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpCall {
     pub req_id: u64,
-    pub route: HttpRoute,
+    pub method: HttpMethod,
+    pub url: CompactString,
+    pub headers: SmallVec<[(CompactString, CompactString); 6]>,
     pub body: RequestBody,
+    pub timeout_ms: u32,
+    pub scope: RequestScope,
 }
 
 /// Pure descriptor the L4 host executes with `fetch` or `URLSession`.
@@ -61,58 +56,25 @@ pub struct HttpRequestEffect {
     pub body: RequestBody,
     pub timeout_ms: u32,
     pub cancel_gen: CancelGen,
-    pub session_gen: u32,
 }
 
-/// Host result for one attempt. Stale `cancel_gen` or `session_gen` is dropped.
+/// Host result kind for one attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostOutcome {
-    Http {
-        req_id: u64,
-        cancel_gen: CancelGen,
-        session_gen: u32,
-        status: u16,
-        body: Vec<u8>,
-    },
-    Transport {
-        req_id: u64,
-        cancel_gen: CancelGen,
-        session_gen: u32,
-    },
-    Timeout {
-        req_id: u64,
-        cancel_gen: CancelGen,
-        session_gen: u32,
-    },
+pub enum HostResult {
+    Http { status: u16, body: Vec<u8> },
+    Transport,
+    Timeout,
 }
 
-impl HostOutcome {
-    pub fn req_id(&self) -> u64 {
-        match self {
-            Self::Http { req_id, .. }
-            | Self::Transport { req_id, .. }
-            | Self::Timeout { req_id, .. } => *req_id,
-        }
-    }
-
-    pub fn cancel_gen(&self) -> CancelGen {
-        match self {
-            Self::Http { cancel_gen, .. }
-            | Self::Transport { cancel_gen, .. }
-            | Self::Timeout { cancel_gen, .. } => *cancel_gen,
-        }
-    }
-
-    pub fn session_gen(&self) -> u32 {
-        match self {
-            Self::Http { session_gen, .. }
-            | Self::Transport { session_gen, .. }
-            | Self::Timeout { session_gen, .. } => *session_gen,
-        }
-    }
+/// Host result for one attempt. A stale `cancel_gen` is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostOutcome {
+    pub req_id: u64,
+    pub cancel_gen: CancelGen,
+    pub result: HostResult,
 }
 
-/// Why a call finished. Retryable kinds are 5xx, 429, transport, and timeout.
+/// Why a call finished. Exhausted retries keep the last cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum FinishKind {
@@ -122,10 +84,9 @@ pub enum FinishKind {
     Timeout = 3,
     Offline = 4,
     Cancelled = 5,
-    Exhausted = 6,
 }
 
-/// Terminal result for one `req_id`. The host turns this into `Event::NetResult`.
+/// Terminal result for one `req_id`. `body` is wire bytes for the codec edge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetFinish {
     pub req_id: u64,
@@ -134,12 +95,31 @@ pub struct NetFinish {
     pub body: Vec<u8>,
 }
 
-/// Machine output: a host send, or a terminal finish.
-/// `Send` is boxed so the enum stays close to `NetFinish` instead of 384 B.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NetOut {
-    Send(Box<HttpRequestEffect>),
-    Finish(NetFinish),
+/// Host must stop this in-flight attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetAbort {
+    pub req_id: u64,
+    pub cancel_gen: CancelGen,
+}
+
+/// Collected machine output. A struct avoids boxing every send.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetOut {
+    pub send: Vec<HttpRequestEffect>,
+    pub abort: Vec<NetAbort>,
+    pub finish: Vec<NetFinish>,
+}
+
+impl NetOut {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.send.clear();
+        self.abort.clear();
+        self.finish.clear();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,8 +135,6 @@ pub enum ApiErrorKind {
     Http = 0,
     Transport = 1,
     Timeout = 2,
-    Offline = 3,
-    Exhausted = 4,
 }
 
 /// Fixed ring entry. Copy, no heap, so push after init allocates nothing.
@@ -170,7 +148,6 @@ pub struct ApiError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetError {
-    WaitFull,
-    InflightFull,
+    Full,
     Duplicate,
 }

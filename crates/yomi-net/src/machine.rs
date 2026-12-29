@@ -1,13 +1,14 @@
-use yomi_core::NetEffect;
+use alloc::vec::Vec;
+
+use compact_str::CompactString;
 use yomi_prim::CancelGen;
 
 use crate::config::RetryConfig;
-use crate::core_bridge::call_from_core;
-use crate::retry::{retry_delay_ms, retryable_outcome, success_status};
+use crate::retry::{retry_delay_ms, retryable_outcome, success_status, valid_status};
 use crate::ring::ApiErrorsRing;
 use crate::types::{
-    ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HttpCall, HttpRequestEffect,
-    HttpRoute, NetError, NetFinish, NetOut, RequestScope,
+    ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall,
+    HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestScope,
 };
 
 struct Live {
@@ -22,15 +23,17 @@ struct RetryWait {
 }
 
 /// Pure HTTP NetPort machine. Time and jitter enter as caller arguments.
+///
+/// The L2 caller encodes request bytes through the codec edge before [`Self::submit`]
+/// and decodes a finish body through `EdgeSession::decode`. This crate carries wire
+/// bytes only.
 pub struct NetMachine {
     config: RetryConfig,
     online: bool,
     paused: bool,
     session_live: bool,
     recovery_in_flight: bool,
-    api_url_set: bool,
-    session_gen: u32,
-    health: ApiHealth,
+    api_base: Option<CompactString>,
     consecutive: u8,
     ring: ApiErrorsRing,
     waiting: Vec<HttpCall>,
@@ -47,9 +50,7 @@ impl NetMachine {
             paused: false,
             session_live: false,
             recovery_in_flight: false,
-            api_url_set: false,
-            session_gen: 0,
-            health: ApiHealth::Available,
+            api_base: None,
             consecutive: 0,
             ring: ApiErrorsRing::new(),
             waiting: Vec::new(),
@@ -59,133 +60,92 @@ impl NetMachine {
         }
     }
 
-    pub fn with_defaults() -> Self {
-        Self::new(RetryConfig::DEFAULT)
-    }
-
     pub fn config(&self) -> RetryConfig {
         self.config
     }
 
     pub fn health(&self) -> ApiHealth {
-        self.health
-    }
-
-    pub fn consecutive_failures(&self) -> u8 {
-        self.consecutive
+        if self.consecutive >= self.config.health_trip {
+            ApiHealth::Unavailable
+        } else {
+            ApiHealth::Available
+        }
     }
 
     pub fn errors(&self) -> &ApiErrorsRing {
         &self.ring
     }
 
-    pub fn waiting_len(&self) -> usize {
-        self.waiting.len()
+    /// Earliest retry deadline, if any call is waiting to retry.
+    pub fn next_due_ms(&self) -> Option<u64> {
+        self.retrying.iter().map(|wait| wait.due_ms).min()
     }
 
-    pub fn inflight_len(&self) -> usize {
-        self.inflight.len()
-    }
-
-    pub fn session_gen(&self) -> u32 {
-        self.session_gen
-    }
-
-    pub fn set_online(&mut self, online: bool, now_ms: u64, out: &mut Vec<NetOut>) {
+    pub fn set_online(&mut self, online: bool, now_ms: u64, out: &mut NetOut) {
         self.online = online;
         if online {
-            self.flush_waiting(out);
+            self.release_ready(now_ms, out);
         } else {
-            self.fail_waiting(now_ms, out);
-            self.fail_retrying(now_ms, out);
-            self.fail_inflight(now_ms, out);
+            self.fail_held(out);
         }
     }
 
-    /// Pause new sends for the iOS suspend barrier. Waiting calls stay parked.
-    pub fn set_paused(&mut self, paused: bool, now_ms: u64, out: &mut Vec<NetOut>) {
+    /// Pause new sends for the iOS suspend barrier. Held calls stay parked.
+    pub fn set_paused(&mut self, paused: bool, now_ms: u64, out: &mut NetOut) {
         self.paused = paused;
         if !paused {
-            self.release_due(now_ms, out);
-            self.flush_waiting(out);
+            self.release_ready(now_ms, out);
         }
     }
 
-    pub fn set_session_live(&mut self, live: bool, out: &mut Vec<NetOut>) {
+    pub fn set_session_live(&mut self, live: bool, now_ms: u64, out: &mut NetOut) {
         self.session_live = live;
         if live {
-            self.flush_waiting(out);
+            self.release_ready(now_ms, out);
         }
     }
 
     /// F-025 seam: session calls park while recovery is in flight.
-    pub fn set_recovery_in_flight(&mut self, in_flight: bool, out: &mut Vec<NetOut>) {
+    pub fn set_recovery_in_flight(&mut self, in_flight: bool, now_ms: u64, out: &mut NetOut) {
         self.recovery_in_flight = in_flight;
         if !in_flight {
-            self.flush_waiting(out);
+            self.release_ready(now_ms, out);
         }
     }
 
-    pub fn set_api_url_ready(&mut self, ready: bool, out: &mut Vec<NetOut>) {
-        self.api_url_set = ready;
-        if ready {
-            self.flush_waiting(out);
+    pub fn set_api_base(&mut self, base: Option<CompactString>, now_ms: u64, out: &mut NetOut) {
+        self.api_base = base;
+        if self.api_base.is_some() {
+            self.release_ready(now_ms, out);
         }
     }
 
-    pub fn set_session_gen(&mut self, session_gen: u32, out: &mut Vec<NetOut>) {
-        if session_gen == self.session_gen {
-            return;
-        }
-        self.session_gen = session_gen;
-        self.drop_stale_session(out);
-    }
-
-    /// Consume a core `Effect::Net` ticket. HTTP route fields stay on the L2 caller.
-    pub fn submit_core(
-        &mut self,
-        effect: NetEffect,
-        route: HttpRoute,
-        now_ms: u64,
-        out: &mut Vec<NetOut>,
-    ) -> Result<(), NetError> {
-        self.submit(call_from_core(effect, route), now_ms, out)
-    }
-
-    pub fn submit(
-        &mut self,
-        mut call: HttpCall,
-        now_ms: u64,
-        out: &mut Vec<NetOut>,
-    ) -> Result<(), NetError> {
+    pub fn submit(&mut self, mut call: HttpCall, out: &mut NetOut) -> Result<(), NetError> {
         if self.known(call.req_id) {
             return Err(NetError::Duplicate);
         }
-        if call.route.timeout_ms == 0 {
-            call.route.timeout_ms = self.config.timeout_ms;
-        }
-        if call.route.session_gen != self.session_gen {
-            self.finish(call, 0, FinishKind::Cancelled, Vec::new(), out);
-            return Ok(());
+        if call.timeout_ms == 0 {
+            call.timeout_ms = self.config.timeout_ms;
         }
         if !self.online {
-            self.finish_offline(call, now_ms, out);
+            finish(call.req_id, 0, FinishKind::Offline, Vec::new(), out);
             return Ok(());
         }
-        if self.must_wait(&call) {
-            return self.park(call);
+        if self.held() >= usize::from(self.config.hold_cap) {
+            return Err(NetError::Full);
         }
-        if self.inflight.len() >= usize::from(self.config.inflight_cap) {
-            return Err(NetError::InflightFull);
+        if self.must_wait(&call) {
+            self.waiting.push(call);
+            return Ok(());
         }
         self.emit(call, 0, out);
         Ok(())
     }
 
-    pub fn cancel(&mut self, req_id: u64, out: &mut Vec<NetOut>) {
+    pub fn cancel(&mut self, req_id: u64, out: &mut NetOut) {
         if let Some(index) = self.waiting.iter().position(|call| call.req_id == req_id) {
             let call = self.waiting.remove(index);
-            self.finish(call, 0, FinishKind::Cancelled, Vec::new(), out);
+            finish(call.req_id, 0, FinishKind::Cancelled, Vec::new(), out);
             return;
         }
         if let Some(index) = self
@@ -194,7 +154,13 @@ impl NetMachine {
             .position(|wait| wait.live.call.req_id == req_id)
         {
             let wait = self.retrying.remove(index);
-            self.finish(wait.live.call, 0, FinishKind::Cancelled, Vec::new(), out);
+            finish(
+                wait.live.call.req_id,
+                0,
+                FinishKind::Cancelled,
+                Vec::new(),
+                out,
+            );
             return;
         }
         if let Some(index) = self
@@ -203,7 +169,8 @@ impl NetMachine {
             .position(|live| live.call.req_id == req_id)
         {
             let live = self.inflight.remove(index);
-            self.finish(live.call, 0, FinishKind::Cancelled, Vec::new(), out);
+            abort(live.call.req_id, live.cancel_gen, out);
+            finish(live.call.req_id, 0, FinishKind::Cancelled, Vec::new(), out);
         }
     }
 
@@ -211,57 +178,59 @@ impl NetMachine {
         &mut self,
         outcome: HostOutcome,
         now_ms: u64,
-        jitter_ms: u32,
-        out: &mut Vec<NetOut>,
+        jitter_u64: u64,
+        out: &mut NetOut,
     ) {
         let Some(index) = self
             .inflight
             .iter()
-            .position(|live| live.call.req_id == outcome.req_id())
+            .position(|live| live.call.req_id == outcome.req_id)
         else {
             return;
         };
         if !outcome
-            .cancel_gen()
+            .cancel_gen
             .is_current(self.inflight[index].cancel_gen)
-            || outcome.session_gen() != self.session_gen
         {
             return;
         }
         let live = self.inflight.remove(index);
         if retryable_outcome(&outcome) {
-            self.note_retryable(&live.call, &outcome, now_ms);
+            self.note_retryable(live.call.req_id, &outcome, now_ms);
             if live.attempt < self.config.extra_tries {
-                let delay = retry_delay_ms(self.config, live.attempt, jitter_ms);
+                let delay = retry_delay_ms(self.config, live.attempt, jitter_u64);
                 self.retrying.push(RetryWait {
                     live,
                     due_ms: now_ms.saturating_add(u64::from(delay)),
                 });
                 return;
             }
-            let (status, body) = outcome_status_body(outcome);
-            self.finish(live.call, status, FinishKind::Exhausted, body, out);
+            let (status, kind, body) = finish_parts(outcome);
+            finish(live.call.req_id, status, kind, body, out);
             return;
         }
-        self.note_reachable();
-        match outcome {
-            HostOutcome::Http { status, body, .. } if success_status(status) => {
-                self.finish(live.call, status, FinishKind::Ok, body, out);
+        self.consecutive = 0;
+        match outcome.result {
+            HostResult::Http { status, body } if success_status(status) => {
+                finish(live.call.req_id, status, FinishKind::Ok, body, out);
             }
-            HostOutcome::Http { status, body, .. } => {
+            HostResult::Http { status, body } => {
                 self.record_error(live.call.req_id, status, ApiErrorKind::Http, now_ms);
-                self.finish(live.call, status, FinishKind::Http, body, out);
+                finish(live.call.req_id, status, FinishKind::Http, body, out);
             }
-            HostOutcome::Transport { .. } | HostOutcome::Timeout { .. } => {}
+            HostResult::Transport | HostResult::Timeout => {}
         }
     }
 
-    pub fn tick(&mut self, now_ms: u64, out: &mut Vec<NetOut>) {
+    pub fn tick(&mut self, now_ms: u64, out: &mut NetOut) {
         if self.paused || !self.online {
             return;
         }
-        self.release_due(now_ms, out);
-        self.flush_waiting(out);
+        self.release_ready(now_ms, out);
+    }
+
+    fn held(&self) -> usize {
+        self.waiting.len() + self.inflight.len() + self.retrying.len()
     }
 
     fn known(&self, req_id: u64) -> bool {
@@ -277,23 +246,16 @@ impl NetMachine {
         if self.paused {
             return true;
         }
-        if call.route.scope == RequestScope::Anonymous {
+        if call.scope == RequestScope::Anonymous {
             return false;
         }
-        !self.api_url_set || !self.session_live || self.recovery_in_flight
+        self.api_base.is_none() || !self.session_live || self.recovery_in_flight
     }
 
-    fn park(&mut self, call: HttpCall) -> Result<(), NetError> {
-        if self.waiting.len() >= usize::from(self.config.wait_cap) {
-            return Err(NetError::WaitFull);
-        }
-        self.waiting.push(call);
-        Ok(())
-    }
-
-    fn emit(&mut self, call: HttpCall, attempt: u8, out: &mut Vec<NetOut>) {
+    fn emit(&mut self, call: HttpCall, attempt: u8, out: &mut NetOut) {
         let cancel_gen = self.cancel.next();
-        out.push(NetOut::Send(Box::new(effect_from(&call, cancel_gen))));
+        out.send
+            .push(effect_from(&call, cancel_gen, self.api_base.as_deref()));
         self.inflight.push(Live {
             call,
             cancel_gen,
@@ -301,33 +263,34 @@ impl NetMachine {
         });
     }
 
-    fn flush_waiting(&mut self, out: &mut Vec<NetOut>) {
+    fn release_ready(&mut self, now_ms: u64, out: &mut NetOut) {
         if !self.online || self.paused {
             return;
         }
+        self.release_due(now_ms, out);
+        self.flush_waiting(out);
+    }
+
+    fn flush_waiting(&mut self, out: &mut NetOut) {
         let mut index = 0;
         while index < self.waiting.len() {
             if self.must_wait(&self.waiting[index]) {
                 index += 1;
                 continue;
             }
-            if self.inflight.len() >= usize::from(self.config.inflight_cap) {
-                break;
-            }
             let call = self.waiting.remove(index);
             self.emit(call, 0, out);
         }
     }
 
-    fn release_due(&mut self, now_ms: u64, out: &mut Vec<NetOut>) {
+    fn release_due(&mut self, now_ms: u64, out: &mut NetOut) {
         let mut index = 0;
         while index < self.retrying.len() {
-            if self.retrying[index].due_ms > now_ms {
+            if self.retrying[index].due_ms > now_ms
+                || self.must_wait(&self.retrying[index].live.call)
+            {
                 index += 1;
                 continue;
-            }
-            if self.inflight.len() >= usize::from(self.config.inflight_cap) {
-                break;
             }
             let wait = self.retrying.remove(index);
             let attempt = wait.live.attempt.saturating_add(1);
@@ -335,75 +298,38 @@ impl NetMachine {
         }
     }
 
-    fn fail_waiting(&mut self, now_ms: u64, out: &mut Vec<NetOut>) {
+    fn fail_held(&mut self, out: &mut NetOut) {
         let waiting = core::mem::take(&mut self.waiting);
         for call in waiting {
-            self.finish_offline(call, now_ms, out);
-        }
-    }
-
-    fn fail_retrying(&mut self, now_ms: u64, out: &mut Vec<NetOut>) {
-        let retrying = core::mem::take(&mut self.retrying);
-        for wait in retrying {
-            self.finish_offline(wait.live.call, now_ms, out);
-        }
-    }
-
-    fn fail_inflight(&mut self, now_ms: u64, out: &mut Vec<NetOut>) {
-        let inflight = core::mem::take(&mut self.inflight);
-        for live in inflight {
-            self.finish_offline(live.call, now_ms, out);
-        }
-    }
-
-    fn drop_stale_session(&mut self, out: &mut Vec<NetOut>) {
-        let waiting = core::mem::take(&mut self.waiting);
-        for call in waiting {
-            if call.route.session_gen == self.session_gen {
-                self.waiting.push(call);
-            } else {
-                self.finish(call, 0, FinishKind::Cancelled, Vec::new(), out);
-            }
+            finish(call.req_id, 0, FinishKind::Offline, Vec::new(), out);
         }
         let retrying = core::mem::take(&mut self.retrying);
         for wait in retrying {
-            if wait.live.call.route.session_gen == self.session_gen {
-                self.retrying.push(wait);
-            } else {
-                self.finish(wait.live.call, 0, FinishKind::Cancelled, Vec::new(), out);
-            }
+            finish(
+                wait.live.call.req_id,
+                0,
+                FinishKind::Offline,
+                Vec::new(),
+                out,
+            );
         }
         let inflight = core::mem::take(&mut self.inflight);
         for live in inflight {
-            if live.call.route.session_gen == self.session_gen {
-                self.inflight.push(live);
-            } else {
-                self.finish(live.call, 0, FinishKind::Cancelled, Vec::new(), out);
-            }
+            abort(live.call.req_id, live.cancel_gen, out);
+            finish(live.call.req_id, 0, FinishKind::Offline, Vec::new(), out);
         }
     }
 
-    fn finish_offline(&mut self, call: HttpCall, now_ms: u64, out: &mut Vec<NetOut>) {
-        self.record_error(call.req_id, 0, ApiErrorKind::Offline, now_ms);
-        self.finish(call, 0, FinishKind::Offline, Vec::new(), out);
-    }
-
-    fn note_retryable(&mut self, call: &HttpCall, outcome: &HostOutcome, now_ms: u64) {
-        let (status, kind) = match outcome {
-            HostOutcome::Http { status, .. } => (*status, ApiErrorKind::Http),
-            HostOutcome::Transport { .. } => (0, ApiErrorKind::Transport),
-            HostOutcome::Timeout { .. } => (0, ApiErrorKind::Timeout),
+    fn note_retryable(&mut self, req_id: u64, outcome: &HostOutcome, now_ms: u64) {
+        let (status, kind) = match &outcome.result {
+            HostResult::Http { status, .. } if valid_status(*status) => {
+                (*status, ApiErrorKind::Http)
+            }
+            HostResult::Timeout => (0, ApiErrorKind::Timeout),
+            HostResult::Http { .. } | HostResult::Transport => (0, ApiErrorKind::Transport),
         };
-        self.record_error(call.req_id, status, kind, now_ms);
+        self.record_error(req_id, status, kind, now_ms);
         self.consecutive = self.consecutive.saturating_add(1);
-        if self.consecutive >= self.config.health_trip {
-            self.health = ApiHealth::Unavailable;
-        }
-    }
-
-    fn note_reachable(&mut self) {
-        self.consecutive = 0;
-        self.health = ApiHealth::Available;
     }
 
     fn record_error(&mut self, req_id: u64, status: u16, kind: ApiErrorKind, now_ms: u64) {
@@ -414,40 +340,64 @@ impl NetMachine {
             kind,
         });
     }
+}
 
-    fn finish(
-        &mut self,
-        call: HttpCall,
-        status: u16,
-        kind: FinishKind,
-        body: Vec<u8>,
-        out: &mut Vec<NetOut>,
-    ) {
-        out.push(NetOut::Finish(NetFinish {
-            req_id: call.req_id,
-            status,
-            kind,
-            body,
-        }));
+impl Default for NetMachine {
+    fn default() -> Self {
+        Self::new(RetryConfig::DEFAULT)
     }
 }
 
-fn effect_from(call: &HttpCall, cancel_gen: CancelGen) -> HttpRequestEffect {
+fn finish(req_id: u64, status: u16, kind: FinishKind, body: Vec<u8>, out: &mut NetOut) {
+    out.finish.push(NetFinish {
+        req_id,
+        status,
+        kind,
+        body,
+    });
+}
+
+fn abort(req_id: u64, cancel_gen: CancelGen, out: &mut NetOut) {
+    out.abort.push(NetAbort { req_id, cancel_gen });
+}
+
+fn effect_from(
+    call: &HttpCall,
+    cancel_gen: CancelGen,
+    api_base: Option<&str>,
+) -> HttpRequestEffect {
     HttpRequestEffect {
         req_id: call.req_id,
-        method: call.route.method,
-        url: call.route.url.clone(),
-        headers: call.route.headers.clone(),
+        method: call.method,
+        url: compose_url(call, api_base),
+        headers: call.headers.clone(),
         body: call.body.clone(),
-        timeout_ms: call.route.timeout_ms,
+        timeout_ms: call.timeout_ms,
         cancel_gen,
-        session_gen: call.route.session_gen,
     }
 }
 
-fn outcome_status_body(outcome: HostOutcome) -> (u16, Vec<u8>) {
-    match outcome {
-        HostOutcome::Http { status, body, .. } => (status, body),
-        HostOutcome::Transport { .. } | HostOutcome::Timeout { .. } => (0, Vec::new()),
+fn compose_url(call: &HttpCall, api_base: Option<&str>) -> CompactString {
+    if call.scope == RequestScope::Anonymous {
+        return call.url.clone();
+    }
+    let Some(base) = api_base else {
+        return call.url.clone();
+    };
+    let mut url = CompactString::from(base.trim_end_matches('/'));
+    if !call.url.starts_with('/') {
+        url.push('/');
+    }
+    url.push_str(&call.url);
+    url
+}
+
+fn finish_parts(outcome: HostOutcome) -> (u16, FinishKind, Vec<u8>) {
+    match outcome.result {
+        HostResult::Http { status, body } if valid_status(status) => {
+            (status, FinishKind::Http, body)
+        }
+        HostResult::Timeout => (0, FinishKind::Timeout, Vec::new()),
+        HostResult::Http { .. } | HostResult::Transport => (0, FinishKind::Transport, Vec::new()),
     }
 }
