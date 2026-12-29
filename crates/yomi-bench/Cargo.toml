@@ -61,6 +61,7 @@ path = "src/bin/write_tx.rs"
 [[bin]]
 name = "yomi-outbox-claim"
 path = "src/bin/outbox_claim.rs"
+required-features = ["count-alloc"]
 
 [[bin]]
 name = "yomi-b1"

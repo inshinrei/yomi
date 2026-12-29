@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use yomi_apple::NativeStore;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
-use yomi_outbox::{OutboxConfig, OutboxWorker};
+use yomi_outbox::{LeaseOutcome, OutboxConfig, OutboxWorker};
 use yomi_prim::Counter;
 use yomi_storage::{ID_MIGRATIONS, OutboxInsert, SCHEMA_VERSION, StoragePort};
 
@@ -41,12 +41,12 @@ fn claim(
     worker: &mut OutboxWorker,
     now_ms: u64,
     online: bool,
-) -> Option<u64> {
+) -> Option<(u64, u64)> {
     store
         .write_tx(|tx| {
             Ok(worker
                 .claim_next(tx, now_ms, online)?
-                .map(|(meta, _)| meta.seq_id()))
+                .map(|(meta, _, lease_gen)| (meta.seq_id(), lease_gen)))
         })
         .unwrap()
 }
@@ -56,17 +56,27 @@ fn fail(
     store: &mut NativeStore,
     worker: &mut OutboxWorker,
     seq: u64,
+    lease_gen: u64,
     retryable: bool,
     online: bool,
     retry_after: Option<u64>,
     now_ms: u64,
     jitter: u64,
-) {
+) -> LeaseOutcome {
     store
         .write_tx(|tx| {
-            worker.record_failure(tx, seq, retryable, online, retry_after, now_ms, jitter)
+            worker.record_failure(
+                tx,
+                seq,
+                lease_gen,
+                retryable,
+                online,
+                retry_after,
+                now_ms,
+                jitter,
+            )
         })
-        .unwrap();
+        .unwrap()
 }
 
 #[test]
@@ -84,8 +94,19 @@ fn sqlite_offline_period_burns_zero_attempts() {
             .attempts,
         0
     );
-    assert_eq!(claim(&mut store, &mut worker, 10, true), Some(seq));
-    fail(&mut store, &mut worker, seq, true, false, None, 20, 0);
+    let (claimed, lease_gen) = claim(&mut store, &mut worker, 10, true).unwrap();
+    assert_eq!(claimed, seq);
+    fail(
+        &mut store,
+        &mut worker,
+        seq,
+        lease_gen,
+        true,
+        false,
+        None,
+        20,
+        0,
+    );
     let state = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
     assert_eq!(state.attempts, 0);
     assert_eq!(state.status, 0);
@@ -97,12 +118,59 @@ fn sqlite_crashed_lease_recovers_exactly_at_thirty_seconds() {
     let mut store = open_migrated(&path);
     let seq = enqueue(&mut store, 1, 1_000);
     let mut worker = OutboxWorker::with_defaults();
-    assert_eq!(claim(&mut store, &mut worker, 1_000, true), Some(seq));
+    assert_eq!(
+        claim(&mut store, &mut worker, 1_000, true).map(|row| row.0),
+        Some(seq)
+    );
     store.crash_close().unwrap();
     let mut store = open_migrated(&path);
     let mut recovered = OutboxWorker::with_defaults();
     assert!(claim(&mut store, &mut recovered, 30_999, true).is_none());
-    assert_eq!(claim(&mut store, &mut recovered, 31_000, true), Some(seq));
+    assert_eq!(
+        claim(&mut store, &mut recovered, 31_000, true).map(|row| row.0),
+        Some(seq)
+    );
+}
+
+#[test]
+fn sqlite_crash_before_commit_during_claim_leaves_pending() {
+    let path = scratch("claim-crash");
+    let mut store = open_migrated(&path);
+    let seq = enqueue(&mut store, 1, 10);
+    store
+        .crash_before_commit(|tx| {
+            let mut worker = OutboxWorker::with_defaults();
+            worker.claim_next(tx, 10, true)?;
+            Ok(())
+        })
+        .unwrap();
+    let store = open_migrated(&path);
+    let state = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
+    assert_eq!(state.status, 0);
+    assert!(state.claimable);
+    assert_eq!(state.lease_gen, 0);
+}
+
+#[test]
+fn sqlite_stale_failure_does_not_overwrite_a_newer_lease() {
+    let path = scratch("stale");
+    let mut store = open_migrated(&path);
+    let seq = enqueue(&mut store, 1, 0);
+    let mut first = OutboxWorker::with_defaults();
+    let (_, lease_gen1) = claim(&mut store, &mut first, 0, true).unwrap();
+    let mut second = OutboxWorker::with_defaults();
+    let (_, lease_gen2) = claim(&mut store, &mut second, 30_000, true).unwrap();
+    assert_ne!(lease_gen1, lease_gen2);
+    assert_eq!(
+        fail(
+            &mut store, &mut first, seq, lease_gen1, true, true, None, 30_000, 0
+        ),
+        LeaseOutcome::Stale
+    );
+    let state = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
+    assert_eq!(state.status, 1);
+    assert_eq!(state.attempts, 0);
+    assert_eq!(state.lease_gen, lease_gen2);
 }
 
 #[test]
@@ -111,8 +179,18 @@ fn sqlite_backoff_retry_after_and_attempt_budget() {
     let mut store = open_migrated(&path);
     let seq = enqueue(&mut store, 1, 0);
     let mut worker = OutboxWorker::with_defaults();
-    assert_eq!(claim(&mut store, &mut worker, 0, true), Some(seq));
-    fail(&mut store, &mut worker, seq, true, true, None, 0, 0);
+    let (_, lease_gen) = claim(&mut store, &mut worker, 0, true).unwrap();
+    fail(
+        &mut store,
+        &mut worker,
+        seq,
+        lease_gen,
+        true,
+        true,
+        None,
+        0,
+        0,
+    );
     assert_eq!(
         store
             .read_tx(|rx| rx.outbox_state(seq))
@@ -122,11 +200,12 @@ fn sqlite_backoff_retry_after_and_attempt_budget() {
         1_000
     );
     assert!(claim(&mut store, &mut worker, 999, true).is_none());
-    assert_eq!(claim(&mut store, &mut worker, 1_000, true), Some(seq));
+    let (_, lease_gen) = claim(&mut store, &mut worker, 1_000, true).unwrap();
     fail(
         &mut store,
         &mut worker,
         seq,
+        lease_gen,
         true,
         true,
         Some(5_000),
@@ -149,8 +228,18 @@ fn sqlite_permanent_and_fifth_online_failure_dead_letter() {
     let mut store = open_migrated(&path);
     let perm = enqueue(&mut store, 1, 0);
     let mut worker = OutboxWorker::with_defaults();
-    assert_eq!(claim(&mut store, &mut worker, 0, true), Some(perm));
-    fail(&mut store, &mut worker, perm, false, true, None, 0, 0);
+    let (_, lease_gen) = claim(&mut store, &mut worker, 0, true).unwrap();
+    fail(
+        &mut store,
+        &mut worker,
+        perm,
+        lease_gen,
+        false,
+        true,
+        None,
+        0,
+        0,
+    );
     assert_eq!(
         store
             .read_tx(|rx| rx.outbox_state(perm))
@@ -163,8 +252,18 @@ fn sqlite_permanent_and_fifth_online_failure_dead_letter() {
     let seq = enqueue(&mut store, 2, 1);
     let mut now = 1u64;
     for _ in 0..5 {
-        assert_eq!(claim(&mut store, &mut worker, now, true), Some(seq));
-        fail(&mut store, &mut worker, seq, true, true, None, now, 0);
+        let (_, lease_gen) = claim(&mut store, &mut worker, now, true).unwrap();
+        fail(
+            &mut store,
+            &mut worker,
+            seq,
+            lease_gen,
+            true,
+            true,
+            None,
+            now,
+            0,
+        );
         now = store
             .read_tx(|rx| rx.outbox_state(seq))
             .unwrap()
@@ -185,16 +284,22 @@ fn sqlite_dead_letter_never_exceeds_two_hundred() {
     let mut seq = 0;
     while seq < 201 {
         let id = enqueue_raw(&mut store, seq, seq);
-        assert_eq!(claim(&mut store, &mut worker, seq, true), Some(id));
-        fail(&mut store, &mut worker, id, false, true, None, seq, 0);
+        let (_, lease_gen) = claim(&mut store, &mut worker, seq, true).unwrap();
+        fail(
+            &mut store,
+            &mut worker,
+            id,
+            lease_gen,
+            false,
+            true,
+            None,
+            seq,
+            0,
+        );
         seq += 1;
     }
-    let pruned = store
-        .write_tx(|tx| worker.prune_dead_letter(tx, 201))
-        .unwrap();
-    assert_eq!(pruned, 1);
-    assert_eq!(worker.count(Counter::DeadLetterPruned), 1);
     assert_eq!(failed_count(&store, 201), 200);
+    assert_eq!(worker.count(Counter::DeadLetterPruned), 1);
     let age = OutboxConfig::DEFAULT.dead_letter_max_age_ms;
     store
         .write_tx(|tx| worker.prune_dead_letter(tx, age + 1))
@@ -210,9 +315,18 @@ fn sqlite_claim_order_is_created_at_then_seq() {
     let second = enqueue_raw(&mut store, 2, 40);
     let third = enqueue_raw(&mut store, 3, 40);
     let mut worker = OutboxWorker::with_defaults();
-    assert_eq!(claim(&mut store, &mut worker, 50, true), Some(second));
-    assert_eq!(claim(&mut store, &mut worker, 50, true), Some(third));
-    assert_eq!(claim(&mut store, &mut worker, 50, true), Some(first));
+    assert_eq!(
+        claim(&mut store, &mut worker, 50, true).map(|row| row.0),
+        Some(second)
+    );
+    assert_eq!(
+        claim(&mut store, &mut worker, 50, true).map(|row| row.0),
+        Some(third)
+    );
+    assert_eq!(
+        claim(&mut store, &mut worker, 50, true).map(|row| row.0),
+        Some(first)
+    );
 }
 
 #[test]
@@ -223,11 +337,12 @@ fn sqlite_backed_off_prefix_does_not_hide_later_ready_row() {
     let mut n = 0;
     while n < 50 {
         let seq = enqueue_raw(&mut store, n, n);
-        assert_eq!(claim(&mut store, &mut worker, 49, true), Some(seq));
+        let (_, lease_gen) = claim(&mut store, &mut worker, 49, true).unwrap();
         fail(
             &mut store,
             &mut worker,
             seq,
+            lease_gen,
             true,
             true,
             Some(1_000_000),
@@ -237,7 +352,21 @@ fn sqlite_backed_off_prefix_does_not_hide_later_ready_row() {
         n += 1;
     }
     let ready = enqueue_raw(&mut store, 99, 99);
-    assert_eq!(claim(&mut store, &mut worker, 99, true), Some(ready));
+    assert_eq!(
+        claim(&mut store, &mut worker, 99, true).map(|row| row.0),
+        Some(ready)
+    );
+}
+
+#[test]
+fn sqlite_clock_going_backwards_demotes_not_due_rows() {
+    let path = scratch("clock");
+    let mut store = open_migrated(&path);
+    let seq = enqueue_raw(&mut store, 1, 100);
+    let mut worker = OutboxWorker::with_defaults();
+    assert!(claim(&mut store, &mut worker, 50, true).is_none());
+    let state = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
+    assert!(!state.claimable);
 }
 
 fn failed_count(store: &NativeStore, last_seq: u64) -> u64 {

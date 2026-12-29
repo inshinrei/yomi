@@ -35,7 +35,7 @@ pub trait StorageTx: IdWrite {
         now_ms: u64,
         lease_ms: u64,
     ) -> Result<Option<OutboxClaim>, StorageError>;
-    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<(), StorageError>;
+    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError>;
     fn prune_outbox_dead_letter(
         &mut self,
         now_ms: u64,
@@ -77,6 +77,14 @@ pub struct OutboxState {
     pub attempts: u8,
     pub status: u8,
     pub claimable: bool,
+    pub lease_gen: u64,
+    pub failed_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseWrite {
+    Applied,
+    Stale,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +100,8 @@ pub struct OutboxFail {
     pub attempts: u8,
     pub next_retry_at_ms: u64,
     pub claimable: bool,
+    pub lease_gen: u64,
+    pub failed_at_ms: u64,
 }
 
 pub trait StoragePort {

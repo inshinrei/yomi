@@ -1,14 +1,17 @@
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use yomi_storage::{
-    COUNT_FAILED_SQL, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL,
-    OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECOVER_SQL, OUTBOX_STATE_SQL,
-    OutboxClaim, OutboxFail, OutboxState, StorageError, put_u64, take_u64,
+    COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL,
+    OUTBOX_DUE_SQL, OUTBOX_EVICT_SQL, OUTBOX_EXPIRED_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL,
+    OUTBOX_PROMOTE_SQL, OUTBOX_RECONCILE_BATCH, OUTBOX_RECOVER_SQL, OUTBOX_STATE_SQL, OutboxClaim,
+    OutboxFail, OutboxState, StorageError, put_u64, take_u64,
 };
 
 use crate::sql::{map_err, map_row_err};
 
 pub(crate) struct OutboxWrite<'conn> {
     demote: CachedStatement<'conn>,
+    due: CachedStatement<'conn>,
+    expired: CachedStatement<'conn>,
     promote: CachedStatement<'conn>,
     recover: CachedStatement<'conn>,
     claim: CachedStatement<'conn>,
@@ -28,6 +31,8 @@ impl<'conn> OutboxWrite<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
             demote: conn.prepare_cached(OUTBOX_DEMOTE_SQL).map_err(map_err)?,
+            due: conn.prepare_cached(OUTBOX_DUE_SQL).map_err(map_err)?,
+            expired: conn.prepare_cached(OUTBOX_EXPIRED_SQL).map_err(map_err)?,
             promote: conn.prepare_cached(OUTBOX_PROMOTE_SQL).map_err(map_err)?,
             recover: conn.prepare_cached(OUTBOX_RECOVER_SQL).map_err(map_err)?,
             claim: conn.prepare_cached(OUTBOX_CLAIM_SQL).map_err(map_err)?,
@@ -51,11 +56,10 @@ impl<'conn> OutboxWrite<'conn> {
     ) -> Result<Option<OutboxClaim>, StorageError> {
         let now = put_u64(now_ms);
         self.demote.execute(params![now]).map_err(map_err)?;
-        self.promote.execute(params![now]).map_err(map_err)?;
-        self.recover.execute(params![now]).map_err(map_err)?;
+        self.reconcile(now)?;
         let found = self
             .claim
-            .query_row(params![0i64], |row| {
+            .query_row(params![0i64, now], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
@@ -77,13 +81,14 @@ impl<'conn> OutboxWrite<'conn> {
         };
         let seq_id = take_u64(seq);
         let lease_until_ms = now_ms.saturating_add(lease_ms);
-        let changed = self
+        let lease_gen = self
             .lease
-            .execute(params![seq, put_u64(lease_until_ms)])
-            .map_err(map_err)?;
-        if changed != 1 {
-            return Err(StorageError::Constraint);
-        }
+            .query_row(params![seq, put_u64(lease_until_ms)], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()
+            .map_err(map_row_err)?
+            .ok_or(StorageError::Constraint)?;
         Ok(Some(OutboxClaim {
             state: OutboxState {
                 seq_id,
@@ -97,12 +102,35 @@ impl<'conn> OutboxWrite<'conn> {
                 attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
                 status: 1,
                 claimable: false,
+                lease_gen: take_u64(lease_gen),
+                failed_at_ms: 0,
             },
             payload,
         }))
     }
 
-    pub(crate) fn fail(&mut self, fail: &OutboxFail) -> Result<(), StorageError> {
+    fn reconcile(&mut self, now: i64) -> Result<(), StorageError> {
+        let mut due = oldest_batch(&mut self.due, now)?;
+        let mut expired = oldest_batch(&mut self.expired, now)?;
+        let mut writes = 0;
+        while writes < OUTBOX_RECONCILE_BATCH {
+            match next_unready(&due, &expired) {
+                Some(Unready::Due(seq)) => {
+                    self.promote.execute(params![seq]).map_err(map_err)?;
+                    due.retain(|row| row.0 != seq);
+                }
+                Some(Unready::Lease(seq)) => {
+                    self.recover.execute(params![seq, now]).map_err(map_err)?;
+                    expired.retain(|row| row.0 != seq);
+                }
+                None => break,
+            }
+            writes += 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fail(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
         let changed = self
             .fail
             .execute(params![
@@ -111,12 +139,14 @@ impl<'conn> OutboxWrite<'conn> {
                 i64::from(fail.attempts),
                 put_u64(fail.next_retry_at_ms),
                 i64::from(fail.claimable),
+                put_u64(fail.failed_at_ms),
+                put_u64(fail.lease_gen),
             ])
             .map_err(map_err)?;
         if changed == 1 {
-            Ok(())
+            Ok(LeaseWrite::Applied)
         } else {
-            Err(StorageError::Constraint)
+            Ok(LeaseWrite::Stale)
         }
     }
 
@@ -126,11 +156,13 @@ impl<'conn> OutboxWrite<'conn> {
         max_age_ms: u64,
         max_rows: usize,
     ) -> Result<usize, StorageError> {
-        let cutoff = now_ms.saturating_sub(max_age_ms);
-        let aged = self
-            .age
-            .execute(params![put_u64(cutoff)])
-            .map_err(map_err)?;
+        let aged = if now_ms < max_age_ms {
+            0
+        } else {
+            self.age
+                .execute(params![put_u64(now_ms - max_age_ms)])
+                .map_err(map_err)?
+        };
         let count: i64 = self
             .failed_count
             .query_row([], |row| row.get(0))
@@ -162,6 +194,39 @@ impl<'conn> OutboxRead<'conn> {
     }
 }
 
+enum Unready {
+    Due(i64),
+    Lease(i64),
+}
+
+fn oldest_batch(stmt: &mut CachedStatement<'_>, now: i64) -> Result<Vec<(i64, u64)>, StorageError> {
+    let mut rows = stmt.query(params![now]).map_err(map_err)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(map_err)? {
+        let seq: i64 = row.get(0).map_err(map_row_err)?;
+        let created: i64 = row.get(1).map_err(map_row_err)?;
+        out.push((seq, take_u64(created)));
+    }
+    out.sort_unstable_by_key(|row| (row.1, take_u64(row.0)));
+    out.truncate(OUTBOX_RECONCILE_BATCH);
+    Ok(out)
+}
+
+fn next_unready(due: &[(i64, u64)], expired: &[(i64, u64)]) -> Option<Unready> {
+    match (due.first(), expired.first()) {
+        (None, None) => None,
+        (Some(due), None) => Some(Unready::Due(due.0)),
+        (None, Some(lease)) => Some(Unready::Lease(lease.0)),
+        (Some(due), Some(lease)) => {
+            if (due.1, take_u64(due.0)) <= (lease.1, take_u64(lease.0)) {
+                Some(Unready::Due(due.0))
+            } else {
+                Some(Unready::Lease(lease.0))
+            }
+        }
+    }
+}
+
 fn fetch_state(
     stmt: &mut CachedStatement<'_>,
     seq_id: u64,
@@ -179,6 +244,8 @@ fn fetch_state(
                 row.get::<_, i64>(7)?,
                 row.get::<_, i64>(8)?,
                 row.get::<_, i64>(9)?,
+                row.get::<_, i64>(10)?,
+                row.get::<_, i64>(11)?,
             ))
         })
         .optional()
@@ -196,6 +263,8 @@ fn fetch_state(
             attempts,
             status,
             claim,
+            lease_gen,
+            failed_at,
         )) => Ok(Some(OutboxState {
             seq_id,
             target_kind: u16::try_from(kind).map_err(|_| StorageError::Corrupt)?,
@@ -208,6 +277,8 @@ fn fetch_state(
             attempts: u8::try_from(attempts).map_err(|_| StorageError::Corrupt)?,
             status: u8::try_from(status).map_err(|_| StorageError::Corrupt)?,
             claimable: claim != 0,
+            lease_gen: take_u64(lease_gen),
+            failed_at_ms: take_u64(failed_at),
         })),
     }
 }

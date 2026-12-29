@@ -90,7 +90,19 @@ fn v3_outbox_rows_survive_the_claim_migration() {
             INSERT INTO outbox (
                 target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
                 created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
-            ) VALUES (1, 8, NULL, NULL, 1, x'70', 12, 0, 1012, 1, 0);",
+            ) VALUES (1, 8, NULL, NULL, 1, x'70', 12, 0, 1012, 1, 0);
+            INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 9, NULL, NULL, 1, x'70', 13, 50, 13, 0, 1);
+            INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 10, 1, 7, 1, x'70', 14, 0, 14, 0, 2);
+            INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status
+            ) VALUES (1, 11, NULL, NULL, 1, x'70', 15, 0, 15, 5, 3);",
         )
         .unwrap();
     }
@@ -99,13 +111,56 @@ fn v3_outbox_rows_survive_the_claim_migration() {
     store
         .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
         .unwrap();
-    assert_eq!(store.read_tx(|rx| rx.outbox_count()).unwrap(), 2);
+    assert_eq!(store.read_tx(|rx| rx.outbox_count()).unwrap(), 5);
     let ready = store.read_tx(|rx| rx.outbox_state(1)).unwrap().unwrap();
     assert_eq!(ready.status, 0);
     assert!(ready.claimable);
     let delayed = store.read_tx(|rx| rx.outbox_state(2)).unwrap().unwrap();
     assert_eq!(delayed.next_retry_at_ms, 1012);
     assert!(!delayed.claimable);
+    let leased = store.read_tx(|rx| rx.outbox_state(3)).unwrap().unwrap();
+    assert_eq!(leased.status, 1);
+    assert!(!leased.claimable);
+    let waiting = store.read_tx(|rx| rx.outbox_state(4)).unwrap().unwrap();
+    assert_eq!(waiting.status, 2);
+    assert!(!waiting.claimable);
+    let failed = store.read_tx(|rx| rx.outbox_state(5)).unwrap().unwrap();
+    assert_eq!(failed.status, 3);
+    assert!(!failed.claimable);
+    assert_eq!(failed.failed_at_ms, 15);
+}
+
+#[test]
+fn claimable_requires_pending_status() {
+    let path = scratch("claimable-status");
+    let mut store = migrated(&path);
+    store
+        .write_tx(|tx| {
+            tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 1,
+                op_kind: 1,
+                payload: b"p",
+                now_ms: 11,
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    let conn = store.connection().unwrap();
+    let err = conn
+        .execute(
+            "UPDATE outbox SET status = 3, claimable = 1 WHERE seq_id = 1",
+            [],
+        )
+        .unwrap_err();
+    assert!(matches!(err, rusqlite::Error::SqliteFailure(_, _)));
+    let err = conn
+        .execute(
+            "UPDATE outbox SET status = 2, claimable = 1, waiting_kind = 1, waiting_local = 1 WHERE seq_id = 1",
+            [],
+        )
+        .unwrap_err();
+    assert!(matches!(err, rusqlite::Error::SqliteFailure(_, _)));
 }
 
 #[test]
@@ -128,7 +183,7 @@ fn ready_waiting_and_failed_plans_use_partial_indexes() {
     assert!(lease.contains("outbox_due_lease"), "{lease}");
     assert!(!lease.contains("TEMP B-TREE"), "{lease}");
     assert_plan(&store, OUTBOX_WAITING_SQL, "outbox_waiting_remote");
-    assert_plan(&store, OUTBOX_FAILED_SQL, "outbox_failed");
+    assert_plan(&store, OUTBOX_FAILED_SQL, "outbox_failed_age");
 }
 
 #[test]
@@ -224,7 +279,7 @@ fn fill_outbox(store: &mut NativeStore, rows: u64) {
             }
             3 => {
                 conn.execute(
-                    "UPDATE outbox SET status = 3, claimable = 0 WHERE seq_id = ?1",
+                    "UPDATE outbox SET status = 3, claimable = 0, failed_at_ms = created_at_ms WHERE seq_id = ?1",
                     [seq as i64],
                 )
                 .unwrap();

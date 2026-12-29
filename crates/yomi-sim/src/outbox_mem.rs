@@ -1,6 +1,6 @@
 use yomi_storage::{
-    IdRow, OutboxClaim, OutboxFail, OutboxInsert, OutboxRow, OutboxState, RemoteKey, StorageError,
-    StorageTx,
+    IdRow, LeaseWrite, OUTBOX_RECONCILE_BATCH, OutboxClaim, OutboxFail, OutboxInsert, OutboxRow,
+    OutboxState, RemoteKey, StorageError, StorageTx,
 };
 
 #[derive(Clone, Debug)]
@@ -13,6 +13,8 @@ struct MemRow {
     created_at_ms: u64,
     lease_until_ms: u64,
     next_retry_at_ms: u64,
+    failed_at_ms: u64,
+    lease_gen: u64,
     attempts: u8,
     status: u8,
     claimable: bool,
@@ -27,41 +29,82 @@ pub struct MemOutbox {
 
 impl MemOutbox {
     pub fn attempts(&self, seq_id: u64) -> Option<u8> {
-        self.rows
-            .iter()
-            .find(|row| row.seq_id == seq_id)
-            .map(|row| row.attempts)
+        self.row(seq_id).map(|row| row.attempts)
     }
 
     pub fn status(&self, seq_id: u64) -> Option<u8> {
-        self.rows
-            .iter()
-            .find(|row| row.seq_id == seq_id)
-            .map(|row| row.status)
+        self.row(seq_id).map(|row| row.status)
     }
 
     pub fn next_retry_at_ms(&self, seq_id: u64) -> Option<u64> {
-        self.rows
-            .iter()
-            .find(|row| row.seq_id == seq_id)
-            .map(|row| row.next_retry_at_ms)
+        self.row(seq_id).map(|row| row.next_retry_at_ms)
+    }
+
+    pub fn lease_gen(&self, seq_id: u64) -> Option<u64> {
+        self.row(seq_id).map(|row| row.lease_gen)
+    }
+
+    pub fn failed_at_ms(&self, seq_id: u64) -> Option<u64> {
+        self.row(seq_id).map(|row| row.failed_at_ms)
+    }
+
+    pub fn claimable(&self, seq_id: u64) -> Option<bool> {
+        self.row(seq_id).map(|row| row.claimable)
     }
 
     pub fn failed_count(&self) -> usize {
         self.rows.iter().filter(|row| row.status == 3).count()
     }
 
+    fn row(&self, seq_id: u64) -> Option<&MemRow> {
+        self.rows.iter().find(|row| row.seq_id == seq_id)
+    }
+
     fn reconcile(&mut self, now_ms: u64) {
+        let mut demoted = 0;
         for row in &mut self.rows {
-            if row.status == 1 && row.lease_until_ms <= now_ms {
-                row.status = 0;
-                row.lease_until_ms = 0;
+            if demoted >= OUTBOX_RECONCILE_BATCH {
+                break;
             }
-            if row.status == 0 {
-                row.claimable = row.next_retry_at_ms <= now_ms;
-            } else {
+            if row.status == 0 && row.claimable && row.next_retry_at_ms > now_ms {
                 row.claimable = false;
+                demoted += 1;
             }
+        }
+        let mut writes = 0;
+        while writes < OUTBOX_RECONCILE_BATCH {
+            let due = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| {
+                    row.status == 0 && !row.claimable && row.next_retry_at_ms <= now_ms
+                })
+                .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
+                .map(|(index, _)| index);
+            let expired = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.status == 1 && row.lease_until_ms <= now_ms)
+                .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
+                .map(|(index, _)| index);
+            let pick = match (due, expired) {
+                (None, None) => break,
+                (Some(due), None) => due,
+                (None, Some(lease)) => lease,
+                (Some(due), Some(lease)) => {
+                    let due_key = (self.rows[due].created_at_ms, self.rows[due].seq_id);
+                    let lease_key = (self.rows[lease].created_at_ms, self.rows[lease].seq_id);
+                    if due_key <= lease_key { due } else { lease }
+                }
+            };
+            if self.rows[pick].status == 1 {
+                self.rows[pick].status = 0;
+                self.rows[pick].lease_until_ms = 0;
+            }
+            self.rows[pick].claimable = self.rows[pick].next_retry_at_ms <= now_ms;
+            writes += 1;
         }
     }
 }
@@ -104,6 +147,8 @@ impl StorageTx for MemOutbox {
             created_at_ms: row.now_ms,
             lease_until_ms: 0,
             next_retry_at_ms: row.now_ms,
+            failed_at_ms: 0,
+            lease_gen: 0,
             attempts: 0,
             status: 0,
             claimable: true,
@@ -112,27 +157,19 @@ impl StorageTx for MemOutbox {
     }
 
     fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
-        Ok(self
-            .rows
-            .iter()
-            .find(|row| row.seq_id == seq_id)
-            .map(|row| OutboxRow {
-                seq_id: row.seq_id,
-                target_kind: row.target_kind,
-                target_local: row.target_local,
-                op_kind: row.op_kind,
-                payload: row.payload.clone(),
-                created_at_ms: row.created_at_ms,
-                status: row.status,
-            }))
+        Ok(self.row(seq_id).map(|row| OutboxRow {
+            seq_id: row.seq_id,
+            target_kind: row.target_kind,
+            target_local: row.target_local,
+            op_kind: row.op_kind,
+            payload: row.payload.clone(),
+            created_at_ms: row.created_at_ms,
+            status: row.status,
+        }))
     }
 
     fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
-        Ok(self
-            .rows
-            .iter()
-            .find(|row| row.seq_id == seq_id)
-            .map(state_of))
+        Ok(self.row(seq_id).map(state_of))
     }
 
     fn claim_outbox(
@@ -145,7 +182,7 @@ impl StorageTx for MemOutbox {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.claimable)
+            .filter(|(_, row)| row.claimable && row.status == 0 && row.next_retry_at_ms <= now_ms)
             .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
             .map(|(index, _)| index)
         else {
@@ -155,6 +192,7 @@ impl StorageTx for MemOutbox {
         self.rows[index].status = 1;
         self.rows[index].claimable = false;
         self.rows[index].lease_until_ms = lease_until_ms;
+        self.rows[index].lease_gen = self.rows[index].lease_gen.saturating_add(1);
         let row = &self.rows[index];
         Ok(Some(OutboxClaim {
             state: state_of(row),
@@ -162,19 +200,20 @@ impl StorageTx for MemOutbox {
         }))
     }
 
-    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<(), StorageError> {
+    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
         let Some(row) = self.rows.iter_mut().find(|row| row.seq_id == fail.seq_id) else {
-            return Err(StorageError::Constraint);
+            return Ok(LeaseWrite::Stale);
         };
-        if row.status != 1 {
-            return Err(StorageError::Constraint);
+        if row.status != 1 || row.lease_gen != fail.lease_gen {
+            return Ok(LeaseWrite::Stale);
         }
         row.status = fail.status;
         row.attempts = fail.attempts;
         row.next_retry_at_ms = fail.next_retry_at_ms;
-        row.claimable = fail.claimable;
+        row.claimable = fail.claimable && fail.status == 0;
         row.lease_until_ms = 0;
-        Ok(())
+        row.failed_at_ms = fail.failed_at_ms;
+        Ok(LeaseWrite::Applied)
     }
 
     fn prune_outbox_dead_letter(
@@ -183,16 +222,18 @@ impl StorageTx for MemOutbox {
         max_age_ms: u64,
         max_rows: usize,
     ) -> Result<usize, StorageError> {
-        let cutoff = now_ms.saturating_sub(max_age_ms);
         let before = self.rows.len();
-        self.rows
-            .retain(|row| !(row.status == 3 && row.created_at_ms <= cutoff));
+        if now_ms >= max_age_ms {
+            let cutoff = now_ms - max_age_ms;
+            self.rows
+                .retain(|row| !(row.status == 3 && row.failed_at_ms <= cutoff));
+        }
         let mut pruned = before - self.rows.len();
         let mut failed: Vec<(u64, u64)> = self
             .rows
             .iter()
             .filter(|row| row.status == 3)
-            .map(|row| (row.created_at_ms, row.seq_id))
+            .map(|row| (row.failed_at_ms, row.seq_id))
             .collect();
         failed.sort_unstable();
         let extra = failed.len().saturating_sub(max_rows);
@@ -218,5 +259,7 @@ fn state_of(row: &MemRow) -> OutboxState {
         attempts: row.attempts,
         status: row.status,
         claimable: row.claimable,
+        lease_gen: row.lease_gen,
+        failed_at_ms: row.failed_at_ms,
     }
 }

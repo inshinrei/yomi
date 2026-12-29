@@ -2,9 +2,9 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, OutboxClaim, OutboxFail, OutboxInsert,
-    OutboxRow, OutboxState, RemoteKey, SELECT_BY_LOCAL, SELECT_BY_REMOTE, StorageError, StorageTx,
-    StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, LeaseWrite, OutboxClaim, OutboxFail,
+    OutboxInsert, OutboxRow, OutboxState, RemoteKey, SELECT_BY_LOCAL, SELECT_BY_REMOTE,
+    StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
 };
 
 use crate::outbox::{OutboxRead, OutboxWrite};
@@ -284,7 +284,7 @@ impl StorageTx for Writer<'_> {
         self.outbox_ops()?.claim(now_ms, lease_ms)
     }
 
-    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<(), StorageError> {
+    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
         self.outbox_ops()?.fail(fail)
     }
 

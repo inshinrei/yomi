@@ -9,7 +9,7 @@ mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
-pub use worker::OutboxWorker;
+pub use worker::{LeaseOutcome, OutboxWorker, failure_decision};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};
@@ -83,12 +83,20 @@ const _: () = {
 const _: () = {
     assert!(core::mem::size_of::<OutboxConfig>() == 48);
     assert!(core::mem::align_of::<OutboxConfig>() == 8);
+    assert!(core::mem::size_of::<OutboxWorker>() == 64);
+    assert!(core::mem::align_of::<OutboxWorker>() == 8);
+    assert!(core::mem::size_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::align_of::<LeaseOutcome>() == 1);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     assert!(core::mem::size_of::<OutboxConfig>() == 40);
     assert!(core::mem::align_of::<OutboxConfig>() == 8);
+    assert!(core::mem::size_of::<OutboxWorker>() == 56);
+    assert!(core::mem::align_of::<OutboxWorker>() == 8);
+    assert!(core::mem::size_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::align_of::<LeaseOutcome>() == 1);
 };
 
 #[cfg(test)]

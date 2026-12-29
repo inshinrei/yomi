@@ -80,3 +80,12 @@ fn empty_sql_is_invalid() {
     let steps = [step(1, "")];
     assert_eq!(plan(0, 1, &steps), Err(PlanError::Invalid));
 }
+
+#[test]
+fn trigger_sql_is_allowed() {
+    let steps = [step(
+        1,
+        "CREATE TRIGGER t BEFORE INSERT ON x WHEN NEW.a = 1 BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )];
+    assert_eq!(plan(0, 1, &steps), Ok(MigrationPlan::Apply(&steps)));
+}

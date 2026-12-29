@@ -1,5 +1,5 @@
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
-use yomi_outbox::{OutboxConfig, OutboxWorker};
+use yomi_outbox::{LeaseOutcome, OutboxConfig, OutboxWorker};
 use yomi_prim::Counter;
 use yomi_storage::{OutboxInsert, StorageTx};
 
@@ -30,6 +30,11 @@ fn enqueue_raw(tx: &mut dyn StorageTx, local: u64, now_ms: u64) -> u64 {
     .unwrap()
 }
 
+fn claim(worker: &mut OutboxWorker, tx: &mut dyn StorageTx, now_ms: u64) -> (u64, u64) {
+    let claimed = worker.claim_next(tx, now_ms, true).unwrap().unwrap();
+    (claimed.0.seq_id(), claimed.2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,10 +46,10 @@ mod tests {
         let mut worker = OutboxWorker::with_defaults();
         assert!(worker.claim_next(&mut store, 10, false).unwrap().is_none());
         assert_eq!(store.attempts(seq), Some(0));
-        let claimed = worker.claim_next(&mut store, 10, true).unwrap().unwrap();
-        assert_eq!(claimed.0.seq_id(), seq);
+        let (seq_id, lease_gen) = claim(&mut worker, &mut store, 10);
+        assert_eq!(seq_id, seq);
         worker
-            .record_failure(&mut store, seq, true, false, None, 20, 0)
+            .record_failure(&mut store, seq, lease_gen, true, false, None, 20, 0)
             .unwrap();
         assert_eq!(store.attempts(seq), Some(0));
         assert_eq!(store.status(seq), Some(0));
@@ -73,6 +78,26 @@ mod tests {
     }
 
     #[test]
+    fn stale_failure_does_not_overwrite_a_newer_lease() {
+        let mut store = MemOutbox::default();
+        let seq = enqueue(&mut store, 1, 0);
+        let mut first = OutboxWorker::with_defaults();
+        let (_, lease_gen1) = claim(&mut first, &mut store, 0);
+        let mut second = OutboxWorker::with_defaults();
+        let (_, lease_gen2) = claim(&mut second, &mut store, 30_000);
+        assert_ne!(lease_gen1, lease_gen2);
+        assert_eq!(
+            first
+                .record_failure(&mut store, seq, lease_gen1, true, true, None, 30_000, 0)
+                .unwrap(),
+            LeaseOutcome::Stale
+        );
+        assert_eq!(store.status(seq), Some(1));
+        assert_eq!(store.attempts(seq), Some(0));
+        assert_eq!(store.lease_gen(seq), Some(lease_gen2));
+    }
+
+    #[test]
     fn backoff_schedule_is_one_two_four_capped_plus_jitter() {
         let mut store = MemOutbox::default();
         let seq = enqueue(&mut store, 1, 0);
@@ -80,9 +105,9 @@ mod tests {
         let mut now = 0u64;
         let expect = [1_000u64, 2_000, 4_000, 8_000];
         for (index, delay) in expect.iter().enumerate() {
-            worker.claim_next(&mut store, now, true).unwrap().unwrap();
+            let (_, lease_gen) = claim(&mut worker, &mut store, now);
             worker
-                .record_failure(&mut store, seq, true, true, None, now, 0)
+                .record_failure(&mut store, seq, lease_gen, true, true, None, now, 0)
                 .unwrap();
             assert_eq!(store.attempts(seq), Some((index as u8) + 1));
             assert_eq!(store.next_retry_at_ms(seq), Some(now + delay));
@@ -94,9 +119,9 @@ mod tests {
             );
             now += delay;
         }
-        worker.claim_next(&mut store, now, true).unwrap().unwrap();
+        let (_, lease_gen) = claim(&mut worker, &mut store, now);
         worker
-            .record_failure(&mut store, seq, true, true, None, now, 250)
+            .record_failure(&mut store, seq, lease_gen, true, true, None, now, 250)
             .unwrap();
         assert_eq!(store.status(seq), Some(3));
     }
@@ -106,16 +131,17 @@ mod tests {
         let mut store = MemOutbox::default();
         let seq = enqueue(&mut store, 1, 0);
         let mut worker = OutboxWorker::with_defaults();
-        worker.claim_next(&mut store, 0, true).unwrap().unwrap();
+        let (_, lease_gen) = claim(&mut worker, &mut store, 0);
         worker
-            .record_failure(&mut store, seq, true, true, Some(5_000), 0, 0)
+            .record_failure(&mut store, seq, lease_gen, true, true, Some(5_000), 0, 0)
             .unwrap();
         assert_eq!(store.next_retry_at_ms(seq), Some(5_000));
-        worker.claim_next(&mut store, 5_000, true).unwrap().unwrap();
+        let (_, lease_gen) = claim(&mut worker, &mut store, 5_000);
         worker
             .record_failure(
                 &mut store,
                 seq,
+                lease_gen,
                 true,
                 true,
                 Some(yomi_outbox::RETRY_AFTER_CAP_MS + 50),
@@ -136,15 +162,15 @@ mod tests {
         let mut worker = OutboxWorker::with_defaults();
         let mut now = 0u64;
         for _ in 0..4 {
-            worker.claim_next(&mut store, now, true).unwrap().unwrap();
+            let (_, lease_gen) = claim(&mut worker, &mut store, now);
             worker
-                .record_failure(&mut store, seq, true, true, None, now, 0)
+                .record_failure(&mut store, seq, lease_gen, true, true, None, now, 0)
                 .unwrap();
             now = store.next_retry_at_ms(seq).unwrap();
         }
-        worker.claim_next(&mut store, now, true).unwrap().unwrap();
+        let (_, lease_gen) = claim(&mut worker, &mut store, now);
         worker
-            .record_failure(&mut store, seq, true, true, None, now, 0)
+            .record_failure(&mut store, seq, lease_gen, true, true, None, now, 0)
             .unwrap();
         assert_eq!(store.attempts(seq), Some(5));
         assert_eq!(store.status(seq), Some(3));
@@ -157,34 +183,32 @@ mod tests {
     }
 
     #[test]
-    fn permanent_error_fails_immediately() {
+    fn permanent_error_fails_immediately_even_offline() {
         let mut store = MemOutbox::default();
         let seq = enqueue(&mut store, 1, 0);
         let mut worker = OutboxWorker::with_defaults();
-        worker.claim_next(&mut store, 0, true).unwrap().unwrap();
+        let (_, lease_gen) = claim(&mut worker, &mut store, 0);
         worker
-            .record_failure(&mut store, seq, false, true, None, 0, 0)
+            .record_failure(&mut store, seq, lease_gen, false, false, None, 0, 0)
             .unwrap();
         assert_eq!(store.status(seq), Some(3));
         assert_eq!(store.attempts(seq), Some(0));
+        assert_eq!(store.failed_at_ms(seq), Some(0));
     }
 
     #[test]
-    fn dead_letter_caps_at_two_hundred_and_ages_out_at_ninety_days() {
+    fn dead_letter_caps_at_two_hundred_without_explicit_prune() {
         let mut store = MemOutbox::default();
         let mut worker = OutboxWorker::with_defaults();
         let mut seq = 0;
         while seq < 201 {
             let id = enqueue_raw(&mut store, seq, seq);
-            worker.claim_next(&mut store, seq, true).unwrap().unwrap();
+            let (_, lease_gen) = claim(&mut worker, &mut store, seq);
             worker
-                .record_failure(&mut store, id, false, true, None, seq, 0)
+                .record_failure(&mut store, id, lease_gen, false, true, None, seq, 0)
                 .unwrap();
             seq += 1;
         }
-        assert_eq!(store.failed_count(), 201);
-        let pruned = worker.prune_dead_letter(&mut store, 201).unwrap();
-        assert_eq!(pruned, 1);
         assert_eq!(store.failed_count(), 200);
         assert_eq!(worker.count(Counter::DeadLetterPruned), 1);
         let age = OutboxConfig::DEFAULT.dead_letter_max_age_ms;
@@ -194,6 +218,25 @@ mod tests {
         let pruned = worker.prune_dead_letter(&mut store, age + 200).unwrap();
         assert_eq!(store.failed_count(), 0);
         assert!(pruned >= 199);
+    }
+
+    #[test]
+    fn dead_letter_ages_from_failed_at_not_created_at() {
+        let mut store = MemOutbox::default();
+        let mut worker = OutboxWorker::with_defaults();
+        let id = enqueue_raw(&mut store, 1, 0);
+        let (_, lease_gen) = claim(&mut worker, &mut store, 1_000);
+        worker
+            .record_failure(&mut store, id, lease_gen, false, true, None, 1_000, 0)
+            .unwrap();
+        let age = OutboxConfig::DEFAULT.dead_letter_max_age_ms;
+        assert_eq!(worker.prune_dead_letter(&mut store, age).unwrap(), 0);
+        assert_eq!(store.failed_count(), 1);
+        assert_eq!(
+            worker.prune_dead_letter(&mut store, age + 1_000).unwrap(),
+            1
+        );
+        assert_eq!(store.failed_count(), 0);
     }
 
     #[test]
@@ -209,7 +252,35 @@ mod tests {
         assert_eq!(a.0.seq_id(), second);
         assert_eq!(b.0.seq_id(), third);
         assert_eq!(c.0.seq_id(), first);
-        assert!(a.0.created_at_ms() <= b.0.created_at_ms());
-        assert!(b.0.seq_id() < c.0.seq_id() || b.0.created_at_ms() < c.0.created_at_ms());
+    }
+
+    #[test]
+    fn older_due_row_beyond_the_reconcile_batch_still_wins() {
+        let mut store = MemOutbox::default();
+        let mut worker = OutboxWorker::with_defaults();
+        let mut n = 0;
+        while n < 40 {
+            let id = enqueue_raw(&mut store, n, n);
+            let (_, lease_gen) = claim(&mut worker, &mut store, 40);
+            worker
+                .record_failure(&mut store, id, lease_gen, true, true, Some(10), 40, 0)
+                .unwrap();
+            n += 1;
+        }
+        let ready = enqueue_raw(&mut store, 99, 100);
+        let claimed = worker.claim_next(&mut store, 1_040, true).unwrap().unwrap();
+        assert_eq!(claimed.0.seq_id(), 1);
+        assert_ne!(claimed.0.seq_id(), ready);
+    }
+
+    #[test]
+    fn clock_going_backwards_does_not_claim_not_due_rows() {
+        let mut store = MemOutbox::default();
+        let seq = enqueue_raw(&mut store, 1, 100);
+        let mut worker = OutboxWorker::with_defaults();
+        assert!(worker.claim_next(&mut store, 50, true).unwrap().is_none());
+        assert_eq!(store.claimable(seq), Some(false));
+        let claimed = worker.claim_next(&mut store, 100, true).unwrap().unwrap();
+        assert_eq!(claimed.0.seq_id(), seq);
     }
 }

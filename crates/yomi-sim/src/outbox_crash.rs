@@ -150,7 +150,10 @@ impl StorageTx for MemTxStore {
         Err(StorageError::Constraint)
     }
 
-    fn fail_outbox(&mut self, _fail: &yomi_storage::OutboxFail) -> Result<(), StorageError> {
+    fn fail_outbox(
+        &mut self,
+        _fail: &yomi_storage::OutboxFail,
+    ) -> Result<yomi_storage::LeaseWrite, StorageError> {
         Err(StorageError::Constraint)
     }
 

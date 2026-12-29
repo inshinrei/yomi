@@ -1,9 +1,16 @@
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::Counter;
-use yomi_storage::{OutboxClaim, OutboxFail, OutboxState, StorageError, StorageTx};
+use yomi_storage::{LeaseWrite, OutboxClaim, OutboxFail, OutboxState, StorageError, StorageTx};
 
 use crate::backoff::failure_delay_ms;
 use crate::{OutboxConfig, OutboxEntryMeta, OutboxStatus};
+
+/// Result of a lease-holder write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseOutcome {
+    Applied,
+    Stale,
+}
 
 pub struct OutboxWorker {
     config: OutboxConfig,
@@ -41,7 +48,7 @@ impl OutboxWorker {
         tx: &mut dyn StorageTx,
         now_ms: u64,
         is_online: bool,
-    ) -> Result<Option<(OutboxEntryMeta, alloc::vec::Vec<u8>)>, StorageError> {
+    ) -> Result<Option<(OutboxEntryMeta, alloc::vec::Vec<u8>, u64)>, StorageError> {
         if !is_online {
             return Ok(None);
         }
@@ -49,7 +56,11 @@ impl OutboxWorker {
             return Ok(None);
         };
         self.in_flight_seq = claim.state.seq_id;
-        Ok(Some((meta_from_claim(&claim)?, claim.payload)))
+        Ok(Some((
+            meta_from_claim(&claim)?,
+            claim.payload,
+            claim.state.lease_gen,
+        )))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -57,17 +68,18 @@ impl OutboxWorker {
         &mut self,
         tx: &mut dyn StorageTx,
         seq_id: u64,
+        lease_gen: u64,
         retryable: bool,
         is_online: bool,
         retry_after_ms: Option<u64>,
         now_ms: u64,
         jitter_u64: u64,
-    ) -> Result<(), StorageError> {
+    ) -> Result<LeaseOutcome, StorageError> {
         let state = tx.outbox_state(seq_id)?.ok_or(StorageError::Constraint)?;
-        if state.status != OutboxStatus::Leased as u8 {
-            return Err(StorageError::Constraint);
+        if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
+            return Ok(LeaseOutcome::Stale);
         }
-        let fail = next_fail(
+        let fail = failure_decision(
             self.config,
             state,
             retryable,
@@ -76,11 +88,25 @@ impl OutboxWorker {
             now_ms,
             jitter_u64,
         );
-        tx.fail_outbox(&fail)?;
-        if self.in_flight_seq == seq_id {
-            self.in_flight_seq = 0;
+        match tx.fail_outbox(&fail)? {
+            LeaseWrite::Stale => Ok(LeaseOutcome::Stale),
+            LeaseWrite::Applied => {
+                if self.in_flight_seq == seq_id {
+                    self.in_flight_seq = 0;
+                }
+                if fail.status == OutboxStatus::Failed as u8 {
+                    let pruned = tx.prune_outbox_dead_letter(
+                        now_ms,
+                        self.config.dead_letter_max_age_ms,
+                        self.config.dead_letter_max_rows,
+                    )?;
+                    self.dead_letter_pruned = self
+                        .dead_letter_pruned
+                        .saturating_add(u64::try_from(pruned).unwrap_or(u64::MAX));
+                }
+                Ok(LeaseOutcome::Applied)
+            }
         }
-        Ok(())
     }
 
     pub fn prune_dead_letter(
@@ -100,7 +126,8 @@ impl OutboxWorker {
     }
 }
 
-fn next_fail(
+/// Pure failure decision used by `record_failure` and the no-alloc bench.
+pub fn failure_decision(
     cfg: OutboxConfig,
     state: OutboxState,
     retryable: bool,
@@ -109,15 +136,6 @@ fn next_fail(
     now_ms: u64,
     jitter_u64: u64,
 ) -> OutboxFail {
-    if !is_online {
-        return OutboxFail {
-            seq_id: state.seq_id,
-            status: OutboxStatus::Pending as u8,
-            attempts: state.attempts,
-            next_retry_at_ms: now_ms,
-            claimable: true,
-        };
-    }
     if !retryable {
         return OutboxFail {
             seq_id: state.seq_id,
@@ -125,6 +143,19 @@ fn next_fail(
             attempts: state.attempts,
             next_retry_at_ms: state.next_retry_at_ms,
             claimable: false,
+            lease_gen: state.lease_gen,
+            failed_at_ms: now_ms,
+        };
+    }
+    if !is_online {
+        return OutboxFail {
+            seq_id: state.seq_id,
+            status: OutboxStatus::Pending as u8,
+            attempts: state.attempts,
+            next_retry_at_ms: now_ms,
+            claimable: true,
+            lease_gen: state.lease_gen,
+            failed_at_ms: 0,
         };
     }
     let attempts = state.attempts.saturating_add(1);
@@ -135,6 +166,8 @@ fn next_fail(
             attempts,
             next_retry_at_ms: state.next_retry_at_ms,
             claimable: false,
+            lease_gen: state.lease_gen,
+            failed_at_ms: now_ms,
         };
     }
     let delay = failure_delay_ms(cfg, attempts, retry_after_ms, jitter_u64);
@@ -145,6 +178,8 @@ fn next_fail(
         attempts,
         next_retry_at_ms,
         claimable: delay == 0,
+        lease_gen: state.lease_gen,
+        failed_at_ms: 0,
     }
 }
 
