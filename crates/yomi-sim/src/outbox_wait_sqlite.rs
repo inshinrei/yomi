@@ -45,14 +45,51 @@ fn claim(store: &mut NativeStore, worker: &mut OutboxWorker, now_ms: u64) -> (u6
         .unwrap()
 }
 
+struct CrashStore<'a> {
+    store: &'a mut NativeStore,
+}
+
+impl StoragePort for CrashStore<'_> {
+    fn durability_mode(&self) -> yomi_storage::DurabilityMode {
+        self.store.durability_mode()
+    }
+
+    fn run_migrations(
+        &mut self,
+        current: u32,
+        steps: &[yomi_storage::Migration],
+    ) -> Result<(), yomi_storage::StorageError> {
+        self.store.run_migrations(current, steps)
+    }
+
+    fn write_tx<R>(
+        &mut self,
+        body: impl FnOnce(&mut dyn StorageTx) -> Result<R, yomi_storage::StorageError>,
+    ) -> Result<R, yomi_storage::StorageError> {
+        self.store.crash_before_commit(body)?;
+        Err(yomi_storage::StorageError::Io)
+    }
+
+    fn read_tx<R>(
+        &self,
+        body: impl FnOnce(&dyn yomi_storage::StoreRead) -> Result<R, yomi_storage::StorageError>,
+    ) -> Result<R, yomi_storage::StorageError> {
+        self.store.read_tx(body)
+    }
+
+    fn quiesce(&mut self, deadline_ms: u64) -> Result<(), yomi_storage::StorageError> {
+        self.store.quiesce(deadline_ms)
+    }
+}
+
 fn persist_and_wake(
     worker: &mut OutboxWorker,
-    tx: &mut dyn StorageTx,
+    store: &mut NativeStore,
     row: &IdRow,
     now_ms: u64,
 ) -> Result<(), yomi_storage::StorageError> {
-    let mut edge = yomi_outbox::open_edge_tx(tx)?;
-    yomi_outbox::edge_commit_tx(worker, tx, &mut edge, now_ms, |body| {
+    let mut edge = yomi_outbox::open_edge(store)?;
+    yomi_outbox::edge_commit(store, worker, &mut edge, now_ms, |body| {
         body.bind_ack::<yomi_id::IntAckCodec>(
             EntityKind(row.kind),
             yomi_id::LocalId::<()>::from_raw(row.local),
@@ -67,13 +104,13 @@ fn persist_and_wake(
 
 fn persist_collapse(
     worker: &mut OutboxWorker,
-    tx: &mut dyn StorageTx,
+    store: &mut NativeStore,
     winner: &IdRow,
     dropped: EntityKey,
     now_ms: u64,
 ) -> Result<usize, yomi_storage::StorageError> {
-    let mut edge = yomi_outbox::open_edge_tx(tx)?;
-    yomi_outbox::edge_commit_tx(worker, tx, &mut edge, now_ms, |body| {
+    let mut edge = yomi_outbox::open_edge(store)?;
+    yomi_outbox::edge_commit(store, worker, &mut edge, now_ms, |body| {
         body.bind_ack::<yomi_id::IntAckCodec>(
             EntityKind(winner.kind),
             yomi_id::LocalId::<()>::from_raw(winner.local),
@@ -129,9 +166,7 @@ fn sqlite_create_chat_then_message_parks_until_bind() {
     assert_eq!(parked.waiting_kind, Some(1));
     assert_eq!(parked.waiting_local, Some(chat));
     assert!(!parked.claimable);
-    store
-        .write_tx(|tx| persist_and_wake(&mut worker, tx, &int_row(1, chat, 70), 12))
-        .unwrap();
+    persist_and_wake(&mut worker, &mut store, &int_row(1, chat, 70), 12).unwrap();
     let woken = state(&store, send);
     assert_eq!(woken.status, 0);
     assert!(woken.claimable);
@@ -201,9 +236,8 @@ fn sqlite_collapse_wakes_dropped_and_winner_waiters() {
             Ok(())
         })
         .unwrap();
-    let woke = store
-        .write_tx(|tx| persist_collapse(&mut worker, tx, &int_row(1, 5, 40), key(1, 4), 12))
-        .unwrap();
+    let woke =
+        persist_collapse(&mut worker, &mut store, &int_row(1, 5, 40), key(1, 4), 12).unwrap();
     assert_eq!(woke, 2);
     assert_eq!(state(&store, dropped).status, 0);
     assert_eq!(state(&store, winner_wait).status, 0);
@@ -222,9 +256,18 @@ fn sqlite_crash_before_commit_keeps_bind_and_wake_together() {
             Ok(())
         })
         .unwrap();
-    store
-        .crash_before_commit(|tx| persist_and_wake(&mut worker, tx, &int_row(1, 9, 90), 11))
-        .unwrap();
+    let mut crash = CrashStore { store: &mut store };
+    let mut edge = yomi_outbox::open_edge(&crash).unwrap();
+    let err = yomi_outbox::edge_commit(&mut crash, &mut worker, &mut edge, 11, |body| {
+        body.bind_ack::<yomi_id::IntAckCodec>(
+            yomi_id::EntityKind(1),
+            yomi_id::LocalId::<()>::from_raw(9),
+            &90i64.to_le_bytes(),
+            |id, _| id,
+        )?;
+        Ok(())
+    });
+    assert!(err.is_err());
     drop(store);
     let store = open_migrated(&path);
     assert!(store.read_tx(|rx| rx.id_by_local(1, 9)).unwrap().is_none());
@@ -246,9 +289,7 @@ fn sqlite_committed_bind_wakes_the_parked_row() {
             Ok(())
         })
         .unwrap();
-    store
-        .write_tx(|tx| persist_and_wake(&mut worker, tx, &int_row(1, 9, 90), 11))
-        .unwrap();
+    persist_and_wake(&mut worker, &mut store, &int_row(1, 9, 90), 11).unwrap();
     store.crash_close().unwrap();
     let store = open_migrated(&path);
     assert!(store.read_tx(|rx| rx.id_by_local(1, 9)).unwrap().is_some());

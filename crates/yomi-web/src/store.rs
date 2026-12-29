@@ -104,10 +104,10 @@ impl WebStore {
         Ok(())
     }
 
-    pub fn crash_before_commit(
+    pub fn crash_before_commit<R>(
         &mut self,
-        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
+        body: impl FnOnce(&mut dyn yomi_storage::StorageTx) -> Result<R, StorageError>,
+    ) -> Result<R, StorageError> {
         let result = {
             let Some(conn) = self.conn.as_ref() else {
                 return Err(StorageError::Closed);
@@ -116,8 +116,9 @@ impl WebStore {
             let mut writer = Writer::prepare(conn)?;
             body(&mut writer)
         };
-        let closed = self.crash_close();
-        result.and(closed)
+        let value = result?;
+        self.crash_close()?;
+        Ok(value)
     }
 
     pub fn blobs<'a, H: yomi_storage::BlobHostHook>(

@@ -37,6 +37,11 @@ impl OutboxWorker {
         self.in_flight_seq
     }
 
+    pub(crate) fn restore_tx_state(&mut self, in_flight_seq: u64, dead_letter_pruned: u64) {
+        self.in_flight_seq = in_flight_seq;
+        self.dead_letter_pruned = dead_letter_pruned;
+    }
+
     pub fn count(&self, counter: Counter) -> u64 {
         match counter {
             Counter::DeadLetterPruned => self.dead_letter_pruned,

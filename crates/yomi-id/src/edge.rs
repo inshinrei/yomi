@@ -1,4 +1,4 @@
-use crate::persist::{EdgeTx, HighWater, IdPersist, ParkWrite, PersistError};
+use crate::persist::{EdgeTx, IdPersist, ParkWrite, PersistError};
 use crate::{BindOutcome, CodecBoundary, CodecCap, EncodeWait, EntityKind, IdMap, LocalId};
 
 /// Cap and map owned at the codec edge. Hosts never name `CodecCap`.
@@ -19,9 +19,14 @@ pub enum EncodeLease<W> {
 }
 
 impl IdEdge {
-    /// Load the persisted high-water mark. Callers cannot supply a mark.
-    pub fn open(persist: &mut dyn HighWater) -> Result<Self, PersistError> {
-        let high_water = persist.read_high_water()?;
+    /// Load the persisted high-water mark from identity persistence.
+    ///
+    /// The mark is read through [`IdPersist`], not supplied as a `u64`.
+    /// `yomi-id` cannot seal `IdPersist` across crates: this crate cannot
+    /// name the storage types, so a foreign impl can still lie. Hosts open
+    /// through the outbox driver, which reads the store.
+    pub fn open(persist: &mut dyn IdPersist) -> Result<Self, PersistError> {
+        let high_water = persist.high_water()?;
         let cap = CodecCap::new();
         let mut ids = IdMap::new();
         ids.restore_high_water(&cap, high_water);
@@ -91,7 +96,6 @@ impl IdEdge {
         T: Copy,
         F: Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
     {
-        self.restore(tx)?;
         if !self.ids.is_issued(&self.cap, optimistic.raw()) {
             return Err(PersistError::Constraint);
         }
@@ -113,7 +117,6 @@ impl IdEdge {
         tx: &mut dyn EdgeTx,
         raw: &[u8],
     ) -> Result<C::DomainPayload, PersistError> {
-        self.restore(tx)?;
         let mut before_pairs = alloc::vec::Vec::new();
         self.ids.each_bound(|kind, local, remote| {
             before_pairs.push((kind, local, remote.clone()));
@@ -150,7 +153,6 @@ impl IdEdge {
         lease_gen: u64,
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
-        self.restore(tx)?;
         let mut seen = alloc::vec::Vec::new();
         loop {
             match C::encode_outbound(&self.cap, &self.ids, payload) {

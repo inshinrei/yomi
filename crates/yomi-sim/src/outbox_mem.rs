@@ -4,32 +4,32 @@ use yomi_storage::{
 };
 
 #[derive(Clone, Debug)]
-struct MemRow {
-    seq_id: u64,
-    target_kind: u16,
-    target_local: u64,
-    waiting_kind: Option<u16>,
-    waiting_local: Option<u64>,
-    op_kind: u16,
-    payload: Vec<u8>,
-    created_at_ms: u64,
-    lease_until_ms: u64,
-    next_retry_at_ms: u64,
-    failed_at_ms: u64,
-    lease_gen: u64,
-    attempts: u8,
-    status: u8,
-    claimable: bool,
+pub(crate) struct MemRow {
+    pub(crate) seq_id: u64,
+    pub(crate) target_kind: u16,
+    pub(crate) target_local: u64,
+    pub(crate) waiting_kind: Option<u16>,
+    pub(crate) waiting_local: Option<u64>,
+    pub(crate) op_kind: u16,
+    pub(crate) payload: Vec<u8>,
+    pub(crate) created_at_ms: u64,
+    pub(crate) lease_until_ms: u64,
+    pub(crate) next_retry_at_ms: u64,
+    pub(crate) failed_at_ms: u64,
+    pub(crate) lease_gen: u64,
+    pub(crate) attempts: u8,
+    pub(crate) status: u8,
+    pub(crate) claimable: bool,
 }
 
 /// In-memory outbox used by deterministic F-018 scenarios on every target.
 #[derive(Clone, Debug, Default)]
 pub struct MemOutbox {
-    rows: Vec<MemRow>,
-    ids: Vec<IdRow>,
-    aliases: Vec<(u16, u64, u64, u64)>,
+    pub(crate) rows: Vec<MemRow>,
+    pub(crate) ids: Vec<IdRow>,
+    pub(crate) aliases: Vec<(u16, u64, u64, u64)>,
     next_seq: u64,
-    high: u64,
+    pub(crate) high: u64,
     alias_ord: u64,
 }
 
@@ -294,7 +294,7 @@ impl MemOutbox {
     }
 }
 
-fn mem_high_water(store: &MemOutbox) -> u64 {
+pub(crate) fn mem_high_water(store: &MemOutbox) -> u64 {
     let mut high = 0u64;
     for row in &store.ids {
         high = high.max(row.local);

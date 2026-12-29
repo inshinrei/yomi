@@ -4,6 +4,8 @@ mod outbox_crash;
 mod outbox_lease;
 #[cfg(test)]
 mod outbox_mem;
+#[cfg(test)]
+mod outbox_mem_port;
 mod replay;
 mod rng;
 mod sim;

@@ -47,12 +47,12 @@ fn claim(worker: &mut OutboxWorker, tx: &mut dyn StorageTx, now_ms: u64) -> (u64
 
 fn persist_and_wake(
     worker: &mut OutboxWorker,
-    tx: &mut dyn StorageTx,
+    store: &mut MemOutbox,
     row: &IdRow,
     now_ms: u64,
 ) -> usize {
-    let mut edge = yomi_outbox::open_edge_tx(tx).unwrap();
-    yomi_outbox::edge_commit_tx(worker, tx, &mut edge, now_ms, |body| {
+    let mut edge = yomi_outbox::open_edge(store).unwrap();
+    yomi_outbox::edge_commit(store, worker, &mut edge, now_ms, |body| {
         body.bind_ack::<yomi_id::IntAckCodec>(
             EntityKind(row.kind),
             yomi_id::LocalId::<()>::from_raw(row.local),
@@ -67,13 +67,13 @@ fn persist_and_wake(
 
 fn persist_collapse(
     worker: &mut OutboxWorker,
-    tx: &mut dyn StorageTx,
+    store: &mut MemOutbox,
     winner: &IdRow,
     dropped: EntityKey,
     now_ms: u64,
 ) -> usize {
-    let mut edge = yomi_outbox::open_edge_tx(tx).unwrap();
-    let outcome = yomi_outbox::edge_commit_tx(worker, tx, &mut edge, now_ms, |body| {
+    let mut edge = yomi_outbox::open_edge(store).unwrap();
+    let outcome = yomi_outbox::edge_commit(store, worker, &mut edge, now_ms, |body| {
         body.bind_ack::<yomi_id::IntAckCodec>(
             EntityKind(winner.kind),
             yomi_id::LocalId::<()>::from_raw(winner.local),

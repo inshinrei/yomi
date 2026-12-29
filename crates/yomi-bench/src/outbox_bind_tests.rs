@@ -38,7 +38,43 @@ impl CodecBoundary for AckCodec {
         Ok(cap.remote_i64(id))
     }
 }
-use yomi_storage::{ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
+use yomi_storage::{
+    DurabilityMode, ID_MIGRATIONS, Migration, SCHEMA_VERSION, StorageError, StoragePort, StorageTx,
+    StoreRead,
+};
+
+struct CrashStore<'a> {
+    store: &'a mut NativeStore,
+}
+
+impl StoragePort for CrashStore<'_> {
+    fn durability_mode(&self) -> DurabilityMode {
+        self.store.durability_mode()
+    }
+
+    fn run_migrations(&mut self, current: u32, steps: &[Migration]) -> Result<(), StorageError> {
+        self.store.run_migrations(current, steps)
+    }
+
+    fn write_tx<R>(
+        &mut self,
+        body: impl FnOnce(&mut dyn StorageTx) -> Result<R, StorageError>,
+    ) -> Result<R, StorageError> {
+        self.store.crash_before_commit(body)?;
+        Err(StorageError::Io)
+    }
+
+    fn read_tx<R>(
+        &self,
+        body: impl FnOnce(&dyn StoreRead) -> Result<R, StorageError>,
+    ) -> Result<R, StorageError> {
+        self.store.read_tx(body)
+    }
+
+    fn quiesce(&mut self, deadline_ms: u64) -> Result<(), StorageError> {
+        self.store.quiesce(deadline_ms)
+    }
+}
 
 const CHAT: EntityKind = EntityKind(1);
 
@@ -84,14 +120,18 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
         })
         .unwrap();
     let mut worker = OutboxWorker::with_defaults();
-    store
-        .crash_before_commit(|tx| {
-            yomi_outbox::edge_discard_tx(&mut worker, tx, &mut edge, 12, |body| {
-                body.bind_ack::<AckCodec>(CHAT, chat, &70i64.to_le_bytes(), |id, _| id)?;
-                Ok(())
-            })
-        })
-        .unwrap();
+    let mut crash = CrashStore { store: &mut store };
+    let err = yomi_outbox::edge_commit(&mut crash, &mut worker, &mut edge, 12, |body| {
+        body.bind_ack::<AckCodec>(CHAT, chat, &70i64.to_le_bytes(), |id, _| id)?;
+        Ok(())
+    });
+    assert!(err.is_err());
+    assert!(
+        edge.ids()
+            .require_remote(&CodecCap::new(), CHAT, chat)
+            .is_err(),
+        "memory stayed bound after a crash before commit"
+    );
     let next = edge.mint_local::<()>(CHAT);
     assert!(next.raw() > chat.raw());
     drop(store);

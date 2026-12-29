@@ -21,11 +21,6 @@ pub struct RemoteCols {
     pub remote_text: String,
 }
 
-/// Reads the persisted issued-local high-water mark.
-pub trait HighWater {
-    fn read_high_water(&mut self) -> Result<u64, PersistError>;
-}
-
 /// Narrow identity persistence. `yomi-storage` implements this for a transaction.
 pub trait IdPersist {
     fn id_by_local(&mut self, kind: u16, local: u64) -> Result<Option<RemoteCols>, PersistError>;

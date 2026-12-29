@@ -248,24 +248,24 @@ fn bind_outside_the_driver_does_not_leave_memory_dirty() {
 }
 
 #[test]
-fn existing_tx_driver_aborts_memory_on_failure() {
-    let path = scratch("tx-abort");
+fn driver_restores_the_mark_before_the_first_mint() {
+    let path = scratch("mint-restore");
     let mut store = migrated(&path);
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
-    let chat = edge.mint_local::<()>(CHAT);
+    let payload = LocalPayload::encode(1, key(CHAT, 5), &[]).unwrap();
+    store
+        .write_tx(|tx| OutboxWorker::enqueue_in_tx(tx, key(CHAT, 5), 1, &payload, 10))
+        .unwrap();
+    assert_eq!(store.read_tx(|rx| rx.id_high_water()).unwrap(), 5);
     let mut worker = OutboxWorker::with_defaults();
-    let err: Result<(), yomi_storage::StorageError> = store.write_tx(|tx| {
-        yomi_outbox::edge_commit_tx(&mut worker, tx, &mut edge, 12, |body| {
-            body.bind_ack::<ChatCodec>(CHAT, chat, &ack_i64(70), |id, _| id)?;
-            Err(yomi_id::PersistError::Constraint)
-        })
-    });
-    assert!(err.is_err());
+    let minted = yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 11, |body| {
+        Ok(body.mint_local::<()>(CHAT))
+    })
+    .unwrap();
     assert!(
-        edge.ids()
-            .require_remote(&CodecCap::new(), CHAT, chat)
-            .is_err(),
-        "memory stayed bound after a failed existing-tx driver"
+        minted.raw() > 5,
+        "driver minted {} before restoring stored mark 5",
+        minted.raw()
     );
 }
 

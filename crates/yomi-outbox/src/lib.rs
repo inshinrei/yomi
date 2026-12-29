@@ -10,7 +10,7 @@ mod waits;
 mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
-pub use drive::{EdgeBody, edge_commit, edge_commit_tx, edge_discard_tx, open_edge, open_edge_tx};
+pub use drive::{EdgeBody, edge_commit, open_edge, open_edge_tx};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
 pub use waits::OutboxWaits;
 pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
