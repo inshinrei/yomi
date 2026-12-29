@@ -27,6 +27,7 @@ struct MemRow {
 pub struct MemOutbox {
     rows: Vec<MemRow>,
     ids: Vec<IdRow>,
+    aliases: Vec<(u16, u64, u64)>,
     next_seq: u64,
 }
 
@@ -130,6 +131,36 @@ impl yomi_storage::IdWrite for MemOutbox {
                 && row.remote_text == key.remote_text)
                 .then_some(row.local)
         }))
+    }
+
+    fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
+        if let Some(slot) = self
+            .aliases
+            .iter_mut()
+            .find(|alias| alias.0 == kind && alias.1 == dropped)
+        {
+            slot.2 = winner;
+        } else {
+            self.aliases.push((kind, dropped, winner));
+        }
+        Ok(())
+    }
+
+    fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
+        Ok(self
+            .aliases
+            .iter()
+            .find(|alias| alias.0 == kind && alias.1 == dropped)
+            .map(|alias| alias.2))
+    }
+
+    fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError> {
+        for alias in &mut self.aliases {
+            if alias.0 == kind && alias.2 == from {
+                alias.2 = to;
+            }
+        }
+        Ok(())
     }
 }
 

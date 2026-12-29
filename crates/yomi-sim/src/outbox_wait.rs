@@ -1,5 +1,5 @@
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
-use yomi_outbox::{LeaseOutcome, OutboxWorker, bind_remote, collapse_remote};
+use yomi_outbox::{LeaseOutcome, OutboxWorker};
 use yomi_storage::{IdRow, IdWrite, OutboxInsert, RemoteShape, StorageTx};
 
 use crate::outbox_mem::MemOutbox;
@@ -47,6 +47,35 @@ fn claim(worker: &mut OutboxWorker, tx: &mut dyn StorageTx, now_ms: u64) -> (u64
     (claimed.0.seq_id(), claimed.2)
 }
 
+fn persist_and_wake(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    row: &IdRow,
+    now_ms: u64,
+) -> usize {
+    if tx.id_by_local(row.kind, row.local).unwrap().is_some() {
+        let _ = tx.delete_id(row.kind, row.local).unwrap();
+    }
+    tx.insert_id(row).unwrap();
+    worker
+        .on_remote_bound(tx, key(row.kind, row.local), now_ms)
+        .unwrap()
+}
+
+fn persist_collapse(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    winner: &IdRow,
+    dropped: EntityKey,
+    now_ms: u64,
+) -> usize {
+    let _ = tx.delete_id(dropped.kind.0, dropped.local_raw).unwrap();
+    tx.insert_alias(dropped.kind.0, dropped.local_raw, winner.local)
+        .unwrap();
+    persist_and_wake(worker, tx, winner, now_ms)
+        + worker.on_remote_bound(tx, dropped, now_ms).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,7 +106,7 @@ mod tests {
         assert_eq!(store.waiting_on(send), Some((CHAT, chat)));
         assert!(worker.claim_next(&mut store, 12, true).unwrap().is_none());
 
-        bind_remote(&mut worker, &mut store, &int_row(CHAT, chat, 70), 12).unwrap();
+        persist_and_wake(&mut worker, &mut store, &int_row(CHAT, chat, 70), 12);
         assert_eq!(store.status(send), Some(0));
         assert_eq!(store.claimable(send), Some(true));
         assert_eq!(store.waiting_on(send), None);
@@ -143,14 +172,13 @@ mod tests {
             .park_waiting_remote(&mut store, winner_wait, winner_gen, key(CHAT, 5), 11)
             .unwrap();
         store.insert_id(&int_row(CHAT, 4, 1)).unwrap();
-        let woke = collapse_remote(
+        let woke = persist_collapse(
             &mut worker,
             &mut store,
             &int_row(CHAT, 5, 40),
             key(CHAT, 4),
             12,
-        )
-        .unwrap();
+        );
         assert_eq!(woke, 2);
         assert_eq!(store.status(dropped), Some(0));
         assert_eq!(store.status(winner_wait), Some(0));
@@ -173,7 +201,7 @@ mod tests {
             .park_waiting_remote(&mut store, other_wait, other_gen, key(CHAT, 9), 12)
             .unwrap();
         let (_, leased_gen) = claim(&mut worker, &mut store, 12);
-        bind_remote(&mut worker, &mut store, &int_row(CHAT, 8, 80), 13).unwrap();
+        persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 8, 80), 13);
         assert_eq!(store.status(parked), Some(0));
         assert_eq!(store.status(other_wait), Some(2));
         assert_eq!(store.status(leased), Some(1));
@@ -197,7 +225,7 @@ mod tests {
         worker
             .park_waiting_remote(&mut store, newer, newer_gen, key(CHAT, 1), 20)
             .unwrap();
-        bind_remote(&mut worker, &mut store, &int_row(CHAT, 1, 1), 21).unwrap();
+        persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 1, 1), 21);
         let first = worker.claim_next(&mut store, 21, true).unwrap().unwrap();
         let second = worker.claim_next(&mut store, 21, true).unwrap().unwrap();
         assert_eq!(first.0.seq_id(), older);
@@ -220,7 +248,7 @@ mod tests {
         );
         let (next, _) = claim(&mut worker, &mut store, 11);
         assert_eq!(next, other);
-        bind_remote(&mut worker, &mut store, &int_row(CHAT, 7, 7), 12).unwrap();
+        persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 7, 7), 12);
         assert_eq!(store.status(self_wait), Some(0));
         assert_eq!(store.claimable(self_wait), Some(true));
     }
@@ -237,7 +265,7 @@ mod tests {
         store.insert_id(&int_row(CHAT, 3, 3)).unwrap();
         assert_eq!(store.status(seq), Some(2));
         let _ = store.delete_id(CHAT, 3).unwrap();
-        let woke = bind_remote(&mut worker, &mut store, &int_row(CHAT, 3, 3), 11).unwrap();
+        let woke = persist_and_wake(&mut worker, &mut store, &int_row(CHAT, 3, 3), 11);
         assert_eq!(woke, 1);
         assert_eq!(store.status(seq), Some(0));
     }

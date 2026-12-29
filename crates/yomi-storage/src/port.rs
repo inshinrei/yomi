@@ -7,6 +7,7 @@ use crate::row::{IdRow, RemoteKey};
 pub trait IdRead {
     fn id_by_local(&self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError>;
     fn id_by_remote(&self, key: &RemoteKey) -> Result<Option<u64>, StorageError>;
+    fn alias_winner(&self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError>;
 }
 
 pub trait IdWrite {
@@ -14,6 +15,9 @@ pub trait IdWrite {
     fn delete_id(&mut self, kind: u16, local: u64) -> Result<bool, StorageError>;
     fn id_by_local(&mut self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError>;
     fn id_by_remote(&mut self, key: &RemoteKey) -> Result<Option<u64>, StorageError>;
+    fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError>;
+    fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError>;
+    fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError>;
 }
 
 pub trait StoreRead: IdRead {

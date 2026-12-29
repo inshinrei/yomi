@@ -96,6 +96,23 @@ impl yomi_storage::IdWrite for MemTxStore {
     fn id_by_remote(&mut self, _key: &RemoteKey) -> Result<Option<u64>, StorageError> {
         Ok(None)
     }
+
+    fn insert_alias(
+        &mut self,
+        _kind: u16,
+        _dropped: u64,
+        _winner: u64,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn alias_winner(&mut self, _kind: u16, _dropped: u64) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+
+    fn retarget_alias(&mut self, _kind: u16, _from: u64, _to: u64) -> Result<(), StorageError> {
+        Ok(())
+    }
 }
 
 impl StorageTx for MemTxStore {

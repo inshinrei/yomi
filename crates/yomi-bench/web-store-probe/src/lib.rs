@@ -171,20 +171,16 @@ async fn outbox_line() -> Result<(), String> {
                 .claim_next(tx, 11, true)?
                 .ok_or(yomi_storage::StorageError::Constraint)?;
             worker.park_waiting_remote(tx, seq, claimed.2, target, 11)?;
-            yomi_outbox::bind_remote(
-                &mut worker,
-                tx,
-                &yomi_storage::IdRow {
-                    kind: 1,
-                    local: 9,
-                    shape: yomi_storage::RemoteShape::Int64,
-                    parent_kind: 0,
-                    parent_local: 0,
-                    remote_int: 90,
-                    remote_text: String::new(),
-                },
-                12,
-            )?;
+            tx.insert_id(&yomi_storage::IdRow {
+                kind: 1,
+                local: 9,
+                shape: yomi_storage::RemoteShape::Int64,
+                parent_kind: 0,
+                parent_local: 0,
+                remote_int: 90,
+                remote_text: String::new(),
+            })?;
+            worker.on_remote_bound(tx, target, 12)?;
             let woken = tx
                 .outbox_state(seq)?
                 .ok_or(yomi_storage::StorageError::Constraint)?;

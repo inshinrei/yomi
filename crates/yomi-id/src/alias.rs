@@ -5,6 +5,7 @@ use hashbrown::HashMap;
 use crate::hash::IdBuildHasher;
 use crate::map::{ALIAS_CAP, IdMap};
 
+#[derive(Clone)]
 pub(crate) struct Alias {
     pub(crate) kind: u16,
     pub(crate) dropped: u64,

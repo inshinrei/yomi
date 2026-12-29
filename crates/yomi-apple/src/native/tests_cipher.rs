@@ -93,17 +93,20 @@ fn encrypted_park_and_wake_round_trip() {
                 },
                 11,
             )?;
-            yomi_outbox::bind_remote(
-                &mut worker,
+            tx.insert_id(&yomi_storage::IdRow {
+                kind: 1,
+                local: 9,
+                shape: yomi_storage::RemoteShape::Int64,
+                parent_kind: 0,
+                parent_local: 0,
+                remote_int: 90,
+                remote_text: String::new(),
+            })?;
+            worker.on_remote_bound(
                 tx,
-                &yomi_storage::IdRow {
-                    kind: 1,
-                    local: 9,
-                    shape: yomi_storage::RemoteShape::Int64,
-                    parent_kind: 0,
-                    parent_local: 0,
-                    remote_int: 90,
-                    remote_text: String::new(),
+                yomi_id::EntityKey {
+                    kind: yomi_id::EntityKind(1),
+                    local_raw: 9,
                 },
                 12,
             )?;

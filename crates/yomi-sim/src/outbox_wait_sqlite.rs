@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use yomi_apple::NativeStore;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
-use yomi_outbox::{LeaseOutcome, OutboxWorker, bind_remote, collapse_remote};
+use yomi_outbox::{LeaseOutcome, OutboxWorker};
+use yomi_storage::StorageTx;
 use yomi_storage::{ID_MIGRATIONS, IdRow, OutboxInsert, RemoteShape, SCHEMA_VERSION, StoragePort};
 
 fn key(kind: u16, local: u64) -> EntityKey {
@@ -49,6 +50,38 @@ fn claim(store: &mut NativeStore, worker: &mut OutboxWorker, now_ms: u64) -> (u6
         .unwrap()
 }
 
+fn persist_and_wake(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    row: &IdRow,
+    now_ms: u64,
+) -> Result<(), yomi_storage::StorageError> {
+    if tx.id_by_local(row.kind, row.local)?.is_some() {
+        let _ = tx.delete_id(row.kind, row.local)?;
+    }
+    tx.insert_id(row)?;
+    worker.on_remote_bound(tx, key(row.kind, row.local), now_ms)?;
+    Ok(())
+}
+
+fn persist_collapse(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    winner: &IdRow,
+    dropped: EntityKey,
+    now_ms: u64,
+) -> Result<usize, yomi_storage::StorageError> {
+    let _ = tx.delete_id(dropped.kind.0, dropped.local_raw)?;
+    tx.insert_alias(dropped.kind.0, dropped.local_raw, winner.local)?;
+    if tx.id_by_local(winner.kind, winner.local)?.is_some() {
+        let _ = tx.delete_id(winner.kind, winner.local)?;
+    }
+    tx.insert_id(winner)?;
+    let woke_winner = worker.on_remote_bound(tx, key(winner.kind, winner.local), now_ms)?;
+    let woke_dropped = worker.on_remote_bound(tx, dropped, now_ms)?;
+    Ok(woke_winner + woke_dropped)
+}
+
 fn state(store: &NativeStore, seq: u64) -> yomi_storage::OutboxState {
     store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap()
 }
@@ -88,7 +121,7 @@ fn sqlite_create_chat_then_message_parks_until_bind() {
     assert_eq!(parked.waiting_local, Some(chat));
     assert!(!parked.claimable);
     store
-        .write_tx(|tx| bind_remote(&mut worker, tx, &int_row(1, chat, 70), 12).map(|_| ()))
+        .write_tx(|tx| persist_and_wake(&mut worker, tx, &int_row(1, chat, 70), 12))
         .unwrap();
     let woken = state(&store, send);
     assert_eq!(woken.status, 0);
@@ -163,7 +196,7 @@ fn sqlite_collapse_wakes_dropped_and_winner_waiters() {
         .write_tx(|tx| tx.insert_id(&int_row(1, 4, 1)))
         .unwrap();
     let woke = store
-        .write_tx(|tx| collapse_remote(&mut worker, tx, &int_row(1, 5, 40), key(1, 4), 12))
+        .write_tx(|tx| persist_collapse(&mut worker, tx, &int_row(1, 5, 40), key(1, 4), 12))
         .unwrap();
     assert_eq!(woke, 2);
     assert_eq!(state(&store, dropped).status, 0);
@@ -184,7 +217,7 @@ fn sqlite_crash_before_commit_keeps_bind_and_wake_together() {
         })
         .unwrap();
     store
-        .crash_before_commit(|tx| bind_remote(&mut worker, tx, &int_row(1, 9, 90), 11).map(|_| ()))
+        .crash_before_commit(|tx| persist_and_wake(&mut worker, tx, &int_row(1, 9, 90), 11))
         .unwrap();
     drop(store);
     let store = open_migrated(&path);
@@ -208,7 +241,7 @@ fn sqlite_committed_bind_wakes_the_parked_row() {
         })
         .unwrap();
     store
-        .write_tx(|tx| bind_remote(&mut worker, tx, &int_row(1, 9, 90), 11).map(|_| ()))
+        .write_tx(|tx| persist_and_wake(&mut worker, tx, &int_row(1, 9, 90), 11))
         .unwrap();
     store.crash_close().unwrap();
     let store = open_migrated(&path);

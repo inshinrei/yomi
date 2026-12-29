@@ -4,14 +4,16 @@
 extern crate alloc;
 
 mod backoff;
+mod bind;
+mod encode;
 mod meta;
 mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
+pub use bind::{parts_from_row, persist_outcome, row_from_parts};
+pub use encode::{EncodeLease, reload_dep};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
-pub use worker::{
-    LeaseOutcome, OutboxWorker, bind_remote, collapse_remote, failure_decision, park_decision,
-};
+pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};

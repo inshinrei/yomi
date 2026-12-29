@@ -16,6 +16,7 @@ pub const ALIAS_CAP: usize = 1_024;
 pub const COLD_CAP: usize = 1_024;
 pub const TEXT_BYTE_CAP: usize = 1024 * 1024;
 
+#[derive(Clone)]
 pub(crate) struct Loc {
     pub(crate) hash: u64,
     pub(crate) index: u32,
@@ -30,12 +31,27 @@ pub(crate) struct Slot {
     pub(crate) live: bool,
 }
 
+impl Clone for Slot {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind,
+            local: self.local,
+            remote: self.remote.clone(),
+            queue: self.queue,
+            visited: AtomicBool::new(self.visited.load(Ordering::Relaxed)),
+            live: self.live,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Cold {
     pub(crate) kind: u16,
     pub(crate) local: u64,
     pub(crate) remote: RemoteRaw,
 }
 
+#[derive(Clone)]
 pub struct IdMap {
     pub(crate) slots: Vec<Slot>,
     pub(crate) free: Vec<u32>,
@@ -263,7 +279,7 @@ impl IdMap {
         local
     }
 
-    fn issued(&self, raw: u64) -> bool {
+    pub(crate) fn issued(&self, raw: u64) -> bool {
         raw > 0 && raw < self.next_local
     }
 
@@ -279,7 +295,7 @@ impl IdMap {
             .store(true, Ordering::Relaxed);
     }
 
-    fn rebind(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
+    pub(crate) fn rebind(&mut self, kind: u16, local: u64, remote: RemoteRaw) {
         self.forget_cold(kind, local, &remote);
         if let Some(index) = self.find_local(kind, local) {
             self.detach(index);

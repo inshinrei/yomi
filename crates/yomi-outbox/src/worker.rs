@@ -1,7 +1,7 @@
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::Counter;
 use yomi_storage::{
-    IdRow, LeaseWrite, OutboxClaim, OutboxFail, OutboxPark, OutboxState, StorageError, StorageTx,
+    LeaseWrite, OutboxClaim, OutboxFail, OutboxPark, OutboxState, StorageError, StorageTx,
 };
 
 use crate::backoff::failure_delay_ms;
@@ -168,61 +168,6 @@ impl OutboxWorker {
             .saturating_add(u64::try_from(pruned).unwrap_or(u64::MAX));
         Ok(pruned)
     }
-}
-
-/// Persist a remote bind and wake waiters in the same `write_tx`.
-///
-/// Production inbound decode must use this (or [`collapse_remote`]) so a
-/// bind cannot land without waking `WaitingRemote` rows.
-pub fn bind_remote(
-    worker: &mut OutboxWorker,
-    tx: &mut dyn StorageTx,
-    row: &IdRow,
-    now_ms: u64,
-) -> Result<usize, StorageError> {
-    replace_id(tx, row)?;
-    worker.on_remote_bound(
-        tx,
-        EntityKey {
-            kind: EntityKind(row.kind),
-            local_raw: row.local,
-        },
-        now_ms,
-    )
-}
-
-/// Persist a collapsed bind, drop the loser, and wake waiters on both keys.
-pub fn collapse_remote(
-    worker: &mut OutboxWorker,
-    tx: &mut dyn StorageTx,
-    winner: &IdRow,
-    dropped: EntityKey,
-    now_ms: u64,
-) -> Result<usize, StorageError> {
-    if dropped.kind.0 != winner.kind {
-        return Err(StorageError::Constraint);
-    }
-    let _ = tx.delete_id(dropped.kind.0, dropped.local_raw)?;
-    replace_id(tx, winner)?;
-    let woke_winner = worker.on_remote_bound(
-        tx,
-        EntityKey {
-            kind: EntityKind(winner.kind),
-            local_raw: winner.local,
-        },
-        now_ms,
-    )?;
-    let woke_dropped = worker.on_remote_bound(tx, dropped, now_ms)?;
-    woke_winner
-        .checked_add(woke_dropped)
-        .ok_or(StorageError::Corrupt)
-}
-
-fn replace_id(tx: &mut dyn StorageTx, row: &IdRow) -> Result<(), StorageError> {
-    if tx.id_by_local(row.kind, row.local)?.is_some() {
-        let _ = tx.delete_id(row.kind, row.local)?;
-    }
-    tx.insert_id(row)
 }
 
 /// Park when the dependency is still unbound; otherwise requeue as Pending.

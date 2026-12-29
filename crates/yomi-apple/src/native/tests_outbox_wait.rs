@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use yomi_id::{EntityKey, EntityKind};
-use yomi_outbox::{OutboxWorker, bind_remote};
+use yomi_outbox::OutboxWorker;
 use yomi_storage::{
     ID_MIGRATIONS, IdRow, OUTBOX_WAKE_SQL, OutboxInsert, RemoteShape, SCHEMA_VERSION, StoragePort,
 };
@@ -24,6 +24,63 @@ fn wake_update_searches_waiting_remote_index() {
 }
 
 #[test]
+fn v4_outbox_statuses_survive_the_alias_migration() {
+    let path = scratch("v4-status");
+    let mut store = NativeStore::open(&path, 4).unwrap();
+    store.run_migrations(4, &ID_MIGRATIONS[..4]).unwrap();
+    {
+        let conn = store.connection().unwrap();
+        conn.execute_batch(
+            "INSERT INTO outbox (
+                target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,
+                created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, claimable,
+                lease_gen, failed_at_ms
+            ) VALUES
+                (1, 1, NULL, NULL, 1, x'70', 11, 0, 11, 0, 0, 1, 0, 0),
+                (1, 2, NULL, NULL, 1, x'70', 12, 50, 12, 0, 1, 0, 1, 0),
+                (1, 3, 1, 9, 1, x'70', 13, 0, 13, 0, 2, 0, 1, 0),
+                (1, 4, NULL, NULL, 1, x'70', 14, 0, 14, 5, 3, 0, 1, 14);",
+        )
+        .unwrap();
+    }
+    store.quiesce(1_000).unwrap();
+    let store = migrated(&path);
+    assert_eq!(store.read_tx(|rx| rx.outbox_count()).unwrap(), 4);
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.outbox_state(1))
+            .unwrap()
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.outbox_state(2))
+            .unwrap()
+            .unwrap()
+            .status,
+        1
+    );
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.outbox_state(3))
+            .unwrap()
+            .unwrap()
+            .status,
+        2
+    );
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.outbox_state(4))
+            .unwrap()
+            .unwrap()
+            .status,
+        3
+    );
+}
+
+#[test]
 fn quiesce_after_park_and_wake_releases_fcntl_locks() {
     let path = scratch("wait-quiesce");
     let mut store = migrated(&path);
@@ -43,7 +100,8 @@ fn quiesce_after_park_and_wake_releases_fcntl_locks() {
         .write_tx(|tx| {
             let claimed = worker.claim_next(tx, 11, true)?.unwrap();
             worker.park_waiting_remote(tx, seq, claimed.2, key(1, 9), 11)?;
-            bind_remote(&mut worker, tx, &int_row(1, 9, 90), 12)?;
+            tx.insert_id(&int_row(1, 9, 90))?;
+            worker.on_remote_bound(tx, key(1, 9), 12)?;
             Ok(())
         })
         .unwrap();

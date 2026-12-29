@@ -121,6 +121,7 @@ fn migrations_are_forward_and_idempotent() {
     assert_eq!(count_named(conn, "outbox_waiting_remote"), 1);
     assert_eq!(count_named(conn, "outbox_failed"), 1);
     assert_eq!(count_named(conn, "outbox_failed_age"), 1);
+    assert_eq!(count_named(conn, "id_alias"), 1);
 }
 
 #[test]

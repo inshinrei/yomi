@@ -2,7 +2,7 @@ use alloc::string::String;
 
 use crate::plan::Migration;
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
 
 pub const ID_MAP_SQL: &str = "\
@@ -93,7 +93,18 @@ pub const OUTBOX_CLAIM_SQL_V4: &str = concat!(
     "BEGIN SELECT RAISE(ABORT, 'outbox claimable'); END;\n",
 );
 
-pub static ID_MIGRATIONS: [Migration; 4] = [
+/// v5 keeps every v4 row and persists collapse aliases so a dropped local
+/// still resolves after restart or alias-ring eviction.
+pub const ID_ALIAS_SQL_V5: &str = "\
+CREATE TABLE id_alias (
+    kind INTEGER NOT NULL CHECK (kind >= 0 AND kind <= 65535),
+    dropped INTEGER NOT NULL,
+    winner INTEGER NOT NULL,
+    PRIMARY KEY (kind, dropped)
+) STRICT, WITHOUT ROWID;
+";
+
+pub static ID_MIGRATIONS: [Migration; 5] = [
     Migration {
         version: 1,
         sql: ID_MAP_SQL,
@@ -109,6 +120,10 @@ pub static ID_MIGRATIONS: [Migration; 4] = [
     Migration {
         version: 4,
         sql: OUTBOX_CLAIM_SQL_V4,
+    },
+    Migration {
+        version: 5,
+        sql: ID_ALIAS_SQL_V5,
     },
 ];
 
@@ -173,6 +188,16 @@ INSERT INTO id_map (
 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
 pub const DELETE_ID_SQL: &str = "DELETE FROM id_map WHERE kind = ?1 AND local = ?2";
+
+pub const INSERT_ALIAS_SQL: &str = "\
+INSERT INTO id_alias (kind, dropped, winner) VALUES (?1, ?2, ?3)
+ON CONFLICT(kind, dropped) DO UPDATE SET winner = excluded.winner";
+
+pub const SELECT_ALIAS_SQL: &str = "\
+SELECT winner FROM id_alias WHERE kind = ?1 AND dropped = ?2";
+
+pub const RETARGET_ALIAS_SQL: &str = "\
+UPDATE id_alias SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
 
 pub const UPSERT_ENTITY_SQL: &str = "\
 INSERT INTO entity (kind, local, bytes) VALUES (?1, ?2, ?3)

@@ -2,9 +2,10 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    DELETE_ID_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, LeaseWrite, OutboxClaim, OutboxFail,
-    OutboxInsert, OutboxPark, OutboxRow, OutboxState, RemoteKey, StorageError, StorageTx,
-    StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    DELETE_ID_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, LeaseWrite,
+    OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow, OutboxState, RETARGET_ALIAS_SQL,
+    RemoteKey, SELECT_ALIAS_SQL, StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA, put_u64,
+    remote_shape, take_u64,
 };
 
 use super::outbox::{OutboxRead, OutboxWrite};
@@ -163,6 +164,10 @@ impl IdRead for Reader<'_> {
         let mut stmt = self.remote.try_borrow_mut().map_err(|_| StorageError::Io)?;
         fetch_remote(&mut stmt, key)
     }
+
+    fn alias_winner(&self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
+        fetch_alias(self.conn, kind, dropped)
+    }
 }
 
 impl StoreRead for Reader<'_> {
@@ -263,6 +268,39 @@ impl IdWrite for Writer<'_> {
     fn id_by_remote(&mut self, key: &RemoteKey) -> Result<Option<u64>, StorageError> {
         fetch_remote(&mut self.remote, key)
     }
+
+    fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
+        self.conn
+            .prepare_cached(INSERT_ALIAS_SQL)
+            .map_err(map_err)?
+            .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
+        fetch_alias(self.conn, kind, dropped)
+    }
+
+    fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError> {
+        self.conn
+            .prepare_cached(RETARGET_ALIAS_SQL)
+            .map_err(map_err)?
+            .execute(params![i64::from(kind), put_u64(from), put_u64(to)])
+            .map_err(map_err)?;
+        Ok(())
+    }
+}
+
+fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
+    conn.prepare_cached(SELECT_ALIAS_SQL)
+        .map_err(map_err)?
+        .query_row(params![i64::from(kind), put_u64(dropped)], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(map_row_err)
+        .map(|found| found.map(take_u64))
 }
 
 impl StorageTx for Writer<'_> {
