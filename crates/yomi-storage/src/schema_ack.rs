@@ -20,36 +20,24 @@ WHERE o.seq_id = ?1";
 
 pub const DELETE_ACK_SQL: &str = "DELETE FROM ack_marker WHERE kind = ?1 AND local = ?2";
 
-/// Markers kept for unbound targets. Oldest unpinned rows are evicted first.
-/// If every remaining marker is pinned by a live outbox row, the table may
-/// exceed this cap until a pin is released.
+/// Markers kept after a put. Binding may leave a leftover marker. Eviction
+/// first drops markers whose target is bound, then the oldest markers whose
+/// target is not named by a live outbox row. If every remaining marker is
+/// pinned, the table may exceed this cap until a pin is released.
 pub const ACK_MARKER_RETENTION: u64 = 1_024;
 
 pub const COUNT_ACK_SQL: &str = "SELECT count(*) FROM ack_marker";
 
-/// Oldest markers whose target, or a live alias of that target, is not named
-/// by a live outbox row.
-pub const EVICT_ACK_SQL: &str = "\
-DELETE FROM ack_marker WHERE (kind, local) IN (
-    SELECT kind, local FROM ack_marker
-    WHERE NOT EXISTS (
-        SELECT 1 FROM outbox
-        WHERE status != 3
-          AND target_kind = ack_marker.kind
-          AND target_local = ack_marker.local
-    )
-    AND NOT EXISTS (
-        SELECT 1 FROM id_alias
-        WHERE kind = ack_marker.kind AND winner = ack_marker.local
-          AND EXISTS (
-            SELECT 1 FROM outbox
-            WHERE status != 3
-              AND target_kind = id_alias.kind
-              AND target_local = id_alias.dropped
-          )
-    )
-    ORDER BY ord ASC
-    LIMIT ?1
+pub const LIST_ACK_SQL: &str = "SELECT kind, local FROM ack_marker ORDER BY ord ASC";
+
+pub const LIVE_OUTBOX_TARGET_SQL: &str =
+    "SELECT target_kind, target_local FROM outbox WHERE status != 3";
+
+/// Markers whose target is already bound. Eviction drops these before live ones.
+pub const RECLAIM_BOUND_ACK_SQL: &str = "\
+DELETE FROM ack_marker WHERE EXISTS (
+    SELECT 1 FROM id_map
+    WHERE kind = ack_marker.kind AND local = ack_marker.local
 )";
 
 /// v6 keeps every v5 row, index, trigger and constraint. `seq_id` is
@@ -102,15 +90,10 @@ CREATE INDEX outbox_due_retry ON outbox (next_retry_at_ms, seq_id) WHERE status 
 CREATE INDEX outbox_ready_pending ON outbox (next_retry_at_ms, seq_id) WHERE status = 0 AND claimable = 1;
 CREATE INDEX outbox_due_lease ON outbox (lease_until_ms, seq_id) WHERE status = 1;
 CREATE INDEX outbox_failed_age ON outbox (failed_at_ms, seq_id) WHERE status = 3;
-CREATE INDEX outbox_live_target ON outbox (target_kind, target_local) WHERE status != 3;
 CREATE TRIGGER outbox_claimable_insert BEFORE INSERT ON outbox
 WHEN NEW.claimable = 1 AND NEW.status != 0
 BEGIN SELECT RAISE(ABORT, 'outbox claimable'); END;
 CREATE TRIGGER outbox_claimable_update BEFORE UPDATE ON outbox
 WHEN NEW.claimable = 1 AND NEW.status != 0
 BEGIN SELECT RAISE(ABORT, 'outbox claimable'); END;
-CREATE TRIGGER id_map_drop_ack AFTER INSERT ON id_map
-BEGIN
-    DELETE FROM ack_marker WHERE kind = NEW.kind AND local = NEW.local;
-END;
 ";

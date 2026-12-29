@@ -14,8 +14,6 @@ impl yomi_storage::IdWrite for MemOutbox {
         }
         self.ids.push(row.clone());
         self.high = self.high.max(row.local).max(row.parent_local);
-        self.markers
-            .retain(|marker| !(marker.0 == row.kind && marker.1 == row.local));
         Ok(())
     }
 

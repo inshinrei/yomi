@@ -377,10 +377,25 @@ impl MemOutbox {
     }
 
     fn evict_markers(&mut self) {
+        if (self.markers.len() as u64) <= yomi_storage::ACK_MARKER_RETENTION {
+            return;
+        }
+        self.markers.retain(|marker| {
+            !self
+                .ids
+                .iter()
+                .any(|row| row.kind == marker.0 && row.local == marker.1)
+        });
         let extra = (self.markers.len() as u64).saturating_sub(yomi_storage::ACK_MARKER_RETENTION);
         if extra == 0 {
             return;
         }
+        let pins: Vec<(u16, u64)> = self
+            .rows
+            .iter()
+            .filter(|row| row.status != 3)
+            .map(|row| (row.target_kind, row.target_local))
+            .collect();
         let mut ordered = self.markers.clone();
         ordered.sort_by_key(|marker| marker.3);
         let mut drop = Vec::new();
@@ -388,25 +403,13 @@ impl MemOutbox {
             if drop.len() as u64 >= extra {
                 break;
             }
-            if self.marker_pinned(marker.0, marker.1) {
+            if pins.contains(&(marker.0, marker.1)) {
                 continue;
             }
             drop.push((marker.0, marker.1));
         }
         self.markers
             .retain(|marker| !drop.contains(&(marker.0, marker.1)));
-    }
-
-    fn marker_pinned(&self, kind: u16, local: u64) -> bool {
-        self.rows.iter().any(|row| {
-            if row.status == 3 {
-                return false;
-            }
-            let target = self
-                .canon(row.target_kind, row.target_local)
-                .unwrap_or(row.target_local);
-            row.target_kind == kind && (row.target_local == local || target == local)
-        })
     }
 }
 

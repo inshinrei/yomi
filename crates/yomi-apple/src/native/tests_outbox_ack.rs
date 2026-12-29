@@ -3,8 +3,8 @@ use std::path::Path;
 use yomi_id::{EncodeLease, EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::{LeaseOutcome, OutboxWorker};
 use yomi_storage::{
-    ACK_MARKER_RETENTION, EVICT_ACK_SQL, ID_MIGRATIONS, LEASE_ACK_SQL, OUTBOX_COMPLETE_SQL,
-    OutboxInsert, SCHEMA_VERSION, SELECT_ACK_SQL, SELECT_BY_LOCAL, StoragePort,
+    ACK_MARKER_RETENTION, ID_MIGRATIONS, LEASE_ACK_SQL, OUTBOX_COMPLETE_SQL, OutboxInsert,
+    SCHEMA_VERSION, SELECT_ACK_SQL, SELECT_BY_LOCAL, StoragePort,
 };
 
 use super::store::NativeStore;
@@ -103,11 +103,6 @@ fn ack_and_id_lookups_search_primary_keys_at_12k_rows() {
     assert!(!lease.contains("SCAN id_map"), "{lease}");
     assert!(!lease.contains("SCAN ack_marker"), "{lease}");
     assert!(!lease.contains("SCAN id_alias"), "{lease}");
-    let evict = explain(&store, EVICT_ACK_SQL);
-    assert!(evict.contains("SEARCH outbox"), "{evict}");
-    assert!(evict.contains("id_alias_winner"), "{evict}");
-    assert!(!evict.contains("SCAN outbox"), "{evict}");
-    assert!(!evict.contains("SCAN TABLE outbox"), "{evict}");
 }
 
 #[test]
@@ -285,32 +280,41 @@ fn seq_id_stays_monotonic_across_restart() {
 }
 
 #[test]
-fn bound_targets_keep_no_marker_and_binding_drops_one() {
+fn binding_may_leave_a_marker_and_a_bound_put_is_skipped() {
     let path = scratch("bound-marker");
     let mut store = migrated(&path);
     store.write_tx(|tx| tx.put_ack_marker(1, 9, "pre")).unwrap();
-    assert_eq!(
-        store.read_tx(|rx| rx.ack_marker(1, 9)).unwrap().as_deref(),
-        Some("pre")
-    );
-    store
-        .write_tx(|tx| {
-            tx.insert_id(&yomi_storage::IdRow {
-                kind: 1,
-                local: 9,
-                shape: yomi_storage::RemoteShape::Int64,
-                parent_kind: 0,
-                parent_local: 0,
-                remote_int: 70,
-                remote_text: String::new(),
-            })
-        })
-        .unwrap();
-    assert!(store.read_tx(|rx| rx.ack_marker(1, 9)).unwrap().is_none());
+    store.write_tx(|tx| tx.insert_id(&int_id(9))).unwrap();
+    assert_eq!(marker(&store, 9).as_deref(), Some("pre"));
     store
         .write_tx(|tx| tx.put_ack_marker(1, 9, "after"))
         .unwrap();
-    assert!(store.read_tx(|rx| rx.ack_marker(1, 9)).unwrap().is_none());
+    assert_eq!(marker(&store, 9).as_deref(), Some("pre"));
+}
+
+#[test]
+fn eviction_reclaims_bound_markers_before_live_ones() {
+    let path = scratch("bound-reclaim");
+    let mut store = migrated(&path);
+    store
+        .write_tx(|tx| {
+            let mut n = 1u64;
+            while n < ACK_MARKER_RETENTION {
+                tx.put_ack_marker(1, n, "m")?;
+                n += 1;
+            }
+            tx.put_ack_marker(1, 2_000, "bound")?;
+            tx.insert_id(&int_id(2_000))?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(marker(&store, 2_000).as_deref(), Some("bound"));
+    store
+        .write_tx(|tx| tx.put_ack_marker(1, 2_001, "next"))
+        .unwrap();
+    assert!(marker(&store, 2_000).is_none());
+    assert_eq!(marker(&store, 1).as_deref(), Some("m"));
+    assert_eq!(marker(&store, 2_001).as_deref(), Some("next"));
 }
 
 #[test]
@@ -435,6 +439,22 @@ fn schema_objects(store: &NativeStore) -> Vec<String> {
         names.push(row.get(0).unwrap());
     }
     names
+}
+
+fn marker(store: &NativeStore, local: u64) -> Option<String> {
+    store.read_tx(|rx| rx.ack_marker(1, local)).unwrap()
+}
+
+fn int_id(local: u64) -> yomi_storage::IdRow {
+    yomi_storage::IdRow {
+        kind: 1,
+        local,
+        shape: yomi_storage::RemoteShape::Int64,
+        parent_kind: 0,
+        parent_local: 0,
+        remote_int: 70,
+        remote_text: String::new(),
+    }
 }
 
 fn migrated(path: &Path) -> NativeStore {
