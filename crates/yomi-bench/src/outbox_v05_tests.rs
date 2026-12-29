@@ -18,11 +18,13 @@ use super::outbox_v03_support::{
 struct CountStore<'a> {
     store: &'a mut NativeStore,
     reads: Rc<Cell<u32>>,
+    parent_aliases: Rc<Cell<u32>>,
 }
 
 struct CountTx<'a> {
     tx: &'a mut dyn StorageTx,
     reads: Rc<Cell<u32>>,
+    parent_aliases: Rc<Cell<u32>>,
 }
 
 impl CountTx<'_> {
@@ -45,7 +47,14 @@ impl StoragePort for CountStore<'_> {
         body: impl FnOnce(&mut dyn StorageTx) -> Result<R, StorageError>,
     ) -> Result<R, StorageError> {
         let reads = Rc::clone(&self.reads);
-        self.store.write_tx(|tx| body(&mut CountTx { tx, reads }))
+        let parent_aliases = Rc::clone(&self.parent_aliases);
+        self.store.write_tx(|tx| {
+            body(&mut CountTx {
+                tx,
+                reads,
+                parent_aliases,
+            })
+        })
     }
 
     fn read_tx<R>(
@@ -80,6 +89,10 @@ impl IdWrite for CountTx<'_> {
     }
     fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
         self.note();
+        if kind == CHAT.0 {
+            self.parent_aliases
+                .set(self.parent_aliases.get().saturating_add(1));
+        }
         self.tx.alias_winner(kind, dropped)
     }
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError> {
@@ -201,75 +214,93 @@ impl CodecBoundary for ManyCodec {
 }
 
 fn warm_reads(
-    raw: &[u8],
-    setup: impl FnOnce(&mut NativeStore, &mut OutboxWorker, &mut yomi_id::IdEdge),
-) -> u32 {
+    setup: impl FnOnce(&mut NativeStore, &mut OutboxWorker, &mut yomi_id::IdEdge) -> Vec<u8>,
+) -> (u32, u32) {
     let path = scratch("warm-reads");
     let mut store = migrated(&path);
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let mut worker = OutboxWorker::with_defaults();
-    setup(&mut store, &mut worker, &mut edge);
-    let reads = Rc::new(Cell::new(0));
-    let mut counted = CountStore {
-        store: &mut store,
-        reads: Rc::clone(&reads),
-    };
-    yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 12, |body| {
-        body.decode::<ChatCodec>(raw)?;
-        Ok(())
-    })
-    .unwrap();
-    reads.set(0);
-    yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 13, |body| {
-        body.decode::<ChatCodec>(raw)?;
-        Ok(())
-    })
-    .unwrap();
-    reads.get()
-}
-
-#[test]
-fn warm_integer_resolve_does_no_id_or_alias_reads() {
-    let reads = warm_reads(&ack_i64(70), |store, worker, edge| {
-        let chat = edge.mint_local::<()>(CHAT);
-        bind(store, worker, edge, CHAT, chat, 70, false).unwrap();
-    });
-    assert_eq!(reads, 0);
-}
-
-#[test]
-fn warm_scoped_resolve_does_no_id_or_alias_reads() {
-    let path = scratch("warm-scoped-reads");
-    let mut store = migrated(&path);
+    let raw = setup(&mut store, &mut worker, &mut edge);
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
-    let parent = edge.mint_local::<()>(CHAT);
-    let child = edge.mint_local::<()>(yomi_id::EntityKind(3));
-    let mut worker = OutboxWorker::with_defaults();
-    bind(&mut store, &mut worker, &mut edge, CHAT, parent, 10, false).unwrap();
-    bind_scoped(
-        &mut store,
-        &mut worker,
-        &mut edge,
-        (yomi_id::EntityKind(3), child, CHAT, parent.raw(), 9),
-    );
-    let raw = ack_scoped(CHAT, parent.raw(), 9);
     let reads = Rc::new(Cell::new(0));
     let mut counted = CountStore {
         store: &mut store,
         reads: Rc::clone(&reads),
+        parent_aliases: Rc::new(Cell::new(0)),
     };
     yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 12, |body| {
         body.decode::<ChatCodec>(&raw)?;
         Ok(())
     })
     .unwrap();
+    let cold = reads.get();
     reads.set(0);
-    let payload = yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 13, |body| {
-        body.decode::<ChatCodec>(&raw)
+    yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 13, |body| {
+        body.decode::<ChatCodec>(&raw)?;
+        Ok(())
+    })
+    .unwrap();
+    (cold, reads.get())
+}
+
+#[test]
+fn warm_integer_resolve_does_no_id_or_alias_reads() {
+    let (cold, warm) = warm_reads(|store, worker, edge| {
+        let chat = edge.mint_local::<()>(CHAT);
+        bind(store, worker, edge, CHAT, chat, 70, false).unwrap();
+        ack_i64(70).to_vec()
+    });
+    assert!(cold > 0, "a cold miss must count id or alias reads");
+    assert_eq!(warm, 0);
+}
+
+#[test]
+fn warm_scoped_resolve_does_no_id_or_alias_reads() {
+    let (cold, warm) = warm_reads(|store, worker, edge| {
+        let parent = edge.mint_local::<()>(CHAT);
+        let child = edge.mint_local::<()>(yomi_id::EntityKind(3));
+        bind(store, worker, edge, CHAT, parent, 10, false).unwrap();
+        bind_scoped(
+            store,
+            worker,
+            edge,
+            (yomi_id::EntityKind(3), child, CHAT, parent.raw(), 9),
+        );
+        ack_scoped(CHAT, parent.raw(), 9).to_vec()
+    });
+    assert!(cold > 0, "a cold miss must count id or alias reads");
+    assert_eq!(warm, 0);
+}
+
+#[test]
+fn scoped_miss_reads_the_parent_alias_once() {
+    let path = scratch("scoped-miss-alias");
+    let mut store = migrated(&path);
+    let mut warm = yomi_outbox::open_edge(&store).unwrap();
+    let parent = warm.mint_local::<()>(CHAT);
+    let child = warm.mint_local::<()>(yomi_id::EntityKind(3));
+    let mut worker = OutboxWorker::with_defaults();
+    bind(&mut store, &mut worker, &mut warm, CHAT, parent, 10, false).unwrap();
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        (yomi_id::EntityKind(3), child, CHAT, parent.raw(), 9),
+    );
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let reads = Rc::new(Cell::new(0));
+    let parent_aliases = Rc::new(Cell::new(0));
+    let mut counted = CountStore {
+        store: &mut store,
+        reads: Rc::clone(&reads),
+        parent_aliases: Rc::clone(&parent_aliases),
+    };
+    let payload = yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 12, |body| {
+        body.decode::<ChatCodec>(&ack_scoped(CHAT, parent.raw(), 9))
     })
     .unwrap();
     assert_eq!(payload.target(), key(yomi_id::EntityKind(3), child.raw()));
-    assert_eq!(reads.get(), 0);
+    assert_eq!(parent_aliases.get(), 1);
 }
 
 #[test]

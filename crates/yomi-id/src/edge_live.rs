@@ -46,15 +46,15 @@ impl<'a, 't> DiskView<'a, 't> {
         kind: EntityKind,
         remote: RemoteId<T>,
     ) -> Result<BindOutcome<T>, PersistError> {
-        let remote = memory_remote(self.edge, remote);
         if self.edge.ids.local_for(kind.0, remote.raw()).is_some() {
             return Ok(self.edge.ids.resolve_or_mint(cap, kind, remote));
         }
         let remote = crate::edge_bind::canonical_remote(self.edge, self.tx, remote)?;
         crate::edge_bind::hydrate_holder(self.edge, self.tx, kind, &remote)?;
-        let outcome = self.edge.ids.resolve_or_mint(cap, kind, remote);
+        let outcome = self.edge.ids.resolve_or_mint(cap, kind, remote.clone());
         if let BindOutcome::Minted(local) = outcome {
-            let woke = crate::edge_bind::persist_bound(self.edge, self.tx, kind, local.raw())?;
+            let woke =
+                crate::edge_bind::persist_remote(self.edge, self.tx, kind, local.raw(), &remote)?;
             self.edge.handed = self.edge.handed.max(self.edge.ids.next_local());
             self.edge.woke = self.edge.woke.saturating_add(woke);
         }
@@ -105,15 +105,4 @@ impl IdDecode for DiskView<'_, '_> {
         let result = self.bind_inner(kind, optimistic, remote, prefer_visible);
         self.capture(result)
     }
-}
-
-fn memory_remote<T: Copy>(edge: &IdEdge, remote: RemoteId<T>) -> RemoteId<T> {
-    let Some((parent_kind, parent_local, id)) = edge.cap.scoped(&remote) else {
-        return remote;
-    };
-    let parent = edge
-        .ids
-        .canonical(parent_kind, LocalId::<()>::from_raw(parent_local))
-        .raw();
-    edge.cap.remote_scoped(parent_kind, parent, id)
 }

@@ -86,17 +86,64 @@ pub(crate) fn persist_bound(
     })
 }
 
-pub(crate) fn hydrate_holder<T>(
+pub(crate) fn hydrate_holder<T: Copy>(
     edge: &mut IdEdge,
     tx: &mut dyn IdPersist,
     kind: EntityKind,
     remote: &crate::RemoteId<T>,
 ) -> Result<(), PersistError> {
     let cols = cols_from_remote(&edge.cap, remote)?;
-    if let Some(holder) = tx.id_by_remote(kind.0, &cols)? {
-        hydrate_local(edge, tx, kind, holder)?;
+    let Some(holder) = tx.id_by_remote(kind.0, &cols)? else {
+        return Ok(());
+    };
+    let mut current = holder;
+    if let Some(winner) = tx.alias_winner(kind.0, current)? {
+        if tx.alias_winner(kind.0, winner)?.is_some() {
+            return Err(PersistError::Constraint);
+        }
+        admit(&mut edge.ids, &edge.cap, current)?;
+        admit(&mut edge.ids, &edge.cap, winner)?;
+        if !edge.ids.hydrate_alias(&edge.cap, kind, current, winner) {
+            return Err(PersistError::Constraint);
+        }
+        current = winner;
+    }
+    admit(&mut edge.ids, &edge.cap, current)?;
+    if !edge
+        .ids
+        .hydrate_remote(&edge.cap, kind, LocalId::from_raw(current), remote.clone())
+    {
+        return Err(PersistError::Constraint);
     }
     Ok(())
+}
+
+pub(crate) fn persist_remote<T: Copy>(
+    edge: &mut IdEdge,
+    tx: &mut dyn EdgeTx,
+    kind: EntityKind,
+    local: u64,
+    remote: &crate::RemoteId<T>,
+) -> Result<usize, PersistError> {
+    if !edge.ids.is_issued(&edge.cap, local) {
+        return Err(PersistError::Constraint);
+    }
+    let cols = cols_from_remote(&edge.cap, remote)?;
+    if let Some(holder) = tx.id_by_remote(kind.0, &cols)?
+        && holder != local
+    {
+        return Err(PersistError::Constraint);
+    }
+    if tx.id_by_local(kind.0, local)?.as_ref() != Some(&cols) {
+        if tx.id_by_local(kind.0, local)?.is_some() {
+            let _ = tx.delete_id(kind.0, local)?;
+        }
+        tx.insert_id(kind.0, local, &cols)?;
+    }
+    tx.wake(EntityKey {
+        kind,
+        local_raw: local,
+    })
 }
 
 pub(crate) fn hydrate_local(
