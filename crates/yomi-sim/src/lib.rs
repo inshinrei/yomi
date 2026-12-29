@@ -35,3 +35,9 @@ mod outbox_sqlite;
 
 #[cfg(test)]
 mod outbox_lease_sqlite;
+
+#[cfg(test)]
+mod outbox_wait;
+
+#[cfg(test)]
+mod outbox_wait_sqlite;

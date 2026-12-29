@@ -1,6 +1,8 @@
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::Counter;
-use yomi_storage::{LeaseWrite, OutboxClaim, OutboxFail, OutboxState, StorageError, StorageTx};
+use yomi_storage::{
+    IdRow, LeaseWrite, OutboxClaim, OutboxFail, OutboxPark, OutboxState, StorageError, StorageTx,
+};
 
 use crate::backoff::failure_delay_ms;
 use crate::{OutboxConfig, OutboxEntryMeta, OutboxStatus};
@@ -109,6 +111,48 @@ impl OutboxWorker {
         }
     }
 
+    /// Release a lease into `WaitingRemote` without burning an attempt.
+    ///
+    /// If `dep` is already bound in the persisted `id_map`, the row returns
+    /// to `Pending` in this same transaction so a bind between encode and
+    /// park cannot lose the wakeup. A stale `lease_gen` changes 0 rows.
+    /// Waiting on the row's own target is a normal park: `claim_next` skips
+    /// `WaitingRemote`, so the worker keeps draining other ready rows.
+    pub fn park_waiting_remote(
+        &mut self,
+        tx: &mut dyn StorageTx,
+        seq_id: u64,
+        lease_gen: u64,
+        dep: EntityKey,
+        now_ms: u64,
+    ) -> Result<LeaseOutcome, StorageError> {
+        let state = tx.outbox_state(seq_id)?.ok_or(StorageError::Constraint)?;
+        if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
+            return Ok(LeaseOutcome::Stale);
+        }
+        let bound = tx.id_by_local(dep.kind.0, dep.local_raw)?.is_some();
+        let park = park_decision(seq_id, lease_gen, dep, bound, now_ms);
+        match tx.park_outbox(&park)? {
+            LeaseWrite::Stale => Ok(LeaseOutcome::Stale),
+            LeaseWrite::Applied => {
+                if self.in_flight_seq == seq_id {
+                    self.in_flight_seq = 0;
+                }
+                Ok(LeaseOutcome::Applied)
+            }
+        }
+    }
+
+    /// Wake every row parked on `dep`. Indexed by `waiting_on`.
+    pub fn on_remote_bound(
+        &mut self,
+        tx: &mut dyn StorageTx,
+        dep: EntityKey,
+        now_ms: u64,
+    ) -> Result<usize, StorageError> {
+        tx.wake_outbox(dep.kind.0, dep.local_raw, now_ms)
+    }
+
     pub fn prune_dead_letter(
         &mut self,
         tx: &mut dyn StorageTx,
@@ -123,6 +167,88 @@ impl OutboxWorker {
             .dead_letter_pruned
             .saturating_add(u64::try_from(pruned).unwrap_or(u64::MAX));
         Ok(pruned)
+    }
+}
+
+/// Persist a remote bind and wake waiters in the same `write_tx`.
+///
+/// Production inbound decode must use this (or [`collapse_remote`]) so a
+/// bind cannot land without waking `WaitingRemote` rows.
+pub fn bind_remote(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    row: &IdRow,
+    now_ms: u64,
+) -> Result<usize, StorageError> {
+    replace_id(tx, row)?;
+    worker.on_remote_bound(
+        tx,
+        EntityKey {
+            kind: EntityKind(row.kind),
+            local_raw: row.local,
+        },
+        now_ms,
+    )
+}
+
+/// Persist a collapsed bind, drop the loser, and wake waiters on both keys.
+pub fn collapse_remote(
+    worker: &mut OutboxWorker,
+    tx: &mut dyn StorageTx,
+    winner: &IdRow,
+    dropped: EntityKey,
+    now_ms: u64,
+) -> Result<usize, StorageError> {
+    if dropped.kind.0 != winner.kind {
+        return Err(StorageError::Constraint);
+    }
+    let _ = tx.delete_id(dropped.kind.0, dropped.local_raw)?;
+    replace_id(tx, winner)?;
+    let woke_winner = worker.on_remote_bound(
+        tx,
+        EntityKey {
+            kind: EntityKind(winner.kind),
+            local_raw: winner.local,
+        },
+        now_ms,
+    )?;
+    let woke_dropped = worker.on_remote_bound(tx, dropped, now_ms)?;
+    woke_winner
+        .checked_add(woke_dropped)
+        .ok_or(StorageError::Corrupt)
+}
+
+fn replace_id(tx: &mut dyn StorageTx, row: &IdRow) -> Result<(), StorageError> {
+    if tx.id_by_local(row.kind, row.local)?.is_some() {
+        let _ = tx.delete_id(row.kind, row.local)?;
+    }
+    tx.insert_id(row)
+}
+
+/// Park when the dependency is still unbound; otherwise requeue as Pending.
+pub fn park_decision(
+    seq_id: u64,
+    lease_gen: u64,
+    dep: EntityKey,
+    bound: bool,
+    now_ms: u64,
+) -> OutboxPark {
+    if bound {
+        OutboxPark {
+            seq_id,
+            lease_gen,
+            waiting_kind: None,
+            waiting_local: None,
+            now_ms,
+        }
+    } else {
+        OutboxPark {
+            seq_id,
+            lease_gen,
+            waiting_kind: Some(dep.kind.0),
+            waiting_local: Some(dep.local_raw),
+            now_ms,
+        }
     }
 }
 

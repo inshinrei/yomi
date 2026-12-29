@@ -238,6 +238,33 @@ UPDATE outbox SET
     failed_at_ms = ?6
 WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?7";
 
+pub const OUTBOX_PARK_SQL: &str = "\
+UPDATE outbox SET
+    status = 2,
+    claimable = 0,
+    lease_until_ms = 0,
+    waiting_kind = ?2,
+    waiting_local = ?3
+WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?4";
+
+pub const OUTBOX_REQUEUE_SQL: &str = "\
+UPDATE outbox SET
+    status = 0,
+    claimable = 1,
+    lease_until_ms = 0,
+    waiting_kind = NULL,
+    waiting_local = NULL
+WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?2";
+
+pub const OUTBOX_WAKE_SQL: &str = "\
+UPDATE outbox SET
+    status = 0,
+    claimable = 1,
+    lease_until_ms = 0,
+    waiting_kind = NULL,
+    waiting_local = NULL
+WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
+
 pub const OUTBOX_AGE_SQL: &str = "\
 DELETE FROM outbox WHERE status = 3 AND failed_at_ms <= ?1";
 

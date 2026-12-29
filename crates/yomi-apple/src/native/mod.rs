@@ -45,3 +45,6 @@ mod tests_cipher;
 
 #[cfg(test)]
 mod tests_outbox;
+
+#[cfg(test)]
+mod tests_outbox_wait;

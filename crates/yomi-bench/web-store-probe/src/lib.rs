@@ -161,9 +161,40 @@ async fn outbox_line() -> Result<(), String> {
         return Err("fail outbox entity".to_string());
     }
     match row {
-        Some(found) if found.payload == payload.as_bytes() => Ok(()),
-        _ => Err("fail outbox row missing".to_string()),
+        Some(found) if found.payload == payload.as_bytes() => {}
+        _ => return Err("fail outbox row missing".to_string()),
     }
+    let mut worker = yomi_outbox::OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let claimed = worker
+                .claim_next(tx, 11, true)?
+                .ok_or(yomi_storage::StorageError::Constraint)?;
+            worker.park_waiting_remote(tx, seq, claimed.2, target, 11)?;
+            yomi_outbox::bind_remote(
+                &mut worker,
+                tx,
+                &yomi_storage::IdRow {
+                    kind: 1,
+                    local: 9,
+                    shape: yomi_storage::RemoteShape::Int64,
+                    parent_kind: 0,
+                    parent_local: 0,
+                    remote_int: 90,
+                    remote_text: String::new(),
+                },
+                12,
+            )?;
+            let woken = tx
+                .outbox_state(seq)?
+                .ok_or(yomi_storage::StorageError::Constraint)?;
+            if woken.status != 0 || !woken.claimable || woken.attempts != 0 {
+                return Err(yomi_storage::StorageError::Constraint);
+            }
+            Ok(())
+        })
+        .map_err(|err| format!("fail outbox wait {err:?}"))?;
+    Ok(())
 }
 
 async fn bench_line() -> Result<String, String> {

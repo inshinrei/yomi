@@ -9,7 +9,9 @@ mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
-pub use worker::{LeaseOutcome, OutboxWorker, failure_decision};
+pub use worker::{
+    LeaseOutcome, OutboxWorker, bind_remote, collapse_remote, failure_decision, park_decision,
+};
 pub use yomi_id::LocalPayload;
 
 use yomi_id::{EntityKey, LocalPayload as Payload};
@@ -87,6 +89,8 @@ const _: () = {
     assert!(core::mem::align_of::<OutboxWorker>() == 8);
     assert!(core::mem::size_of::<LeaseOutcome>() == 1);
     assert!(core::mem::align_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 48);
+    assert!(core::mem::align_of::<yomi_storage::OutboxPark>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -97,6 +101,8 @@ const _: () = {
     assert!(core::mem::align_of::<OutboxWorker>() == 8);
     assert!(core::mem::size_of::<LeaseOutcome>() == 1);
     assert!(core::mem::align_of::<LeaseOutcome>() == 1);
+    assert!(core::mem::size_of::<yomi_storage::OutboxPark>() == 48);
+    assert!(core::mem::align_of::<yomi_storage::OutboxPark>() == 8);
 };
 
 #[cfg(test)]
@@ -145,19 +151,27 @@ mod tests {
     }
 
     #[test]
-    fn set_waiting_on_rejects_leased_and_failed() {
-        for status in [OutboxStatus::Leased, OutboxStatus::Failed] {
-            let mut meta = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
-            meta.force_status(status);
-            assert_eq!(
-                meta.set_waiting_on(Some(key(2, 8))),
-                Err(super::WaitingError::Status)
-            );
-            assert_eq!(meta.status(), status);
-            assert_eq!(meta.waiting_on(), None);
-            assert_eq!(meta.set_waiting_on(None), Err(super::WaitingError::Status));
-            assert_eq!(meta.status(), status);
-        }
+    fn set_waiting_on_parks_a_lease_and_rejects_failed() {
+        let mut leased = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+        leased.force_status(OutboxStatus::Leased);
+        leased.set_waiting_on(Some(key(2, 8))).unwrap();
+        assert_eq!(leased.status(), OutboxStatus::WaitingRemote);
+        assert_eq!(leased.waiting_on(), Some(key(2, 8)));
+        assert_eq!(leased.lease_until_ms(), 0);
+
+        let mut failed = OutboxEntryMeta::pending(1, key(1, 1), 11, 0, 11);
+        failed.force_status(OutboxStatus::Failed);
+        assert_eq!(
+            failed.set_waiting_on(Some(key(2, 8))),
+            Err(super::WaitingError::Status)
+        );
+        assert_eq!(failed.status(), OutboxStatus::Failed);
+        assert_eq!(failed.waiting_on(), None);
+        assert_eq!(
+            failed.set_waiting_on(None),
+            Err(super::WaitingError::Status)
+        );
+        assert_eq!(failed.status(), OutboxStatus::Failed);
     }
 
     #[test]

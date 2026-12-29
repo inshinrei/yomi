@@ -36,6 +36,13 @@ pub trait StorageTx: IdWrite {
         lease_ms: u64,
     ) -> Result<Option<OutboxClaim>, StorageError>;
     fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError>;
+    fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError>;
+    fn wake_outbox(
+        &mut self,
+        waiting_kind: u16,
+        waiting_local: u64,
+        now_ms: u64,
+    ) -> Result<usize, StorageError>;
     fn prune_outbox_dead_letter(
         &mut self,
         now_ms: u64,
@@ -102,6 +109,16 @@ pub struct OutboxFail {
     pub claimable: bool,
     pub lease_gen: u64,
     pub failed_at_ms: u64,
+}
+
+/// Lease-fenced park. `waiting_*` are `None` when the dependency is already bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxPark {
+    pub seq_id: u64,
+    pub lease_gen: u64,
+    pub waiting_kind: Option<u16>,
+    pub waiting_local: Option<u64>,
+    pub now_ms: u64,
 }
 
 pub trait StoragePort {

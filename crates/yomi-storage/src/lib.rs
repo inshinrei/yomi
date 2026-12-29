@@ -17,8 +17,8 @@ pub use blob::{
 pub use error::{DurabilityMode, StorageError};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{
-    IdRead, IdWrite, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxRow, OutboxState,
-    StoragePort, StorageTx, StoreRead,
+    IdRead, IdWrite, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow,
+    OutboxState, StoragePort, StorageTx, StoreRead,
 };
 pub use row::{IdRow, RemoteKey, RemoteShape, put_u64, remote_shape, take_u64};
 pub use schema::{
@@ -27,12 +27,12 @@ pub use schema::{
     ID_MIGRATIONS, ID_TEXT_MAX_BYTES, INSERT_ID_SQL, INSERT_OUTBOX_SQL, MARK_BLOB_PENDING_SQL,
     OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_CLAIM_SQL_V4, OUTBOX_DEMOTE_PLAN_SQL,
     OUTBOX_DEMOTE_SQL, OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_EVICT_SQL,
-    OUTBOX_FAIL_SQL, OUTBOX_FAILED_PLAN_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL,
+    OUTBOX_FAIL_SQL, OUTBOX_FAILED_PLAN_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL, OUTBOX_PARK_SQL,
     OUTBOX_PROMOTE_SQL, OUTBOX_READY_PLAN_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL,
-    OUTBOX_STATE_SQL, OUTBOX_WAITING_PLAN_SQL, OUTBOX_WAITING_SQL, PENDING_BLOB_SQL, SCAN_BLOB_SQL,
-    SCHEMA_VERSION, SELECT_BLOB_SQL, SELECT_BY_LOCAL, SELECT_BY_REMOTE, SELECT_ENTITY_SQL,
-    SELECT_OUTBOX_SQL, TOUCH_BLOB_SQL, UPSERT_BLOB_SQL, UPSERT_ENTITY_SQL, USER_VERSION_PRAGMA,
-    pragma_assign,
+    OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL, OUTBOX_WAITING_PLAN_SQL, OUTBOX_WAITING_SQL,
+    OUTBOX_WAKE_SQL, PENDING_BLOB_SQL, SCAN_BLOB_SQL, SCHEMA_VERSION, SELECT_BLOB_SQL,
+    SELECT_BY_LOCAL, SELECT_BY_REMOTE, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, TOUCH_BLOB_SQL,
+    UPSERT_BLOB_SQL, UPSERT_ENTITY_SQL, USER_VERSION_PRAGMA, pragma_assign,
 };
 
 #[cfg(test)]
@@ -62,6 +62,7 @@ const _: () = {
     assert!(size_of::<OutboxRow>() == 56 && align_of::<OutboxRow>() == 8);
     assert!(size_of::<OutboxState>() == 88 && align_of::<OutboxState>() == 8);
     assert!(size_of::<OutboxFail>() == 40 && align_of::<OutboxFail>() == 8);
+    assert!(size_of::<OutboxPark>() == 48 && align_of::<OutboxPark>() == 8);
     assert!(size_of::<OutboxClaim>() == 112 && align_of::<OutboxClaim>() == 8);
     assert!(size_of::<LeaseWrite>() == 1 && align_of::<LeaseWrite>() == 1);
 };
@@ -77,6 +78,7 @@ const _: () = {
     assert!(size_of::<OutboxRow>() == 48 && align_of::<OutboxRow>() == 8);
     assert!(size_of::<OutboxState>() == 88 && align_of::<OutboxState>() == 8);
     assert!(size_of::<OutboxFail>() == 40 && align_of::<OutboxFail>() == 8);
+    assert!(size_of::<OutboxPark>() == 48 && align_of::<OutboxPark>() == 8);
     assert!(size_of::<OutboxClaim>() == 104 && align_of::<OutboxClaim>() == 8);
     assert!(size_of::<LeaseWrite>() == 1 && align_of::<LeaseWrite>() == 1);
 };

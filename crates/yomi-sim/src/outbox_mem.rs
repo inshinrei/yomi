@@ -1,6 +1,6 @@
 use yomi_storage::{
-    IdRow, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxRow, OutboxState, RemoteKey,
-    StorageError, StorageTx,
+    IdRow, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow, OutboxState,
+    RemoteKey, StorageError, StorageTx,
 };
 
 #[derive(Clone, Debug)]
@@ -8,6 +8,8 @@ struct MemRow {
     seq_id: u64,
     target_kind: u16,
     target_local: u64,
+    waiting_kind: Option<u16>,
+    waiting_local: Option<u64>,
     op_kind: u16,
     payload: Vec<u8>,
     created_at_ms: u64,
@@ -24,6 +26,7 @@ struct MemRow {
 #[derive(Clone, Debug, Default)]
 pub struct MemOutbox {
     rows: Vec<MemRow>,
+    ids: Vec<IdRow>,
     next_seq: u64,
 }
 
@@ -52,6 +55,16 @@ impl MemOutbox {
         self.row(seq_id).map(|row| row.claimable)
     }
 
+    pub fn waiting_on(&self, seq_id: u64) -> Option<(u16, u64)> {
+        self.row(seq_id).and_then(|row| {
+            if row.status == 2 {
+                Some((row.waiting_kind?, row.waiting_local?))
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn failed_count(&self) -> usize {
         self.rows.iter().filter(|row| row.status == 3).count()
     }
@@ -78,20 +91,45 @@ impl MemOutbox {
 }
 
 impl yomi_storage::IdWrite for MemOutbox {
-    fn insert_id(&mut self, _row: &IdRow) -> Result<(), StorageError> {
+    fn insert_id(&mut self, row: &IdRow) -> Result<(), StorageError> {
+        row.canonical()?;
+        if self
+            .ids
+            .iter()
+            .any(|have| have.kind == row.kind && have.local == row.local)
+        {
+            return Err(StorageError::Constraint);
+        }
+        self.ids.push(row.clone());
         Ok(())
     }
 
-    fn delete_id(&mut self, _kind: u16, _local: u64) -> Result<bool, StorageError> {
-        Ok(false)
+    fn delete_id(&mut self, kind: u16, local: u64) -> Result<bool, StorageError> {
+        let before = self.ids.len();
+        self.ids
+            .retain(|row| !(row.kind == kind && row.local == local));
+        Ok(self.ids.len() != before)
     }
 
-    fn id_by_local(&mut self, _kind: u16, _local: u64) -> Result<Option<IdRow>, StorageError> {
-        Ok(None)
+    fn id_by_local(&mut self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError> {
+        Ok(self
+            .ids
+            .iter()
+            .find(|row| row.kind == kind && row.local == local)
+            .cloned())
     }
 
-    fn id_by_remote(&mut self, _key: &RemoteKey) -> Result<Option<u64>, StorageError> {
-        Ok(None)
+    fn id_by_remote(&mut self, key: &RemoteKey) -> Result<Option<u64>, StorageError> {
+        key.canonical()?;
+        Ok(self.ids.iter().find_map(|row| {
+            (row.kind == key.kind
+                && row.shape == key.shape
+                && row.parent_kind == key.parent_kind
+                && row.parent_local == key.parent_local
+                && row.remote_int == key.remote_int
+                && row.remote_text == key.remote_text)
+                .then_some(row.local)
+        }))
     }
 }
 
@@ -110,6 +148,8 @@ impl StorageTx for MemOutbox {
             seq_id: self.next_seq,
             target_kind: row.target_kind,
             target_local: row.target_local,
+            waiting_kind: None,
+            waiting_local: None,
             op_kind: row.op_kind,
             payload: row.payload.to_vec(),
             created_at_ms: row.now_ms,
@@ -181,7 +221,59 @@ impl StorageTx for MemOutbox {
         row.claimable = fail.claimable && fail.status == 0;
         row.lease_until_ms = 0;
         row.failed_at_ms = fail.failed_at_ms;
+        row.waiting_kind = None;
+        row.waiting_local = None;
         Ok(LeaseWrite::Applied)
+    }
+
+    fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError> {
+        let Some(row) = self.rows.iter_mut().find(|row| row.seq_id == park.seq_id) else {
+            return Ok(LeaseWrite::Stale);
+        };
+        if row.status != 1 || row.lease_gen != park.lease_gen {
+            return Ok(LeaseWrite::Stale);
+        }
+        match (park.waiting_kind, park.waiting_local) {
+            (Some(kind), Some(local)) => {
+                row.status = 2;
+                row.claimable = false;
+                row.lease_until_ms = 0;
+                row.waiting_kind = Some(kind);
+                row.waiting_local = Some(local);
+            }
+            (None, None) => {
+                row.status = 0;
+                row.claimable = true;
+                row.lease_until_ms = 0;
+                row.waiting_kind = None;
+                row.waiting_local = None;
+            }
+            _ => return Err(StorageError::Constraint),
+        }
+        Ok(LeaseWrite::Applied)
+    }
+
+    fn wake_outbox(
+        &mut self,
+        waiting_kind: u16,
+        waiting_local: u64,
+        _now_ms: u64,
+    ) -> Result<usize, StorageError> {
+        let mut woke = 0usize;
+        for row in &mut self.rows {
+            if row.status == 2
+                && row.waiting_kind == Some(waiting_kind)
+                && row.waiting_local == Some(waiting_local)
+            {
+                row.status = 0;
+                row.claimable = true;
+                row.lease_until_ms = 0;
+                row.waiting_kind = None;
+                row.waiting_local = None;
+                woke += 1;
+            }
+        }
+        Ok(woke)
     }
 
     fn prune_outbox_dead_letter(
@@ -219,8 +311,8 @@ fn state_of(row: &MemRow) -> OutboxState {
         seq_id: row.seq_id,
         target_kind: row.target_kind,
         target_local: row.target_local,
-        waiting_kind: None,
-        waiting_local: None,
+        waiting_kind: row.waiting_kind,
+        waiting_local: row.waiting_local,
         created_at_ms: row.created_at_ms,
         lease_until_ms: row.lease_until_ms,
         next_retry_at_ms: row.next_retry_at_ms,

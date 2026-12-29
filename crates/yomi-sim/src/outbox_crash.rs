@@ -165,6 +165,22 @@ impl StorageTx for MemTxStore {
     ) -> Result<usize, StorageError> {
         Err(StorageError::Constraint)
     }
+
+    fn park_outbox(
+        &mut self,
+        _park: &yomi_storage::OutboxPark,
+    ) -> Result<yomi_storage::LeaseWrite, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn wake_outbox(
+        &mut self,
+        _waiting_kind: u16,
+        _waiting_local: u64,
+        _now_ms: u64,
+    ) -> Result<usize, StorageError> {
+        Err(StorageError::Constraint)
+    }
 }
 
 fn fold(mut hash: u64, bytes: &[u8]) -> u64 {
