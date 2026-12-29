@@ -9,8 +9,9 @@ pub(crate) fn persist_outcome<T: Copy>(
     outcome: BindOutcome<T>,
 ) -> Result<usize, PersistError> {
     match outcome {
-        BindOutcome::Minted(local) => persist_bound(edge, tx, kind, local.raw()),
-        BindOutcome::Existing(local) => persist_bound(edge, tx, kind, local.raw()),
+        BindOutcome::Minted(local) | BindOutcome::Existing(local) => {
+            persist_bound(edge, tx, kind, local.raw())
+        }
         BindOutcome::Collapsed { winner, dropped } => {
             persist_collapse(edge, tx, kind.0, dropped.raw(), winner.raw())
         }
@@ -205,6 +206,7 @@ fn retarget_children(
             if let Some(holder) = tx.id_by_remote(kind, &next)?
                 && holder != local
             {
+                edge.ids.forget_pair(kind, local);
                 hydrate_local(edge, tx, EntityKind(kind), holder)?;
                 woke += apply_collapse(edge, tx, kind, local, holder)?;
                 admit(&mut edge.ids, &edge.cap, local)?;
@@ -215,7 +217,6 @@ fn retarget_children(
                 {
                     return Err(PersistError::Constraint);
                 }
-                edge.ids.retarget_scoped(kind, local, holder);
                 queue.push((kind, local, holder));
                 continue;
             }

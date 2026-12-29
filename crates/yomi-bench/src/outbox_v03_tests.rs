@@ -392,17 +392,26 @@ fn cold_scoped_grandchild_parent_follows_a_collapsed_child() {
         child_winner.raw()
     );
     let cap = yomi_id::CodecCap::new();
-    if let Some(remote) = cold.ids().bound_remote(&cap, EntityKind(3), grandchild) {
-        assert_eq!(cap.scoped(&remote).unwrap().1, row.parent_local);
-    }
+    let remote = cold
+        .ids()
+        .bound_remote(&cap, MSG, child_winner)
+        .expect("child_winner must be cached after collapse");
     let child = store
         .read_tx(|rx| rx.id_by_local(MSG.0, child_winner.raw()))
         .unwrap()
         .unwrap();
     assert_eq!(child.parent_local, parent_winner.raw());
-    if let Some(remote) = cold.ids().bound_remote(&cap, MSG, child_winner) {
-        assert_eq!(cap.scoped(&remote).unwrap().1, child.parent_local);
-    }
+    assert_eq!(cap.scoped(&remote).unwrap().1, child.parent_local);
+    let resolved = yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 13, |body| {
+        body.decode::<ChatCodec>(&super::outbox_v03_support::ack_scoped(
+            MSG,
+            child_dropped.raw(),
+            3,
+        ))
+    })
+    .expect("grandchild resolve must follow the collapsed child");
+    assert_eq!(resolved.target().local_raw, grandchild.raw());
+    assert_eq!(row.parent_local, child_winner.raw());
 }
 
 #[test]

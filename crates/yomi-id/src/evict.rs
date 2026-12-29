@@ -59,6 +59,18 @@ impl IdMap {
         self.cold = kept;
     }
 
+    pub(crate) fn forget_cold_local(&mut self, kind: u16, local: u64) {
+        let mut kept = VecDeque::new();
+        while let Some(item) = self.cold.pop_front() {
+            if item.kind == kind && item.local == local {
+                self.text_bytes -= text_len(&item.remote);
+            } else {
+                kept.push_back(item);
+            }
+        }
+        self.cold = kept;
+    }
+
     pub(crate) fn cold_remote(&self, kind: u16, local: u64) -> Option<&RemoteRaw> {
         self.cold
             .iter()

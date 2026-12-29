@@ -68,6 +68,13 @@ impl IdMap {
     pub fn is_issued(&self, _cap: &CodecCap, local: u64) -> bool {
         self.issued(local)
     }
+
+    pub(crate) fn forget_pair(&mut self, kind: u16, local: u64) {
+        if let Some(index) = self.find_local(kind, local) {
+            self.detach(index);
+        }
+        self.forget_cold_local(kind, local);
+    }
 }
 
 impl crate::IdDecode for IdMap {

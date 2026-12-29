@@ -41,15 +41,32 @@ impl CodecBoundary for ChatCodec {
         ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
-        let remote = i64::from_le_bytes(raw.try_into().map_err(|_| CodecError::Decode)?);
+        let (kind, remote) = if raw.len() == 8 {
+            (
+                CHAT,
+                cap.remote_i64::<()>(i64::from_le_bytes(
+                    raw.try_into().map_err(|_| CodecError::Decode)?,
+                )),
+            )
+        } else if raw.len() == 19 && raw[0] == 3 {
+            let parent_kind = EntityKind(u16::from_le_bytes(raw[1..3].try_into().unwrap()));
+            let parent_local = u64::from_le_bytes(raw[3..11].try_into().unwrap());
+            let id = i64::from_le_bytes(raw[11..19].try_into().unwrap());
+            (
+                EntityKind(3),
+                cap.remote_scoped::<()>(parent_kind, parent_local, id),
+            )
+        } else {
+            return Err(CodecError::Decode);
+        };
         let local = match ids
-            .resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(remote))
+            .resolve_or_mint(cap, kind, remote)
             .map_err(|_| CodecError::Decode)?
         {
             yomi_id::BindOutcome::Existing(local) | yomi_id::BindOutcome::Minted(local) => local,
             yomi_id::BindOutcome::Collapsed { winner, .. } => winner,
         };
-        LocalPayload::encode(1, key(CHAT, local.raw()), &[])
+        LocalPayload::encode(1, key(kind, local.raw()), &[])
     }
 
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {

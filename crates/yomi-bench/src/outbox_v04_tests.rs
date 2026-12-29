@@ -249,22 +249,30 @@ fn unrelated_decode_does_not_repersist_an_evicted_alias() {
     );
 }
 
-#[test]
-fn decode_collapse_then_resolve_keeps_the_stored_child() {
-    let path = scratch("decode-child");
+fn decode_child_case(cold: bool) {
+    let path = scratch(if cold {
+        "decode-child-cold"
+    } else {
+        "decode-child"
+    });
     let mut store = migrated(&path);
-    let mut edge = yomi_outbox::open_edge(&store).unwrap();
-    let winner = edge.mint_local::<()>(CHAT);
-    let dropped = edge.mint_local::<()>(CHAT);
-    let child = edge.mint_local::<()>(MSG);
+    let mut warm = yomi_outbox::open_edge(&store).unwrap();
+    let winner = warm.mint_local::<()>(CHAT);
+    let dropped = warm.mint_local::<()>(CHAT);
+    let child = warm.mint_local::<()>(MSG);
     let mut worker = OutboxWorker::with_defaults();
-    bind(&mut store, &mut worker, &mut edge, CHAT, winner, 10, false).unwrap();
+    bind(&mut store, &mut worker, &mut warm, CHAT, winner, 10, false).unwrap();
     bind_scoped(
         &mut store,
         &mut worker,
-        &mut edge,
+        &mut warm,
         (MSG, child, CHAT, dropped.raw(), 3),
     );
+    let mut edge = if cold {
+        yomi_outbox::open_edge(&store).unwrap()
+    } else {
+        warm
+    };
     let mut raw = [0u8; 24];
     raw[0..8].copy_from_slice(&dropped.raw().to_le_bytes());
     raw[8..16].copy_from_slice(&dropped.raw().to_le_bytes());
@@ -281,48 +289,30 @@ fn decode_collapse_then_resolve_keeps_the_stored_child() {
             .map(|row| row.parent_local),
         Some(winner.raw())
     );
+}
 
-    let path = scratch("decode-child-cold");
+fn decode_rebind_case(cold: bool) {
+    let path = scratch(if cold {
+        "decode-rebind-cold"
+    } else {
+        "decode-rebind"
+    });
     let mut store = migrated(&path);
     let mut warm = yomi_outbox::open_edge(&store).unwrap();
     let winner = warm.mint_local::<()>(CHAT);
     let dropped = warm.mint_local::<()>(CHAT);
-    let child = warm.mint_local::<()>(MSG);
-    bind(&mut store, &mut worker, &mut warm, CHAT, winner, 10, false).unwrap();
-    bind_scoped(
-        &mut store,
-        &mut worker,
-        &mut warm,
-        (MSG, child, CHAT, dropped.raw(), 3),
-    );
-    let mut cold = yomi_outbox::open_edge(&store).unwrap();
-    let mut raw = [0u8; 24];
-    raw[0..8].copy_from_slice(&dropped.raw().to_le_bytes());
-    raw[8..16].copy_from_slice(&dropped.raw().to_le_bytes());
-    raw[16..24].copy_from_slice(&3i64.to_le_bytes());
-    let payload = yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
-        body.decode::<CollapseThenResolve>(&raw)
-    })
-    .expect("cold collapse then resolve must see the retargeted child");
-    assert_eq!(payload.target().local_raw, child.raw());
-    assert_eq!(
-        store
-            .read_tx(|rx| rx.id_by_local(MSG.0, child.raw()))
-            .unwrap()
-            .map(|row| row.parent_local),
-        Some(winner.raw())
-    );
-}
-
-#[test]
-fn decode_collapse_then_bind_the_dropped_local() {
-    let path = scratch("decode-rebind");
-    let mut store = migrated(&path);
-    let mut edge = yomi_outbox::open_edge(&store).unwrap();
-    let winner = edge.mint_local::<()>(CHAT);
-    let dropped = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
-    bind(&mut store, &mut worker, &mut edge, CHAT, winner, 10, false).unwrap();
+    bind(&mut store, &mut worker, &mut warm, CHAT, winner, 10, false).unwrap();
+    if cold {
+        store
+            .write_tx(|tx| tx.put_entity(CHAT.0, dropped.raw(), b"chat"))
+            .unwrap();
+    }
+    let mut edge = if cold {
+        yomi_outbox::open_edge(&store).unwrap()
+    } else {
+        warm
+    };
     yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
         body.decode::<CollapseThenBind>(&dropped.raw().to_le_bytes())?;
         Ok(())
@@ -334,6 +324,7 @@ fn decode_collapse_then_bind_the_dropped_local() {
             .unwrap(),
         Some(winner.raw())
     );
+    assert_eq!(edge.ids().canonical(CHAT, dropped).raw(), winner.raw());
     assert!(
         store
             .read_tx(|rx| rx.id_by_local(CHAT.0, dropped.raw()))
@@ -346,27 +337,93 @@ fn decode_collapse_then_bind_the_dropped_local() {
             .unwrap()
             .is_some()
     );
+}
 
-    let path = scratch("decode-rebind-cold");
+#[test]
+fn decode_collapse_then_resolve_keeps_the_stored_child() {
+    decode_child_case(false);
+    decode_child_case(true);
+}
+
+#[test]
+fn decode_collapse_then_bind_the_dropped_local() {
+    decode_rebind_case(false);
+    decode_rebind_case(true);
+}
+
+#[test]
+fn partial_cache_child_collapse_hydrates_the_disk_holder() {
+    let path = scratch("partial-child");
     let mut store = migrated(&path);
     let mut warm = yomi_outbox::open_edge(&store).unwrap();
-    let winner = warm.mint_local::<()>(CHAT);
-    let dropped = warm.mint_local::<()>(CHAT);
-    bind(&mut store, &mut worker, &mut warm, CHAT, winner, 10, false).unwrap();
-    bind(&mut store, &mut worker, &mut warm, CHAT, dropped, 11, false).unwrap();
-    let mut cold = yomi_outbox::open_edge(&store).unwrap();
-    yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
-        body.decode::<CollapseThenBind>(&dropped.raw().to_le_bytes())?;
+    let parent_winner = warm.mint_local::<()>(CHAT);
+    let parent_dropped = warm.mint_local::<()>(CHAT);
+    let child_dropped = warm.mint_local::<()>(MSG);
+    let child_winner = warm.mint_local::<()>(MSG);
+    let mut worker = OutboxWorker::with_defaults();
+    bind(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        CHAT,
+        parent_winner,
+        5,
+        false,
+    )
+    .unwrap();
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        (MSG, child_dropped, CHAT, parent_dropped.raw(), 9),
+    );
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut warm,
+        (MSG, child_winner, CHAT, parent_winner.raw(), 9),
+    );
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.decode::<ResolveCodec>(&ack_scoped(CHAT, parent_dropped.raw(), 9))?;
         Ok(())
     })
-    .expect("cold collapse then bind of the dropped local");
-    assert_eq!(
-        store
-            .read_tx(|rx| rx.alias_winner(CHAT.0, dropped.raw()))
-            .unwrap(),
-        Some(winner.raw())
+    .unwrap();
+    assert!(
+        edge.ids()
+            .bound_remote(&CodecCap::new(), MSG, child_dropped)
+            .is_some()
     );
-    assert_eq!(cold.ids().canonical(CHAT, dropped).raw(), winner.raw());
+    assert!(
+        edge.ids()
+            .bound_remote(&CodecCap::new(), MSG, child_winner)
+            .is_none()
+    );
+    bind(
+        &mut store,
+        &mut worker,
+        &mut edge,
+        CHAT,
+        parent_dropped,
+        5,
+        true,
+    )
+    .expect("partial-cache collapse must hydrate the disk-only holder");
+    assert_eq!(
+        edge.ids().canonical(MSG, child_dropped).raw(),
+        child_winner.raw()
+    );
+    let cap = CodecCap::new();
+    let remote = edge
+        .ids()
+        .bound_remote(&cap, MSG, child_winner)
+        .expect("child_winner must be cached");
+    let row = store
+        .read_tx(|rx| rx.id_by_local(MSG.0, child_winner.raw()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(cap.scoped(&remote).unwrap().1, row.parent_local);
+    assert_eq!(row.parent_local, parent_winner.raw());
 }
 
 #[test]
