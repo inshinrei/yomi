@@ -57,9 +57,7 @@ impl IdDecode for DiskView<'_, '_> {
         }
         let outcome = self.edge.ids.resolve_or_mint(cap, kind, remote);
         if let BindOutcome::Minted(local) = outcome {
-            if let Err(err) = self.note() {
-                return Err(err);
-            }
+            self.note()?;
             match crate::edge_bind::persist_bound(self.edge, self.tx, kind, local.raw()) {
                 Ok(woke) => {
                     self.edge.handed = self.edge.handed.max(self.edge.ids.next_local());
@@ -83,9 +81,7 @@ impl IdDecode for DiskView<'_, '_> {
         T: Copy,
         F: Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
     {
-        if let Err(err) = self.note() {
-            return Err(err);
-        }
+        self.note()?;
         match self
             .edge
             .bind_in_tx(self.tx, kind, optimistic, remote, prefer_visible)
