@@ -149,13 +149,19 @@ pub fn rewrite_payload(
 }
 
 pub fn payload_refs(bytes: &[u8], kind: u16, local: u64) -> Result<bool, StorageError> {
-    let (_, target, keys) = LocalPayload::decode(bytes).map_err(|_| StorageError::Corrupt)?;
-    if target.kind.0 == kind && target.local_raw == local {
-        return Ok(true);
-    }
-    Ok(keys
-        .iter()
-        .any(|key| key.kind.0 == kind && key.local_raw == local))
+    let mut found = false;
+    payload_keys(bytes, |key_kind, key_local| {
+        found |= key_kind == kind && key_local == local;
+    })?;
+    Ok(found)
+}
+
+/// Visit the payload target and every dependency key.
+pub fn payload_keys(bytes: &[u8], mut visit: impl FnMut(u16, u64)) -> Result<(), StorageError> {
+    let (_, target) = LocalPayload::walk(bytes, |key| visit(key.kind.0, key.local_raw))
+        .map_err(|_| StorageError::Corrupt)?;
+    visit(target.kind.0, target.local_raw);
+    Ok(())
 }
 
 pub fn payload_high(bytes: &[u8]) -> Result<u64, StorageError> {

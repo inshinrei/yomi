@@ -236,10 +236,14 @@ impl IdEdge {
 const _: () = {
     assert!(core::mem::size_of::<IdEdge>() == 400);
     assert!(core::mem::align_of::<IdEdge>() == 8);
+    assert!(core::mem::size_of::<EncodeLease<()>>() == 1);
+    assert!(core::mem::align_of::<EncodeLease<()>>() == 1);
 };
 
 #[cfg(target_arch = "wasm32")]
 const _: () = {
     assert!(core::mem::size_of::<IdEdge>() == 216);
     assert!(core::mem::align_of::<IdEdge>() == 8);
+    assert!(core::mem::size_of::<EncodeLease<()>>() == 1);
+    assert!(core::mem::align_of::<EncodeLease<()>>() == 1);
 };

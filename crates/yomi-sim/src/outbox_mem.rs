@@ -242,6 +242,7 @@ impl MemOutbox {
         if count <= yomi_storage::ALIAS_RETENTION {
             return Ok(());
         }
+        let pins = self.pinned_keys()?;
         let mut ordered = self.aliases.clone();
         ordered.sort_by_key(|alias| alias.3);
         let mut drop = Vec::new();
@@ -249,7 +250,7 @@ impl MemOutbox {
             if count <= yomi_storage::ALIAS_RETENTION {
                 break;
             }
-            if self.alias_pinned(alias.0, alias.1)? {
+            if pins.contains(&(alias.0, alias.1)) {
                 continue;
             }
             drop.push(alias.3);
@@ -259,22 +260,21 @@ impl MemOutbox {
         Ok(())
     }
 
-    fn alias_pinned(&self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
+    fn pinned_keys(&self) -> Result<std::collections::HashSet<(u16, u64)>, StorageError> {
+        let mut pins = std::collections::HashSet::new();
         for row in &self.rows {
             if !yomi_storage::pins_alias(row.status) {
                 continue;
             }
-            if row.target_kind == kind && row.target_local == dropped {
-                return Ok(true);
+            pins.insert((row.target_kind, row.target_local));
+            if let (Some(kind), Some(local)) = (row.waiting_kind, row.waiting_local) {
+                pins.insert((kind, local));
             }
-            if row.waiting_kind == Some(kind) && row.waiting_local == Some(dropped) {
-                return Ok(true);
-            }
-            if yomi_storage::payload_refs(&row.payload, kind, dropped)? {
-                return Ok(true);
-            }
+            yomi_storage::payload_keys(&row.payload, |kind, local| {
+                pins.insert((kind, local));
+            })?;
         }
-        Ok(false)
+        Ok(pins)
     }
 }
 

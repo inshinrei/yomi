@@ -16,8 +16,8 @@ pub use blob::{
     blob_meta_from_sql, evict_blobs, recover_pending, remove_blob,
 };
 pub use edge::{
-    PayloadRewrite, TxIds, holds_claim_bytes, keeps_req_id, map_err, payload_high, payload_refs,
-    persist_err, pins_alias, rewrite_payload,
+    PayloadRewrite, TxIds, holds_claim_bytes, keeps_req_id, map_err, payload_high, payload_keys,
+    payload_refs, persist_err, pins_alias, rewrite_payload,
 };
 pub use error::{DurabilityMode, StorageError};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
@@ -25,7 +25,7 @@ pub use port::{
     IdRead, IdWrite, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow,
     OutboxState, StoragePort, StorageTx, StoreRead,
 };
-pub use row::{IdRow, RemoteKey, RemoteShape, put_u64, remote_shape, take_u64};
+pub use row::{IdRow, RemoteKey, RemoteShape, put_u64, remote_shape, take_u8, take_u16, take_u64};
 pub use schema::{
     ALIAS_RETENTION, BEGIN_DEFERRED, BEGIN_IMMEDIATE, CLEAR_BLOB_PENDING_SQL, COUNT_ALIAS_SQL,
     COUNT_ENTITY_SQL, COUNT_FAILED_SQL, COUNT_OUTBOX_SQL, DELETE_BLOB_SQL, DELETE_ID_SQL,
@@ -37,11 +37,11 @@ pub use schema::{
     OUTBOX_FAIL_SQL, OUTBOX_FAILED_PLAN_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL, OUTBOX_PARK_SQL,
     OUTBOX_PAYLOAD_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_READY_PLAN_SQL, OUTBOX_READY_SQL,
     OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL, OUTBOX_WAITING_PLAN_SQL,
-    OUTBOX_WAITING_SQL, OUTBOX_WAKE_SQL, PENDING_BLOB_SQL, PRUNE_ALIAS_SQL, RETARGET_ALIAS_SQL,
-    REWRITE_TARGET_SQL, REWRITE_WAITING_SQL, SCAN_BLOB_SQL, SCHEMA_VERSION, SCOPED_CHILDREN_SQL,
-    SELECT_ALIAS_SQL, SELECT_BLOB_SQL, SELECT_BY_LOCAL, SELECT_BY_REMOTE, SELECT_ENTITY_SQL,
-    SELECT_OUTBOX_SQL, TOUCH_BLOB_SQL, UPSERT_BLOB_SQL, UPSERT_ENTITY_SQL, USER_VERSION_PRAGMA,
-    WRITE_PAYLOAD_SQL, pragma_assign,
+    OUTBOX_WAITING_SQL, OUTBOX_WAKE_SQL, PENDING_BLOB_SQL, PIN_OUTBOX_SQL, PRUNE_ALIAS_SQL,
+    RETARGET_ALIAS_SQL, REWRITE_TARGET_SQL, REWRITE_WAITING_SQL, SCAN_BLOB_SQL, SCHEMA_VERSION,
+    SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL, SELECT_BLOB_SQL, SELECT_BY_LOCAL, SELECT_BY_REMOTE,
+    SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, TOUCH_BLOB_SQL, UPSERT_BLOB_SQL, UPSERT_ENTITY_SQL,
+    USER_VERSION_PRAGMA, WRITE_PAYLOAD_SQL, pragma_assign,
 };
 
 #[cfg(test)]

@@ -230,10 +230,7 @@ UPDATE id_high_water SET alias_ord = alias_ord + 1 WHERE id = 1 RETURNING alias_
 
 pub const COUNT_ALIAS_SQL: &str = "SELECT count(*) FROM id_alias";
 
-pub const PRUNE_ALIAS_SQL: &str = "\
-DELETE FROM id_alias
-WHERE kind = ?1 AND dropped = ?2
-AND (SELECT count(*) FROM id_alias) > ?3";
+pub const PRUNE_ALIAS_SQL: &str = "DELETE FROM id_alias WHERE kind = ?1 AND dropped = ?2";
 
 pub const SCOPED_CHILDREN_SQL: &str = "\
 SELECT kind, local, remote_int FROM id_map
@@ -252,6 +249,10 @@ WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
 pub const LIVE_OUTBOX_SQL: &str = "\
 SELECT seq_id, payload, target_kind, target_local, lease_gen, attempts, status
 FROM outbox";
+
+pub const PIN_OUTBOX_SQL: &str = "\
+SELECT payload, target_kind, target_local, waiting_kind, waiting_local
+FROM outbox WHERE status != 3";
 
 pub const OUTBOX_PAYLOAD_SQL: &str = "SELECT payload FROM outbox";
 

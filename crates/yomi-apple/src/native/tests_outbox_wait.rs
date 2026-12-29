@@ -113,8 +113,9 @@ fn alias_ord_plans_use_the_ord_index() {
         prune.contains("SEARCH id_alias USING PRIMARY KEY"),
         "{prune}"
     );
-    assert!(prune.contains("id_alias_ord"), "{prune}");
     assert!(!prune.contains("SCAN id_alias\n"), "{prune}");
+    let pins = explain(&store, yomi_storage::PIN_OUTBOX_SQL);
+    assert!(!pins.contains("TEMP B-TREE"), "{pins}");
 }
 
 #[test]

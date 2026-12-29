@@ -406,7 +406,7 @@ impl IdWrite for Writer<'_> {
             let kind: i64 = row.get(0).map_err(map_row_err)?;
             let local: i64 = row.get(1).map_err(map_row_err)?;
             let id: i64 = row.get(2).map_err(map_row_err)?;
-            out.push((u16::try_from(kind).unwrap_or(0), take_u64(local), id));
+            out.push((yomi_storage::take_u16(kind)?, take_u64(local), id));
         }
         Ok(out)
     }

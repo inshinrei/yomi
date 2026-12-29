@@ -33,6 +33,9 @@ mod outbox_codec_tests;
 mod outbox_bind_tests;
 
 #[cfg(test)]
+mod outbox_hydrate_io_tests;
+
+#[cfg(test)]
 mod outbox_review_tests;
 
 #[cfg(test)]
