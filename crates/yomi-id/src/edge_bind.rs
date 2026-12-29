@@ -92,10 +92,7 @@ pub(crate) fn hydrate_holder<T>(
     kind: EntityKind,
     remote: &crate::RemoteId<T>,
 ) -> Result<(), PersistError> {
-    let mut cols = cols_from_remote(&edge.cap, remote)?;
-    if cols.shape == 3 {
-        cols.parent_local = canonical_parent(edge, tx, cols.parent_kind, cols.parent_local)?;
-    }
+    let cols = cols_from_remote(&edge.cap, remote)?;
     if let Some(holder) = tx.id_by_remote(kind.0, &cols)? {
         hydrate_local(edge, tx, kind, holder)?;
     }
@@ -188,12 +185,7 @@ fn retarget_children(
     let mut queue = alloc::vec::Vec::new();
     queue.push((parent_kind, dropped, winner));
     let mut woke = 0usize;
-    let mut guard = 0usize;
     while let Some((parent_kind, dropped, winner)) = queue.pop() {
-        guard += 1;
-        if guard > 4_096 {
-            return Err(PersistError::Constraint);
-        }
         let children = tx.scoped_children(parent_kind, dropped)?;
         for (kind, local, id) in children {
             let next = RemoteCols {
