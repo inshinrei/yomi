@@ -23,11 +23,14 @@ pub use machine::NetMachine;
 pub use ring::{API_ERRORS_CAP, ApiErrorsRing};
 pub use types::{
     ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod,
-    HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestBody, Target,
+    HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestBody, RequestScope,
+    RetryLimit, Target,
 };
 
 #[cfg(test)]
 mod tests_gate;
+#[cfg(test)]
+mod tests_policy;
 #[cfg(test)]
 mod tests_retry;
 #[cfg(test)]
@@ -38,6 +41,8 @@ mod tests_support;
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<HttpMethod>() == 1 && align_of::<HttpMethod>() == 1);
+    assert!(size_of::<RetryLimit>() == 2 && align_of::<RetryLimit>() == 1);
+    assert!(size_of::<RequestScope>() == 1 && align_of::<RequestScope>() == 1);
     assert!(size_of::<FinishKind>() == 1 && align_of::<FinishKind>() == 1);
     assert!(size_of::<ApiHealth>() == 1 && align_of::<ApiHealth>() == 1);
     assert!(size_of::<ApiErrorKind>() == 1 && align_of::<ApiErrorKind>() == 1);

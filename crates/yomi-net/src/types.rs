@@ -17,6 +17,28 @@ pub enum HttpMethod {
     Head = 5,
 }
 
+impl HttpMethod {
+    /// GET, HEAD, PUT, and DELETE retry under [`RetryLimit::MethodDefault`].
+    pub fn retries_by_default(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Put | Self::Delete)
+    }
+}
+
+/// Per-call retry budget. Method default is not a numeric sentinel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryLimit {
+    MethodDefault,
+    ExtraTries(u8),
+}
+
+/// Whether the host should attach session credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RequestScope {
+    Session = 0,
+    Anonymous = 1,
+}
+
 /// Session paths compose with the machine API base. Anonymous URLs are absolute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -40,6 +62,7 @@ pub struct HttpCall {
     pub headers: SmallVec<[(CompactString, CompactString); 6]>,
     pub body: RequestBody,
     pub timeout_ms: u32,
+    pub retry: RetryLimit,
 }
 
 /// Pure descriptor the L4 host executes with `fetch` or `URLSession`.
@@ -52,6 +75,7 @@ pub struct HttpRequestEffect {
     pub body: RequestBody,
     pub timeout_ms: u32,
     pub cancel_gen: CancelGen,
+    pub scope: RequestScope,
 }
 
 /// Host result kind for one attempt.

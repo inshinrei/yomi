@@ -1,7 +1,7 @@
 use yomi_id::{EncodeLease, EntityKey, EntityKind, LocalPayload};
 use yomi_net::{
     ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod, HttpRequestEffect,
-    NetMachine, NetOut, RequestBody, Target,
+    NetMachine, NetOut, RequestBody, RetryLimit, Target,
 };
 use yomi_outbox::OutboxWorker;
 use yomi_storage::StoragePort;
@@ -33,16 +33,22 @@ impl Host {
     }
 
     fn submit(&mut self, req_id: u64, body: Vec<u8>) {
+        self.submit_call(req_id, HttpMethod::Post, RetryLimit::ExtraTries(0), body);
+    }
+
+    fn submit_call(&mut self, req_id: u64, method: HttpMethod, retry: RetryLimit, body: Vec<u8>) {
         self.machine
             .submit(
                 HttpCall {
                     req_id,
-                    method: HttpMethod::Post,
+                    method,
                     target: Target::Session("/v1/send".into()),
                     headers: Default::default(),
                     body: RequestBody::Bytes(body),
                     timeout_ms: 0,
+                    retry,
                 },
+                self.sim.clock(),
                 &mut self.out,
             )
             .unwrap();
@@ -172,14 +178,15 @@ fn sim_reorder_feeds_both_deliveries() {
 #[test]
 fn sim_retry_advances_to_next_due_and_succeeds() {
     let mut host = Host::ready(26);
-    host.submit(5, Vec::new());
+    host.submit_call(5, HttpMethod::Get, RetryLimit::MethodDefault, Vec::new());
     host.inject(5, NetFault::Retry429(1));
     host.out.clear();
     host.feed();
     let due = host.machine.next_due_ms().expect("retry");
     let wait = due.saturating_sub(host.sim.clock());
     host.sim.advance(wait).unwrap();
-    host.machine.tick(host.sim.clock(), &mut host.out);
+    let jitter = host.sim.draw().unwrap();
+    host.machine.tick(host.sim.clock(), jitter, &mut host.out);
     host.flush_sends();
     host.feed();
     assert_eq!(host.out.finish[0].req_id, 5);
@@ -214,7 +221,12 @@ fn sim_codec_edge_round_trip_binds_remote() {
     let EncodeLease::Ready(wire) = wire else {
         panic!("codec edge encodes wire bytes");
     };
-    host.submit(seq, wire.into_bytes());
+    host.submit_call(
+        seq,
+        HttpMethod::Post,
+        RetryLimit::ExtraTries(0),
+        wire.into_bytes(),
+    );
     host.out.clear();
     let delivered = host.sim.drain().unwrap();
     host.deliver(delivered[0], 42i64.to_le_bytes().to_vec());

@@ -1,7 +1,8 @@
 use alloc::vec::Vec;
 
 use crate::{
-    HostOutcome, HostResult, HttpCall, HttpMethod, NetMachine, NetOut, RequestBody, Target,
+    HostOutcome, HostResult, HttpCall, HttpMethod, NetMachine, NetOut, RequestBody, RetryLimit,
+    Target,
 };
 
 pub fn session(req_id: u64) -> HttpCall {
@@ -12,6 +13,7 @@ pub fn session(req_id: u64) -> HttpCall {
         headers: Default::default(),
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
+        retry: RetryLimit::MethodDefault,
     }
 }
 
@@ -23,6 +25,7 @@ pub fn anonymous(req_id: u64) -> HttpCall {
         headers: Default::default(),
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
+        retry: RetryLimit::MethodDefault,
     }
 }
 

@@ -24,7 +24,7 @@ fn machine_ring_keeps_the_latest_fifty_api_errors() {
     ready(&mut machine);
     let mut out = NetOut::new();
     for req_id in 1..=51 {
-        machine.submit(anonymous(req_id), &mut out).unwrap();
+        machine.submit(anonymous(req_id), 0, &mut out).unwrap();
         let cancel_gen = send_gen(&out);
         out.clear();
         machine.on_outcome(http(req_id, cancel_gen, 503), req_id, 0, &mut out);
@@ -48,7 +48,7 @@ fn blob_slice_body_is_accepted_on_send() {
         len: 8,
     };
     let mut out = NetOut::new();
-    machine.submit(call, &mut out).unwrap();
+    machine.submit(call, 0, &mut out).unwrap();
     match &out.send[0].body {
         crate::RequestBody::BlobSlice { blob, offset, len } => {
             assert_eq!(blob.0, [7; 16]);

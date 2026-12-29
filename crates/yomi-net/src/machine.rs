@@ -7,15 +7,20 @@ use crate::config::RetryConfig;
 use crate::retry::{Class, classify, finish_kind, retry_delay_ms};
 use crate::ring::ApiErrorsRing;
 use crate::types::{
-    ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HttpCall, HttpRequestEffect,
-    NetAbort, NetError, NetFinish, NetOut, Target,
+    ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall,
+    HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestScope, RetryLimit, Target,
 };
 
 #[derive(Clone, Copy)]
 enum HoldState {
     Waiting,
-    Inflight { cancel_gen: CancelGen },
-    Retry { due_ms: u64 },
+    Inflight {
+        cancel_gen: CancelGen,
+        deadline_ms: u64,
+    },
+    Retry {
+        due_ms: u64,
+    },
 }
 
 struct Held {
@@ -70,7 +75,7 @@ impl NetMachine {
         &self.ring
     }
 
-    /// Earliest retry deadline that [`Self::tick`] would actually release.
+    /// Earliest retry or inflight deadline that [`Self::tick`] would act on.
     pub fn next_due_ms(&self) -> Option<u64> {
         self.held
             .iter()
@@ -78,7 +83,8 @@ impl NetMachine {
                 HoldState::Retry { due_ms } if self.ready_target(&held.call).is_some() => {
                     Some(due_ms)
                 }
-                HoldState::Retry { .. } | HoldState::Waiting | HoldState::Inflight { .. } => None,
+                HoldState::Inflight { deadline_ms, .. } => Some(deadline_ms),
+                HoldState::Retry { .. } | HoldState::Waiting => None,
             })
             .min()
     }
@@ -100,10 +106,28 @@ impl NetMachine {
         }
     }
 
+    /// Pause session sends. Held session calls stay parked for this session.
     pub fn set_session_live(&mut self, live: bool, now_ms: u64, out: &mut NetOut) {
         self.session_live = live;
         if live {
             self.release_ready(now_ms, out);
+        }
+    }
+
+    /// Drop every held session call and mark the session not live.
+    pub fn reset_session(&mut self, out: &mut NetOut) {
+        self.session_live = false;
+        let mut index = 0;
+        while index < self.held.len() {
+            if !matches!(self.held[index].call.target, Target::Session(_)) {
+                index += 1;
+                continue;
+            }
+            let held = self.held.remove(index);
+            if let HoldState::Inflight { cancel_gen, .. } = held.state {
+                abort(held.call.req_id, cancel_gen, out);
+            }
+            finish(held.call.req_id, 0, FinishKind::Cancelled, Vec::new(), out);
         }
     }
 
@@ -122,13 +146,20 @@ impl NetMachine {
         }
     }
 
-    pub fn submit(&mut self, mut call: HttpCall, out: &mut NetOut) -> Result<(), NetError> {
+    pub fn submit(
+        &mut self,
+        mut call: HttpCall,
+        now_ms: u64,
+        out: &mut NetOut,
+    ) -> Result<(), NetError> {
         if self.held.iter().any(|held| held.call.req_id == call.req_id) {
             return Err(NetError::Duplicate);
         }
-        if call.timeout_ms == 0 {
-            call.timeout_ms = self.config.timeout_ms;
-        }
+        call.timeout_ms = if call.timeout_ms == 0 {
+            self.config.timeout_ms
+        } else {
+            call.timeout_ms.clamp(1, 120_000)
+        };
         if !self.online {
             finish(call.req_id, 0, FinishKind::Offline, Vec::new(), out);
             return Ok(());
@@ -141,7 +172,7 @@ impl NetMachine {
             attempt: 0,
             state: HoldState::Waiting,
         });
-        self.begin(self.held.len() - 1, 0, out);
+        self.begin(self.held.len() - 1, 0, now_ms, out);
         Ok(())
     }
 
@@ -150,7 +181,7 @@ impl NetMachine {
             return;
         };
         let held = self.held.remove(index);
-        if let HoldState::Inflight { cancel_gen } = held.state {
+        if let HoldState::Inflight { cancel_gen, .. } = held.state {
             abort(held.call.req_id, cancel_gen, out);
         }
         finish(held.call.req_id, 0, FinishKind::Cancelled, Vec::new(), out);
@@ -167,17 +198,120 @@ impl NetMachine {
             held.call.req_id == outcome.req_id
                 && matches!(
                     held.state,
-                    HoldState::Inflight { cancel_gen } if outcome.cancel_gen.is_current(cancel_gen)
+                    HoldState::Inflight { cancel_gen, .. }
+                        if outcome.cancel_gen.is_current(cancel_gen)
                 )
         }) else {
             return;
         };
+        self.apply_class(index, classify(outcome.result), now_ms, jitter_u64, out);
+    }
+
+    pub fn tick(&mut self, now_ms: u64, jitter_u64: u64, out: &mut NetOut) {
+        self.expire_inflight(now_ms, jitter_u64, out);
+        self.release_ready(now_ms, out);
+    }
+
+    fn ready_target<'a>(&'a self, call: &'a HttpCall) -> Option<ReadyTarget<'a>> {
+        if !self.online || self.paused {
+            return None;
+        }
+        match &call.target {
+            Target::Anonymous(url) => Some(ReadyTarget::Anonymous(url)),
+            Target::Session(path) => {
+                if !self.session_live || self.recovery_in_flight {
+                    return None;
+                }
+                self.api_base
+                    .as_deref()
+                    .map(|base| ReadyTarget::Session { base, path })
+            }
+        }
+    }
+
+    fn begin(&mut self, index: usize, attempt: u8, now_ms: u64, out: &mut NetOut) {
+        let Some(target) = self.ready_target(&self.held[index].call) else {
+            return;
+        };
+        let scope = target.scope();
+        let url = target.url();
+        let cancel_gen = self.cancel.next();
+        let call = &self.held[index].call;
+        let timeout_ms = call.timeout_ms;
+        out.send.push(HttpRequestEffect {
+            req_id: call.req_id,
+            method: call.method,
+            url,
+            headers: call.headers.clone(),
+            body: call.body.clone(),
+            timeout_ms,
+            cancel_gen,
+            scope,
+        });
+        self.held[index].attempt = attempt;
+        self.held[index].state = HoldState::Inflight {
+            cancel_gen,
+            deadline_ms: now_ms.saturating_add(u64::from(timeout_ms)),
+        };
+    }
+
+    fn release_ready(&mut self, now_ms: u64, out: &mut NetOut) {
+        for index in 0..self.held.len() {
+            let attempt = match self.held[index].state {
+                HoldState::Waiting => self.held[index].attempt,
+                HoldState::Retry { due_ms } if due_ms <= now_ms => {
+                    self.held[index].attempt.saturating_add(1)
+                }
+                HoldState::Retry { .. } | HoldState::Inflight { .. } => continue,
+            };
+            self.begin(index, attempt, now_ms, out);
+        }
+    }
+
+    fn expire_inflight(&mut self, now_ms: u64, jitter_u64: u64, out: &mut NetOut) {
+        let mut index = 0;
+        while index < self.held.len() {
+            let HoldState::Inflight {
+                cancel_gen,
+                deadline_ms,
+            } = self.held[index].state
+            else {
+                index += 1;
+                continue;
+            };
+            if deadline_ms > now_ms {
+                index += 1;
+                continue;
+            }
+            abort(self.held[index].call.req_id, cancel_gen, out);
+            let before = self.held.len();
+            self.apply_class(
+                index,
+                classify(HostResult::Timeout),
+                now_ms,
+                jitter_u64,
+                out,
+            );
+            if self.held.len() == before {
+                index += 1;
+            }
+        }
+    }
+
+    fn apply_class(
+        &mut self,
+        index: usize,
+        class: Class,
+        now_ms: u64,
+        jitter_u64: u64,
+        out: &mut NetOut,
+    ) {
         let req_id = self.held[index].call.req_id;
-        match classify(outcome.result) {
+        match class {
             Class::Retryable { status, kind, body } => {
                 self.record_error(req_id, status, kind, now_ms);
                 self.consecutive = self.consecutive.saturating_add(1);
-                if self.held[index].attempt < self.config.extra_tries {
+                if self.held[index].attempt < self.retry_limit(&self.held[index].call) {
                     let delay = retry_delay_ms(self.config, self.held[index].attempt, jitter_u64);
                     self.held[index].state = HoldState::Retry {
                         due_ms: now_ms.saturating_add(u64::from(delay)),
@@ -201,63 +335,20 @@ impl NetMachine {
         }
     }
 
-    pub fn tick(&mut self, now_ms: u64, out: &mut NetOut) {
-        self.release_ready(now_ms, out);
-    }
-
-    fn ready_target<'a>(&'a self, call: &'a HttpCall) -> Option<ReadyTarget<'a>> {
-        if !self.online || self.paused {
-            return None;
-        }
-        match &call.target {
-            Target::Anonymous(url) => Some(ReadyTarget::Anonymous(url)),
-            Target::Session(path) => {
-                if !self.session_live || self.recovery_in_flight {
-                    return None;
-                }
-                self.api_base
-                    .as_deref()
-                    .map(|base| ReadyTarget::Session { base, path })
+    fn retry_limit(&self, call: &HttpCall) -> u8 {
+        let requested = match call.retry {
+            RetryLimit::MethodDefault if call.method.retries_by_default() => {
+                self.config.extra_tries
             }
-        }
-    }
-
-    fn begin(&mut self, index: usize, attempt: u8, out: &mut NetOut) {
-        let Some(target) = self.ready_target(&self.held[index].call) else {
-            return;
+            RetryLimit::MethodDefault => 0,
+            RetryLimit::ExtraTries(extra) => extra,
         };
-        let url = target.url();
-        let cancel_gen = self.cancel.next();
-        let call = &self.held[index].call;
-        out.send.push(HttpRequestEffect {
-            req_id: call.req_id,
-            method: call.method,
-            url,
-            headers: call.headers.clone(),
-            body: call.body.clone(),
-            timeout_ms: call.timeout_ms,
-            cancel_gen,
-        });
-        self.held[index].attempt = attempt;
-        self.held[index].state = HoldState::Inflight { cancel_gen };
-    }
-
-    fn release_ready(&mut self, now_ms: u64, out: &mut NetOut) {
-        for index in 0..self.held.len() {
-            let attempt = match self.held[index].state {
-                HoldState::Waiting => self.held[index].attempt,
-                HoldState::Retry { due_ms } if due_ms <= now_ms => {
-                    self.held[index].attempt.saturating_add(1)
-                }
-                HoldState::Retry { .. } | HoldState::Inflight { .. } => continue,
-            };
-            self.begin(index, attempt, out);
-        }
+        requested.min(self.config.extra_tries)
     }
 
     fn fail_held(&mut self, out: &mut NetOut) {
         for held in self.held.drain(..) {
-            if let HoldState::Inflight { cancel_gen } = held.state {
+            if let HoldState::Inflight { cancel_gen, .. } = held.state {
                 abort(held.call.req_id, cancel_gen, out);
             }
             finish(held.call.req_id, 0, FinishKind::Offline, Vec::new(), out);
@@ -303,6 +394,13 @@ impl ReadyTarget<'_> {
         match self {
             Self::Anonymous(url) => CompactString::from(url),
             Self::Session { base, path } => join(base, path),
+        }
+    }
+
+    fn scope(&self) -> RequestScope {
+        match self {
+            Self::Anonymous(_) => RequestScope::Anonymous,
+            Self::Session { .. } => RequestScope::Session,
         }
     }
 }
