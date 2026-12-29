@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use yomi_id::{
-    BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKind, IdDecode,
+    BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKind, IdDecode, LocalId,
     LocalPayload,
 };
 use yomi_outbox::OutboxWorker;
@@ -49,6 +49,86 @@ impl CodecBoundary for ResolveCodec {
             BindOutcome::Collapsed { winner, .. } => winner,
         };
         LocalPayload::encode(1, key(kind, local.raw()), &[])
+    }
+
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
+        ChatCodec::remote_from_ack(cap, ack)
+    }
+}
+
+struct CollapseThenResolve;
+
+impl CodecBoundary for CollapseThenResolve {
+    type DomainPayload = LocalPayload;
+    type WireBytes = Vec<u8>;
+
+    fn encode_outbound(
+        cap: &CodecCap,
+        ids: &yomi_id::IdMap,
+        payload: &Self::DomainPayload,
+    ) -> Result<Self::WireBytes, EncodeWait> {
+        ChatCodec::encode_outbound(cap, ids, payload)
+    }
+
+    fn decode_inbound<D: IdDecode>(
+        cap: &CodecCap,
+        ids: &mut D,
+        raw: &[u8],
+    ) -> Result<Self::DomainPayload, CodecError> {
+        let dropped = LocalId::<()>::from_raw(u64::from_le_bytes(raw[0..8].try_into().unwrap()));
+        let parent = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+        let child_remote = i64::from_le_bytes(raw[16..24].try_into().unwrap());
+        let _ = ids
+            .bind_or_collapse(cap, CHAT, dropped, cap.remote_i64(10), |_, holder| holder)
+            .map_err(|_| CodecError::Decode)?;
+        let local = match ids
+            .resolve_or_mint(
+                cap,
+                MSG,
+                cap.remote_scoped::<()>(CHAT, parent, child_remote),
+            )
+            .map_err(|_| CodecError::Decode)?
+        {
+            BindOutcome::Existing(local) | BindOutcome::Minted(local) => local,
+            BindOutcome::Collapsed { winner, .. } => winner,
+        };
+        LocalPayload::encode(1, key(MSG, local.raw()), &[])
+    }
+
+    fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
+        ChatCodec::remote_from_ack(cap, ack)
+    }
+}
+
+struct CollapseThenBind;
+
+impl CodecBoundary for CollapseThenBind {
+    type DomainPayload = ();
+    type WireBytes = ();
+
+    fn encode_outbound(
+        _cap: &CodecCap,
+        _ids: &yomi_id::IdMap,
+        _payload: &Self::DomainPayload,
+    ) -> Result<Self::WireBytes, EncodeWait> {
+        Ok(())
+    }
+
+    fn decode_inbound<D: IdDecode>(
+        cap: &CodecCap,
+        ids: &mut D,
+        raw: &[u8],
+    ) -> Result<Self::DomainPayload, CodecError> {
+        let dropped = LocalId::<()>::from_raw(u64::from_le_bytes(raw.try_into().unwrap()));
+        let remote = cap.remote_i64(10);
+        let _ = ids
+            .bind_or_collapse(cap, CHAT, dropped, remote, |_, holder| holder)
+            .map_err(|_| CodecError::Decode)?;
+        let again = cap.remote_i64(10);
+        let _ = ids
+            .bind_or_collapse(cap, CHAT, dropped, again, |_, holder| holder)
+            .map_err(|_| CodecError::Decode)?;
+        Ok(())
     }
 
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
@@ -166,6 +246,74 @@ fn unrelated_decode_does_not_repersist_an_evicted_alias() {
             .read_tx(|rx| rx.alias_winner(CHAT.0, dropped.raw()))
             .unwrap(),
         None
+    );
+}
+
+#[test]
+fn decode_collapse_then_resolve_keeps_the_stored_child() {
+    let path = scratch("decode-child");
+    let mut store = migrated(&path);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let winner = edge.mint_local::<()>(CHAT);
+    let dropped = edge.mint_local::<()>(CHAT);
+    let child = edge.mint_local::<()>(MSG);
+    let mut worker = OutboxWorker::with_defaults();
+    bind(&mut store, &mut worker, &mut edge, CHAT, winner, 10, false).unwrap();
+    bind_scoped(
+        &mut store,
+        &mut worker,
+        &mut edge,
+        (MSG, child, CHAT, dropped.raw(), 3),
+    );
+    let mut raw = [0u8; 24];
+    raw[0..8].copy_from_slice(&dropped.raw().to_le_bytes());
+    raw[8..16].copy_from_slice(&dropped.raw().to_le_bytes());
+    raw[16..24].copy_from_slice(&3i64.to_le_bytes());
+    let payload = yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.decode::<CollapseThenResolve>(&raw)
+    })
+    .expect("collapse then resolve must see the retargeted child");
+    assert_eq!(payload.target().local_raw, child.raw());
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.id_by_local(MSG.0, child.raw()))
+            .unwrap()
+            .map(|row| row.parent_local),
+        Some(winner.raw())
+    );
+}
+
+#[test]
+fn decode_collapse_then_bind_the_dropped_local() {
+    let path = scratch("decode-rebind");
+    let mut store = migrated(&path);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let winner = edge.mint_local::<()>(CHAT);
+    let dropped = edge.mint_local::<()>(CHAT);
+    let mut worker = OutboxWorker::with_defaults();
+    bind(&mut store, &mut worker, &mut edge, CHAT, winner, 10, false).unwrap();
+    yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
+        body.decode::<CollapseThenBind>(&dropped.raw().to_le_bytes())?;
+        Ok(())
+    })
+    .expect("collapse then bind of the dropped local");
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.alias_winner(CHAT.0, dropped.raw()))
+            .unwrap(),
+        Some(winner.raw())
+    );
+    assert!(
+        store
+            .read_tx(|rx| rx.id_by_local(CHAT.0, dropped.raw()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read_tx(|rx| rx.id_by_local(CHAT.0, winner.raw()))
+            .unwrap()
+            .is_some()
     );
 }
 

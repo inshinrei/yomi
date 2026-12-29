@@ -1,4 +1,4 @@
-use crate::persist::{EdgeTx, HighWater, IdPersist, ParkWrite, PersistError};
+use crate::persist::{EdgeTx, HighWater, ParkWrite, PersistError};
 use crate::{BindOutcome, CodecBoundary, CodecCap, EncodeWait, EntityKind, IdMap, LocalId};
 
 /// Cap and map owned at the codec edge. Hosts never name `CodecCap`.
@@ -99,15 +99,16 @@ impl IdEdge {
         if !self.ids.is_issued(&self.cap, optimistic.raw()) {
             return Err(PersistError::Constraint);
         }
-        self.hydrate_local(tx, kind, optimistic.raw())?;
-        self.hydrate_holder(tx, kind, &remote)?;
+        let remote = crate::edge_bind::canonical_remote(self, tx, remote)?;
+        crate::edge_bind::hydrate_local(self, tx, kind, optimistic.raw())?;
+        crate::edge_bind::hydrate_holder(self, tx, kind, &remote)?;
         let outcome =
             self.ids
                 .bind_or_collapse(&self.cap, kind, optimistic, remote, prefer_visible);
         self.handed = self.handed.max(self.ids.next_local());
         self.woke = self
             .woke
-            .saturating_add(self.persist_outcome(tx, kind, outcome)?);
+            .saturating_add(crate::edge_bind::persist_outcome(self, tx, kind, outcome)?);
         Ok(outcome)
     }
 
@@ -124,9 +125,7 @@ impl IdEdge {
             return Err(err);
         }
         let payload = decoded.map_err(|_| PersistError::Corrupt)?;
-        let woke = view.persist()?;
         self.handed = self.handed.max(self.ids.next_local());
-        self.woke = self.woke.saturating_add(woke);
         Ok(payload)
     }
 
@@ -162,7 +161,8 @@ impl IdEdge {
                         return Err(PersistError::Constraint);
                     }
                     seen.push(dep);
-                    let hydrated = self.hydrate_local(tx, dep.kind, dep.local_raw)?;
+                    let hydrated =
+                        crate::edge_bind::hydrate_local(self, tx, dep.kind, dep.local_raw)?;
                     if hydrated
                         && self
                             .ids
@@ -191,42 +191,6 @@ impl IdEdge {
                 }
             }
         }
-    }
-
-    pub(crate) fn persist_outcome<T: Copy>(
-        &mut self,
-        tx: &mut dyn EdgeTx,
-        kind: EntityKind,
-        outcome: BindOutcome<T>,
-    ) -> Result<usize, PersistError> {
-        crate::edge_bind::persist_outcome(self, tx, kind, outcome)
-    }
-
-    pub(crate) fn persist_bound(
-        &mut self,
-        tx: &mut dyn EdgeTx,
-        kind: EntityKind,
-        local: u64,
-    ) -> Result<usize, PersistError> {
-        crate::edge_bind::persist_bound(self, tx, kind, local)
-    }
-
-    pub(crate) fn hydrate_holder<T>(
-        &mut self,
-        tx: &mut dyn IdPersist,
-        kind: EntityKind,
-        remote: &crate::RemoteId<T>,
-    ) -> Result<(), PersistError> {
-        crate::edge_bind::hydrate_holder(self, tx, kind, remote)
-    }
-
-    pub(crate) fn hydrate_local(
-        &mut self,
-        tx: &mut dyn IdPersist,
-        kind: EntityKind,
-        local: u64,
-    ) -> Result<bool, PersistError> {
-        crate::edge_bind::hydrate_local(self, tx, kind, local)
     }
 }
 

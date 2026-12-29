@@ -9,13 +9,37 @@ pub(crate) fn persist_outcome<T: Copy>(
     outcome: BindOutcome<T>,
 ) -> Result<usize, PersistError> {
     match outcome {
-        BindOutcome::Existing(local) | BindOutcome::Minted(local) => {
-            persist_bound(edge, tx, kind, local.raw())
+        BindOutcome::Minted(local) => persist_bound(edge, tx, kind, local.raw()),
+        BindOutcome::Existing(local) => {
+            if pair_matches_disk(edge, tx, kind, local.raw())? {
+                Ok(0)
+            } else {
+                persist_bound(edge, tx, kind, local.raw())
+            }
         }
         BindOutcome::Collapsed { winner, dropped } => {
             persist_collapse(edge, tx, kind.0, dropped.raw(), winner.raw())
         }
     }
+}
+
+fn pair_matches_disk(
+    edge: &mut IdEdge,
+    tx: &mut dyn EdgeTx,
+    kind: EntityKind,
+    local: u64,
+) -> Result<bool, PersistError> {
+    let Some(remote) = edge
+        .ids
+        .bound_remote(&edge.cap, kind, LocalId::<()>::from_raw(local))
+    else {
+        return Ok(false);
+    };
+    let mut cols = cols_from_borrowed(&edge.cap, remote)?;
+    if cols.shape == 3 {
+        cols.parent_local = canonical_parent(edge, tx, cols.parent_kind, cols.parent_local)?;
+    }
+    Ok(tx.id_by_local(kind.0, local)?.as_ref() == Some(&cols))
 }
 
 pub(crate) fn persist_collapse(
@@ -63,7 +87,7 @@ pub(crate) fn persist_bound(
         .ids
         .bound_remote(&edge.cap, kind, LocalId::<()>::from_raw(local))
     else {
-        return Ok(0);
+        return Err(PersistError::Constraint);
     };
     let mut cols = cols_from_borrowed(&edge.cap, remote)?;
     if cols.shape == 3 {
@@ -97,7 +121,7 @@ pub(crate) fn hydrate_holder<T>(
         cols.parent_local = canonical_parent(edge, tx, cols.parent_kind, cols.parent_local)?;
     }
     if let Some(holder) = tx.id_by_remote(kind.0, &cols)? {
-        edge.hydrate_local(tx, kind, holder)?;
+        hydrate_local(edge, tx, kind, holder)?;
     }
     Ok(())
 }
@@ -135,6 +159,18 @@ pub(crate) fn hydrate_local(
         return Err(PersistError::Constraint);
     }
     Ok(true)
+}
+
+pub(crate) fn canonical_remote<T: Copy>(
+    edge: &mut IdEdge,
+    tx: &mut dyn IdPersist,
+    remote: crate::RemoteId<T>,
+) -> Result<crate::RemoteId<T>, PersistError> {
+    let Some((parent_kind, parent_local, id)) = edge.cap.scoped(&remote) else {
+        return Ok(remote);
+    };
+    let parent = canonical_parent(edge, tx, parent_kind.0, parent_local)?;
+    Ok(edge.cap.remote_scoped(parent_kind, parent, id))
 }
 
 pub(crate) fn canonical_parent(
