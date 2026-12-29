@@ -4,7 +4,7 @@ use yomi_id::{
 };
 use yomi_storage::{StorageError, StoragePort, StorageTx};
 
-use crate::{OutboxWaits, OutboxWorker};
+use crate::{LeaseOutcome, OutboxWaits, OutboxWorker};
 
 /// Codec-edge work plus domain writes in one `write_tx`.
 pub struct EdgeBody<'r, 'e, 't> {
@@ -53,6 +53,20 @@ impl EdgeBody<'_, '_, '_> {
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
         self.session.encode_claimed::<C>(seq_id, lease_gen, payload)
+    }
+
+    pub fn complete_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+        ack_marker: Option<&str>,
+    ) -> Result<LeaseOutcome, PersistError> {
+        self.session.guarded(|session| {
+            let (worker, tx) = session.tx().worker_and_tx();
+            worker
+                .complete_ack(tx, seq_id, lease_gen, ack_marker)
+                .map_err(yomi_storage::map_err)
+        })
     }
 }
 

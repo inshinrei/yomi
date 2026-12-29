@@ -37,6 +37,10 @@ impl OutboxWorker {
         self.in_flight_seq
     }
 
+    pub(crate) fn clear_in_flight(&mut self) {
+        self.in_flight_seq = 0;
+    }
+
     pub(crate) fn restore_tx_state(&mut self, in_flight_seq: u64, dead_letter_pruned: u64) {
         self.in_flight_seq = in_flight_seq;
         self.dead_letter_pruned = dead_letter_pruned;
@@ -82,7 +86,9 @@ impl OutboxWorker {
         now_ms: u64,
         jitter_u64: u64,
     ) -> Result<LeaseOutcome, StorageError> {
-        let state = tx.outbox_state(seq_id)?.ok_or(StorageError::Constraint)?;
+        let Some(state) = tx.outbox_state(seq_id)? else {
+            return Ok(LeaseOutcome::Stale);
+        };
         if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
             return Ok(LeaseOutcome::Stale);
         }
@@ -130,21 +136,13 @@ impl OutboxWorker {
         lease_gen: u64,
         dep: EntityKey,
     ) -> Result<LeaseOutcome, StorageError> {
-        let state = tx.outbox_state(seq_id)?.ok_or(StorageError::Constraint)?;
+        let Some(state) = tx.outbox_state(seq_id)? else {
+            return Ok(LeaseOutcome::Stale);
+        };
         if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
             return Ok(LeaseOutcome::Stale);
         }
-        let mut local = dep.local_raw;
-        if let Some(winner) = tx.alias_winner(dep.kind.0, local)? {
-            if tx.alias_winner(dep.kind.0, winner)?.is_some() {
-                return Err(StorageError::Constraint);
-            }
-            local = winner;
-        }
-        let canonical = EntityKey {
-            kind: dep.kind,
-            local_raw: local,
-        };
+        let canonical = crate::canonical_key(tx, dep)?;
         let bound = tx
             .id_by_local(canonical.kind.0, canonical.local_raw)?
             .is_some();

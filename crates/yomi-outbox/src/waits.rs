@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 
-use yomi_id::{EntityKey, HighWater, IdPersist, ParkWrite, PersistError, RemoteCols, WaitPort};
+use yomi_id::{
+    EntityKey, HighWater, IdPersist, ParkWrite, PersistError, RemoteCols, SendPrep, WaitPort,
+};
 use yomi_storage::{StorageError, StorageTx, TxIds};
 
 use crate::{LeaseOutcome, OutboxWorker};
@@ -115,13 +117,16 @@ impl WaitPort for OutboxWaits<'_> {
             .map_err(map_err)
     }
 
-    fn lease_held(&mut self, seq_id: u64, lease_gen: u64) -> Result<bool, PersistError> {
-        let state = self
-            .tx_mut()
-            .outbox_state(seq_id)
-            .map_err(map_err)?
-            .ok_or(PersistError::Constraint)?;
-        Ok(state.status == crate::OutboxStatus::Leased as u8 && state.lease_gen == lease_gen)
+    fn prepare_send(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+        is_create: fn(u16) -> bool,
+    ) -> Result<SendPrep, PersistError> {
+        let Self { ids, worker, .. } = self;
+        worker
+            .is_already_acked(ids.tx_mut(), seq_id, lease_gen, is_create)
+            .map_err(map_err)
     }
 
     fn row_pending(&mut self, seq_id: u64) -> Result<bool, PersistError> {

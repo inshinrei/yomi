@@ -88,8 +88,21 @@ pub trait WaitPort {
         dep: EntityKey,
     ) -> Result<ParkWrite, PersistError>;
     fn wake(&mut self, dep: EntityKey) -> Result<usize, PersistError>;
-    fn lease_held(&mut self, seq_id: u64, lease_gen: u64) -> Result<bool, PersistError>;
+    fn prepare_send(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+        is_create: fn(u16) -> bool,
+    ) -> Result<SendPrep, PersistError>;
     fn row_pending(&mut self, seq_id: u64) -> Result<bool, PersistError>;
+}
+
+/// Result of the single pre-send lease read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendPrep {
+    Stale,
+    Acked,
+    Ready(crate::LocalId<()>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

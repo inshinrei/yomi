@@ -194,6 +194,10 @@ impl StoreRead for Reader<'_> {
     fn entity_count(&self) -> Result<u64, StorageError> {
         self.domain()?.entity_count()
     }
+
+    fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
+        OutboxRead::ack_marker(self.conn, kind, local)
+    }
 }
 
 pub(crate) struct Writer<'conn> {

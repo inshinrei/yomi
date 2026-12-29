@@ -52,10 +52,26 @@ impl<T: EdgeTx> EdgeSession<'_, T> {
         lease_gen: u64,
         payload: &C::DomainPayload,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
+        self.guarded(|session| {
+            match session
+                .tx
+                .prepare_send(seq_id, lease_gen, C::is_create_op)?
+            {
+                crate::SendPrep::Stale => Ok(EncodeLease::Stale),
+                crate::SendPrep::Acked => Ok(EncodeLease::Acked),
+                crate::SendPrep::Ready(target) => session
+                    .edge
+                    .encode_claimed::<C>(session.tx, seq_id, lease_gen, payload, target),
+            }
+        })
+    }
+
+    pub fn guarded<R>(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<R, PersistError>,
+    ) -> Result<R, PersistError> {
         self.refuse()?;
-        let result = self
-            .edge
-            .encode_claimed::<C>(self.tx, seq_id, lease_gen, payload);
+        let result = body(self);
         self.latch(result)
     }
 

@@ -4,9 +4,8 @@ use std::vec::Vec;
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
     DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite,
-    LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow, OutboxState,
-    RETARGET_ALIAS_SQL, RemoteKey, SELECT_BY_LOCAL, SELECT_BY_REMOTE, StorageError, StorageTx,
-    StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    OutboxRow, OutboxState, RETARGET_ALIAS_SQL, RemoteKey, SELECT_BY_LOCAL, SELECT_BY_REMOTE,
+    StorageError, StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
 };
 
 use crate::outbox::{OutboxRead, OutboxWrite};
@@ -185,6 +184,10 @@ impl StoreRead for Reader<'_> {
     fn entity_count(&self) -> Result<u64, StorageError> {
         self.domain()?.entity_count()
     }
+
+    fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
+        crate::outbox::OutboxRead::ack_marker(self.conn, kind, local)
+    }
 }
 
 pub(crate) struct Writer<'conn> {
@@ -263,7 +266,7 @@ impl<'conn> Writer<'conn> {
         Ok(())
     }
 
-    fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
+    pub(crate) fn domain(&mut self) -> Result<&mut DomainWrite<'conn>, StorageError> {
         if self.domain.is_none() {
             self.domain = Some(DomainWrite::prepare(self.conn)?);
         }
@@ -273,7 +276,7 @@ impl<'conn> Writer<'conn> {
         }
     }
 
-    fn outbox_ops(&mut self) -> Result<&mut OutboxWrite<'conn>, StorageError> {
+    pub(crate) fn outbox_ops(&mut self) -> Result<&mut OutboxWrite<'conn>, StorageError> {
         if self.outbox.is_none() {
             self.outbox = Some(OutboxWrite::prepare(self.conn)?);
         }
@@ -417,60 +420,3 @@ impl IdWrite for Writer<'_> {
 }
 
 use crate::sql_high::{fetch_alias, fetch_alias_count, fetch_high_water};
-
-impl StorageTx for Writer<'_> {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
-        self.note_local(local)?;
-        self.domain()?.put_entity(kind, local, bytes)
-    }
-
-    fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
-        self.domain()?.entity_bytes(kind, local)
-    }
-
-    fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
-        self.note_local(row.target_local)?;
-        self.domain()?.insert_outbox(row)
-    }
-
-    fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
-        self.domain()?.outbox_row(seq_id)
-    }
-
-    fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
-        self.outbox_ops()?.state(seq_id)
-    }
-
-    fn claim_outbox(
-        &mut self,
-        now_ms: u64,
-        lease_ms: u64,
-    ) -> Result<Option<OutboxClaim>, StorageError> {
-        self.outbox_ops()?.claim(now_ms, lease_ms)
-    }
-
-    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
-        self.outbox_ops()?.fail(fail)
-    }
-
-    fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError> {
-        self.outbox_ops()?.park(park)
-    }
-
-    fn wake_outbox(
-        &mut self,
-        waiting_kind: u16,
-        waiting_local: u64,
-    ) -> Result<usize, StorageError> {
-        self.outbox_ops()?.wake(waiting_kind, waiting_local)
-    }
-
-    fn prune_outbox_dead_letter(
-        &mut self,
-        now_ms: u64,
-        max_age_ms: u64,
-        max_rows: usize,
-    ) -> Result<usize, StorageError> {
-        self.outbox_ops()?.prune(now_ms, max_age_ms, max_rows)
-    }
-}

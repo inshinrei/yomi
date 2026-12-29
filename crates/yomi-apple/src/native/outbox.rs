@@ -1,14 +1,16 @@
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use yomi_storage::{
-    COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL,
-    OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL, OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL,
-    OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL, OUTBOX_WAKE_SQL, OutboxClaim,
-    OutboxFail, OutboxPark, OutboxState, StorageError, put_u64, take_u64,
+    ACK_MARKER_MAX_BYTES, COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_CLAIM_SQL,
+    OUTBOX_COMPLETE_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL,
+    OUTBOX_PARK_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECOVER_SQL, OUTBOX_REQUEUE_SQL, OUTBOX_STATE_SQL,
+    OUTBOX_WAKE_SQL, OutboxClaim, OutboxFail, OutboxPark, OutboxState, SELECT_ACK_SQL,
+    StorageError, put_u64, take_u64,
 };
 
 use super::sql::{map_err, map_row_err};
 
 pub(crate) struct OutboxWrite<'conn> {
+    conn: &'conn Connection,
     demote: CachedStatement<'conn>,
     promote: CachedStatement<'conn>,
     recover: CachedStatement<'conn>,
@@ -31,6 +33,7 @@ pub(crate) struct OutboxRead<'conn> {
 impl<'conn> OutboxWrite<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
+            conn,
             demote: conn.prepare_cached(OUTBOX_DEMOTE_SQL).map_err(map_err)?,
             promote: conn.prepare_cached(OUTBOX_PROMOTE_SQL).map_err(map_err)?,
             recover: conn.prepare_cached(OUTBOX_RECOVER_SQL).map_err(map_err)?,
@@ -196,6 +199,44 @@ impl<'conn> OutboxWrite<'conn> {
         };
         aged.checked_add(evicted).ok_or(StorageError::Corrupt)
     }
+
+    pub(crate) fn put_ack_marker(
+        &mut self,
+        kind: u16,
+        local: u64,
+        marker: &str,
+    ) -> Result<(), StorageError> {
+        if marker.len() > ACK_MARKER_MAX_BYTES {
+            return Err(StorageError::Constraint);
+        }
+        super::sql_ack::put_ack_marker(self.conn, kind, local, marker)
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<LeaseWrite, StorageError> {
+        let changed = self
+            .conn
+            .prepare_cached(OUTBOX_COMPLETE_SQL)
+            .map_err(map_err)?
+            .execute(params![put_u64(seq_id), put_u64(lease_gen)])
+            .map_err(map_err)?;
+        if changed == 1 {
+            Ok(LeaseWrite::Applied)
+        } else {
+            Ok(LeaseWrite::Stale)
+        }
+    }
+
+    pub(crate) fn lease_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
+        super::sql_ack::lease_ack(self.conn, seq_id, lease_gen)
+    }
 }
 
 impl<'conn> OutboxRead<'conn> {
@@ -207,6 +248,18 @@ impl<'conn> OutboxRead<'conn> {
 
     pub(crate) fn state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
         fetch_state(&mut self.state, seq_id)
+    }
+
+    pub(crate) fn ack_marker(
+        conn: &Connection,
+        kind: u16,
+        local: u64,
+    ) -> Result<Option<String>, StorageError> {
+        conn.prepare_cached(SELECT_ACK_SQL)
+            .map_err(map_err)?
+            .query_row(params![i64::from(kind), put_u64(local)], |row| row.get(0))
+            .optional()
+            .map_err(map_row_err)
     }
 }
 

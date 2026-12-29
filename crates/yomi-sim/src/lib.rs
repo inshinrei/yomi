@@ -5,6 +5,8 @@ mod outbox_lease;
 #[cfg(test)]
 mod outbox_mem;
 #[cfg(test)]
+mod outbox_mem_id;
+#[cfg(test)]
 mod outbox_mem_port;
 mod replay;
 mod rng;
@@ -43,3 +45,9 @@ mod outbox_wait;
 
 #[cfg(test)]
 mod outbox_wait_sqlite;
+
+#[cfg(test)]
+mod outbox_ack;
+
+#[cfg(test)]
+mod outbox_ack_sqlite;

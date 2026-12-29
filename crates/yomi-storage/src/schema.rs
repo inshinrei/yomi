@@ -2,8 +2,14 @@ use alloc::string::String;
 
 use crate::plan::Migration;
 
-pub const SCHEMA_VERSION: u32 = 5;
+/// v6 keeps every v5 row. `seq_id` becomes AUTOINCREMENT so a completed
+/// highest row cannot reuse its id. Markers live in `ack_marker`.
+pub use crate::schema_ack::ACK_MARKER_SQL_V6;
+
+pub const SCHEMA_VERSION: u32 = 6;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
+/// Ack-marker bytes kept after `complete_ack`. Longer markers are `Constraint`.
+pub const ACK_MARKER_MAX_BYTES: usize = 64;
 
 pub const ID_MAP_SQL: &str = "\
 CREATE TABLE id_map (
@@ -120,7 +126,7 @@ UPDATE id_high_water SET high = max(high, coalesce((SELECT max(waiting_local) FR
 CREATE INDEX id_map_parent ON id_map (parent_kind, parent_local) WHERE shape = 3;
 ";
 
-pub static ID_MIGRATIONS: [Migration; 5] = [
+pub static ID_MIGRATIONS: [Migration; 6] = [
     Migration {
         version: 1,
         sql: ID_MAP_SQL,
@@ -140,6 +146,10 @@ pub static ID_MIGRATIONS: [Migration; 5] = [
     Migration {
         version: 5,
         sql: ID_ALIAS_SQL_V5,
+    },
+    Migration {
+        version: 6,
+        sql: ACK_MARKER_SQL_V6,
     },
 ];
 
@@ -347,6 +357,18 @@ UPDATE outbox SET
     waiting_kind = NULL,
     waiting_local = NULL
 WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
+
+pub const OUTBOX_COMPLETE_SQL: &str = "\
+DELETE FROM outbox WHERE seq_id = ?1 AND status = 1 AND lease_gen = ?2";
+
+pub const SELECT_ACK_SQL: &str = "\
+SELECT marker FROM ack_marker WHERE kind = ?1 AND local = ?2";
+
+pub const UPSERT_ACK_SQL: &str = "\
+INSERT INTO ack_marker (kind, local, marker, ord)
+SELECT ?1, ?2, ?3, (SELECT coalesce(max(ord), 0) + 1 FROM ack_marker)
+WHERE NOT EXISTS (SELECT 1 FROM id_map WHERE kind = ?1 AND local = ?2)
+ON CONFLICT(kind, local) DO UPDATE SET marker = excluded.marker";
 
 pub const OUTBOX_AGE_SQL: &str = "\
 DELETE FROM outbox WHERE status = 3 AND failed_at_ms <= ?1";

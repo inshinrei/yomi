@@ -21,8 +21,9 @@ impl CodecBoundary for ResolveCodec {
         cap: &CodecCap,
         ids: &yomi_id::IdMap,
         payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
-        ChatCodec::encode_outbound(cap, ids, payload)
+        ChatCodec::encode_outbound(cap, ids, payload, _target)
     }
 
     fn decode_inbound<D: IdDecode>(
@@ -54,6 +55,10 @@ impl CodecBoundary for ResolveCodec {
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
         ChatCodec::remote_from_ack(cap, ack)
     }
+
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
+    }
 }
 
 struct CollapseThenResolve;
@@ -66,8 +71,9 @@ impl CodecBoundary for CollapseThenResolve {
         cap: &CodecCap,
         ids: &yomi_id::IdMap,
         payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
-        ChatCodec::encode_outbound(cap, ids, payload)
+        ChatCodec::encode_outbound(cap, ids, payload, _target)
     }
 
     fn decode_inbound<D: IdDecode>(
@@ -98,6 +104,10 @@ impl CodecBoundary for CollapseThenResolve {
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
         ChatCodec::remote_from_ack(cap, ack)
     }
+
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
+    }
 }
 
 struct CollapseThenBind;
@@ -110,6 +120,7 @@ impl CodecBoundary for CollapseThenBind {
         _cap: &CodecCap,
         _ids: &yomi_id::IdMap,
         _payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
         Ok(())
     }
@@ -133,6 +144,10 @@ impl CodecBoundary for CollapseThenBind {
 
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {
         ChatCodec::remote_from_ack(cap, ack)
+    }
+
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
     }
 }
 

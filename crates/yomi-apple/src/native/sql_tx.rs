@@ -60,4 +60,20 @@ impl StorageTx for Writer<'_> {
     ) -> Result<usize, StorageError> {
         self.outbox_ops()?.prune(now_ms, max_age_ms, max_rows)
     }
+
+    fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError> {
+        self.outbox_ops()?.put_ack_marker(kind, local, marker)
+    }
+
+    fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError> {
+        self.outbox_ops()?.complete(seq_id, lease_gen)
+    }
+
+    fn lease_ack(
+        &mut self,
+        seq_id: u64,
+        lease_gen: u64,
+    ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
+        self.outbox_ops()?.lease_ack(seq_id, lease_gen)
+    }
 }

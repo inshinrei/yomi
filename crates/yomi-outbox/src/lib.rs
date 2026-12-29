@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+mod ack;
 mod backoff;
 mod drive;
 mod meta;
@@ -126,7 +127,10 @@ impl OutboxWorker {
     }
 }
 
-fn canonical_key(tx: &mut dyn StorageTx, key: EntityKey) -> Result<EntityKey, StorageError> {
+pub(crate) fn canonical_key(
+    tx: &mut dyn StorageTx,
+    key: EntityKey,
+) -> Result<EntityKey, StorageError> {
     let Some(winner) = tx.alias_winner(key.kind.0, key.local_raw)? else {
         return Ok(key);
     };

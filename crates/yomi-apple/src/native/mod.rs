@@ -5,6 +5,7 @@ mod outbox;
 mod preflight;
 mod rows;
 mod sql;
+mod sql_ack;
 mod sql_rewrite;
 mod sql_tx;
 mod store;
@@ -50,3 +51,6 @@ mod tests_outbox;
 
 #[cfg(test)]
 mod tests_outbox_wait;
+
+#[cfg(test)]
+mod tests_outbox_ack;

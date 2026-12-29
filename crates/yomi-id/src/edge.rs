@@ -16,6 +16,7 @@ pub enum EncodeLease<W> {
     Parked,
     Requeued,
     Stale,
+    Acked,
 }
 
 impl IdEdge {
@@ -146,16 +147,12 @@ impl IdEdge {
         seq_id: u64,
         lease_gen: u64,
         payload: &C::DomainPayload,
+        target: LocalId<()>,
     ) -> Result<EncodeLease<C::WireBytes>, PersistError> {
         let mut seen = alloc::vec::Vec::new();
         loop {
-            match C::encode_outbound(&self.cap, &self.ids, payload) {
-                Ok(wire) => {
-                    if !tx.lease_held(seq_id, lease_gen)? {
-                        return Ok(EncodeLease::Stale);
-                    }
-                    return Ok(EncodeLease::Ready(wire));
-                }
+            match C::encode_outbound(&self.cap, &self.ids, payload, target) {
+                Ok(wire) => return Ok(EncodeLease::Ready(wire)),
                 Err(EncodeWait::PendingRemote(dep)) => {
                     if seen.contains(&dep) {
                         return Err(PersistError::Constraint);

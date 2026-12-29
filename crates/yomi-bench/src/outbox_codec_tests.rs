@@ -23,12 +23,17 @@ impl CodecBoundary for ChatCodec {
         cap: &CodecCap,
         ids: &IdMap,
         payload: &Self::DomainPayload,
+        _target: yomi_id::LocalId<()>,
     ) -> Result<Self::WireBytes, EncodeWait> {
         let (_, _, keys) = LocalPayload::decode(payload.as_bytes()).unwrap();
         for key in keys {
             ids.require_remote(cap, key.kind, LocalId::<()>::from_raw(key.local_raw))?;
         }
         Ok(payload.as_bytes().to_vec())
+    }
+
+    fn is_create_op(_op_kind: u16) -> bool {
+        false
     }
 
     fn decode_inbound<D: yomi_id::IdDecode>(
