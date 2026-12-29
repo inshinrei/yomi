@@ -157,6 +157,15 @@ impl StorageTx for MemTxStore {
         Err(StorageError::Constraint)
     }
 
+    fn rearm_outbox(
+        &mut self,
+        _seq_id: u64,
+        _now_ms: u64,
+        _leased: bool,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Constraint)
+    }
+
     fn prune_outbox_dead_letter(
         &mut self,
         _now_ms: u64,

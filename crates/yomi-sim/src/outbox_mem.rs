@@ -226,6 +226,25 @@ impl StorageTx for MemOutbox {
         Ok(LeaseWrite::Applied)
     }
 
+    fn rearm_outbox(&mut self, seq_id: u64, now_ms: u64, leased: bool) -> Result<(), StorageError> {
+        let row = self
+            .rows
+            .iter_mut()
+            .find(|row| row.seq_id == seq_id)
+            .ok_or(StorageError::Constraint)?;
+        if leased {
+            row.status = 1;
+            row.claimable = false;
+            row.lease_until_ms = now_ms;
+        } else {
+            row.status = 0;
+            row.claimable = false;
+            row.lease_until_ms = 0;
+            row.next_retry_at_ms = now_ms;
+        }
+        Ok(())
+    }
+
     fn prune_outbox_dead_letter(
         &mut self,
         now_ms: u64,

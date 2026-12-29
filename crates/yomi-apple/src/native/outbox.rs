@@ -1,10 +1,11 @@
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use yomi_storage::{
     COUNT_FAILED_SQL, LeaseWrite, OUTBOX_AGE_SQL, OUTBOX_ANY_DUE_SQL, OUTBOX_ANY_EXPIRED_SQL,
-    OUTBOX_CLAIM_HEAD_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_EVICT_SQL, OUTBOX_FAIL_SQL,
-    OUTBOX_LEASE_SQL, OUTBOX_LEASED_HEAD_SQL, OUTBOX_OLDEST_DUE_SQL, OUTBOX_OLDEST_EXPIRED_SQL,
-    OUTBOX_PROMOTE_SQL, OUTBOX_RECONCILE_BATCH, OUTBOX_RECOVER_SQL, OUTBOX_STATE_SQL,
-    OUTBOX_UNREADY_HEAD_SQL, OutboxClaim, OutboxFail, OutboxState, StorageError, put_u64, take_u64,
+    OUTBOX_CLAIM_HEAD_SQL, OUTBOX_CLAIM_SQL, OUTBOX_DEMOTE_SQL, OUTBOX_DUE_SAMPLE_SQL,
+    OUTBOX_EVICT_SQL, OUTBOX_EXPIRED_SAMPLE_SQL, OUTBOX_FAIL_SQL, OUTBOX_LEASE_SQL,
+    OUTBOX_LEASED_HEAD_SQL, OUTBOX_LEASED_WALK_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_RECONCILE_BATCH,
+    OUTBOX_RECONCILE_SCAN, OUTBOX_RECOVER_SQL, OUTBOX_STATE_SQL, OUTBOX_UNREADY_HEAD_SQL,
+    OUTBOX_UNREADY_WALK_SQL, OutboxClaim, OutboxFail, OutboxState, StorageError, put_u64, take_u64,
 };
 
 use super::sql::{map_err, map_row_err};
@@ -12,10 +13,12 @@ use super::sql::{map_err, map_row_err};
 pub(crate) struct OutboxWrite<'conn> {
     demote: CachedStatement<'conn>,
     unready_head: CachedStatement<'conn>,
-    oldest_due: CachedStatement<'conn>,
+    unready_walk: CachedStatement<'conn>,
+    due_sample: CachedStatement<'conn>,
     any_due: CachedStatement<'conn>,
     leased_head: CachedStatement<'conn>,
-    oldest_expired: CachedStatement<'conn>,
+    leased_walk: CachedStatement<'conn>,
+    expired_sample: CachedStatement<'conn>,
     any_expired: CachedStatement<'conn>,
     claim_head: CachedStatement<'conn>,
     promote: CachedStatement<'conn>,
@@ -40,15 +43,21 @@ impl<'conn> OutboxWrite<'conn> {
             unready_head: conn
                 .prepare_cached(OUTBOX_UNREADY_HEAD_SQL)
                 .map_err(map_err)?,
-            oldest_due: conn
-                .prepare_cached(OUTBOX_OLDEST_DUE_SQL)
+            unready_walk: conn
+                .prepare_cached(OUTBOX_UNREADY_WALK_SQL)
+                .map_err(map_err)?,
+            due_sample: conn
+                .prepare_cached(OUTBOX_DUE_SAMPLE_SQL)
                 .map_err(map_err)?,
             any_due: conn.prepare_cached(OUTBOX_ANY_DUE_SQL).map_err(map_err)?,
             leased_head: conn
                 .prepare_cached(OUTBOX_LEASED_HEAD_SQL)
                 .map_err(map_err)?,
-            oldest_expired: conn
-                .prepare_cached(OUTBOX_OLDEST_EXPIRED_SQL)
+            leased_walk: conn
+                .prepare_cached(OUTBOX_LEASED_WALK_SQL)
+                .map_err(map_err)?,
+            expired_sample: conn
+                .prepare_cached(OUTBOX_EXPIRED_SAMPLE_SQL)
                 .map_err(map_err)?,
             any_expired: conn
                 .prepare_cached(OUTBOX_ANY_EXPIRED_SQL)
@@ -176,7 +185,10 @@ impl<'conn> OutboxWrite<'conn> {
         if !exists(&mut self.any_due, now)? {
             return Ok(None);
         }
-        fetch_key(&mut self.oldest_due, now)
+        if let Some(found) = walk_due(&mut self.unready_walk, now)? {
+            return Ok(Some(found));
+        }
+        sample_oldest(&mut self.due_sample, now)
     }
 
     fn oldest_expired(&mut self, now: i64) -> Result<Option<(i64, u64)>, StorageError> {
@@ -189,7 +201,10 @@ impl<'conn> OutboxWrite<'conn> {
         if !exists(&mut self.any_expired, now)? {
             return Ok(None);
         }
-        fetch_key(&mut self.oldest_expired, now)
+        if let Some(found) = walk_expired(&mut self.leased_walk, now)? {
+            return Ok(Some(found));
+        }
+        sample_oldest(&mut self.expired_sample, now)
     }
 
     pub(crate) fn fail(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
@@ -327,14 +342,64 @@ fn fetch_leased(
         .map_err(map_row_err)
 }
 
-fn fetch_key(stmt: &mut CachedStatement<'_>, now: i64) -> Result<Option<(i64, u64)>, StorageError> {
-    let found = stmt
-        .query_row(params![0i64, now], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })
-        .optional()
-        .map_err(map_row_err)?;
-    Ok(found.map(|(seq, created)| (seq, take_u64(created))))
+fn walk_due(stmt: &mut CachedStatement<'_>, now: i64) -> Result<Option<(i64, u64)>, StorageError> {
+    let mut rows = stmt.query(params![0i64]).map_err(map_err)?;
+    let mut seen = 0;
+    while seen < OUTBOX_RECONCILE_SCAN {
+        let Some(row) = rows.next().map_err(map_err)? else {
+            return Ok(None);
+        };
+        let retry: i64 = row.get(2).map_err(map_row_err)?;
+        if retry <= now {
+            let seq: i64 = row.get(0).map_err(map_row_err)?;
+            let created: i64 = row.get(1).map_err(map_row_err)?;
+            return Ok(Some((seq, take_u64(created))));
+        }
+        seen += 1;
+    }
+    Ok(None)
+}
+
+fn walk_expired(
+    stmt: &mut CachedStatement<'_>,
+    now: i64,
+) -> Result<Option<(i64, u64)>, StorageError> {
+    let mut rows = stmt.query(params![0i64]).map_err(map_err)?;
+    let mut seen = 0;
+    while seen < OUTBOX_RECONCILE_SCAN {
+        let Some(row) = rows.next().map_err(map_err)? else {
+            return Ok(None);
+        };
+        let until: i64 = row.get(2).map_err(map_row_err)?;
+        if until <= now {
+            let seq: i64 = row.get(0).map_err(map_row_err)?;
+            let created: i64 = row.get(1).map_err(map_row_err)?;
+            return Ok(Some((seq, take_u64(created))));
+        }
+        seen += 1;
+    }
+    Ok(None)
+}
+
+fn sample_oldest(
+    stmt: &mut CachedStatement<'_>,
+    now: i64,
+) -> Result<Option<(i64, u64)>, StorageError> {
+    let mut rows = stmt.query(params![now]).map_err(map_err)?;
+    let mut best: Option<(i64, u64)> = None;
+    while let Some(row) = rows.next().map_err(map_err)? {
+        let seq: i64 = row.get(0).map_err(map_row_err)?;
+        let created = take_u64(row.get::<_, i64>(1).map_err(map_row_err)?);
+        let key = (created, take_u64(seq));
+        let better = match best {
+            None => true,
+            Some((best_seq, best_created)) => key < (best_created, take_u64(best_seq)),
+        };
+        if better {
+            best = Some((seq, created));
+        }
+    }
+    Ok(best)
 }
 
 fn fetch_state(

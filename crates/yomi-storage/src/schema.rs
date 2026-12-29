@@ -71,6 +71,9 @@ pub const DOMAIN_OUTBOX_SQL: &str = concat!(
 /// Max rows promoted, demoted, or recovered in one `claim_outbox`.
 pub const OUTBOX_RECONCILE_BATCH: usize = 32;
 
+/// Created-order rows inspected before the due-index fallback.
+pub const OUTBOX_RECONCILE_SCAN: usize = 32;
+
 /// v4 keeps every v3 row. `claimable` is the eligibility key: backed-off
 /// Pending rows and unexpired Leased rows stay out of `outbox_claim`, so
 /// `claim_next` SEARCH stays O(log N) behind a large delayed prefix.
@@ -214,11 +217,15 @@ WHERE status = 0 AND claimable = 0 AND created_at_ms >= ?1
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";
 
-pub const OUTBOX_OLDEST_DUE_SQL: &str = "\
+pub const OUTBOX_UNREADY_WALK_SQL: &str = "\
+SELECT seq_id, created_at_ms, next_retry_at_ms FROM outbox
+WHERE status = 0 AND claimable = 0 AND created_at_ms >= ?1
+ORDER BY created_at_ms ASC, seq_id ASC";
+
+pub const OUTBOX_DUE_SAMPLE_SQL: &str = "\
 SELECT seq_id, created_at_ms FROM outbox
-WHERE status = 0 AND claimable = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
-ORDER BY created_at_ms ASC, seq_id ASC
-LIMIT 1";
+WHERE status = 0 AND claimable = 0 AND next_retry_at_ms <= ?1
+LIMIT 33";
 
 pub const OUTBOX_ANY_DUE_SQL: &str = "\
 SELECT seq_id FROM outbox
@@ -231,11 +238,15 @@ WHERE status = 1 AND created_at_ms >= ?1
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";
 
-pub const OUTBOX_OLDEST_EXPIRED_SQL: &str = "\
+pub const OUTBOX_LEASED_WALK_SQL: &str = "\
+SELECT seq_id, created_at_ms, lease_until_ms FROM outbox
+WHERE status = 1 AND created_at_ms >= ?1
+ORDER BY created_at_ms ASC, seq_id ASC";
+
+pub const OUTBOX_EXPIRED_SAMPLE_SQL: &str = "\
 SELECT seq_id, created_at_ms FROM outbox
-WHERE status = 1 AND created_at_ms >= ?1 AND lease_until_ms <= ?2
-ORDER BY created_at_ms ASC, seq_id ASC
-LIMIT 1";
+WHERE status = 1 AND lease_until_ms <= ?1
+LIMIT 33";
 
 pub const OUTBOX_ANY_EXPIRED_SQL: &str = "\
 SELECT seq_id FROM outbox

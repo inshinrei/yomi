@@ -16,6 +16,7 @@ use yomi_storage::{ID_MIGRATIONS, OutboxInsert, SCHEMA_VERSION, StoragePort};
 
 const ROWS: u64 = 12_000;
 const PREFIX: u64 = 11_000;
+const LATE: u64 = ROWS - 1;
 const EXPIRED: u64 = 200;
 const SAMPLES: usize = 256;
 const WARMUP: usize = 16;
@@ -40,6 +41,8 @@ fn run() -> i32 {
         ("all-ready", Arm::AllReady),
         ("backed-off-prefix", Arm::Prefix),
         ("twelve-k-due", Arm::Due),
+        ("late-due", Arm::LateDue),
+        ("late-expired-lease", Arm::LateLease),
     ] {
         if let Err(code) = discard_cold_run(name, kind) {
             return code;
@@ -57,6 +60,8 @@ enum Arm {
     AllReady,
     Prefix,
     Due,
+    LateDue,
+    LateLease,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -75,25 +80,37 @@ fn measure_arm(name: &str, kind: Arm) -> Result<(), i32> {
                 return Err(4);
             }
         }
-        let before = AllocTag::Ours.count() + AllocTag::Storage.count();
+        if matches!(kind, Arm::LateDue | Arm::LateLease) {
+            assert_late_shape(&store, kind, now)?;
+        }
+        let mut before = AllocTag::Ours.count() + AllocTag::Storage.count();
         let mut samples = [0u64; SAMPLES];
         store
             .write_tx(|tx| {
                 for _ in 0..WARMUP {
                     let claimed = worker.claim_next(tx, now, true)?;
                     black_box(claimed.as_ref().map(|(meta, _, _)| meta.seq_id()));
+                    rearm_late(tx, kind, now, claimed)?;
+                }
+                if matches!(kind, Arm::LateDue | Arm::LateLease) {
+                    before = AllocTag::Ours.count() + AllocTag::Storage.count();
                 }
                 for sample in &mut samples {
                     let start = now_instant();
                     let claimed = worker.claim_next(tx, now, true)?;
                     *sample = elapsed_ps(start);
                     black_box(claimed.as_ref().map(|(meta, _, _)| meta.seq_id()));
+                    rearm_late(tx, kind, now, claimed)?;
                 }
                 Ok(())
             })
             .map_err(|_| 2)?;
         let after = AllocTag::Ours.count() + AllocTag::Storage.count();
-        let claims = (WARMUP + SAMPLES) as u64;
+        let claims = if matches!(kind, Arm::LateDue | Arm::LateLease) {
+            SAMPLES as u64
+        } else {
+            (WARMUP + SAMPLES) as u64
+        };
         allocs = allocs.saturating_add(after.saturating_sub(before) / claims);
         pooled.extend_from_slice(&samples);
         eprintln!(
@@ -137,7 +154,8 @@ fn discard_cold_run(name: &str, kind: Arm) -> Result<(), i32> {
 fn measure_now(kind: Arm) -> u64 {
     match kind {
         Arm::AllReady => ROWS + 1,
-        Arm::Prefix | Arm::Due => ROWS + 40_000,
+        Arm::Prefix | Arm::Due | Arm::LateDue => ROWS + 40_000,
+        Arm::LateLease => ROWS + 30_000,
     }
 }
 
@@ -167,6 +185,8 @@ fn open_filled(path: &Path, kind: Arm) -> Result<NativeStore, i32> {
         Arm::AllReady => {}
         Arm::Prefix => fill_prefix(&mut store)?,
         Arm::Due => fill_due(&mut store)?,
+        Arm::LateDue => fill_late_due(&mut store)?,
+        Arm::LateLease => fill_late_lease(&mut store)?,
     }
     Ok(store)
 }
@@ -220,6 +240,110 @@ fn fill_due(store: &mut NativeStore) -> Result<(), i32> {
             Ok(())
         })
         .map_err(|_| 2)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fill_late_due(store: &mut NativeStore) -> Result<(), i32> {
+    let mut worker = OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let mut seq = 1;
+            while seq <= ROWS {
+                let claimed = worker.claim_next(tx, ROWS, true)?;
+                let Some((meta, _, lease_gen)) = claimed else {
+                    return Err(yomi_storage::StorageError::Constraint);
+                };
+                if meta.seq_id() != seq {
+                    return Err(yomi_storage::StorageError::Constraint);
+                }
+                let retry = if seq <= LATE { 1_000_000 } else { 1 };
+                worker.record_failure(tx, seq, lease_gen, true, true, Some(retry), ROWS, 0)?;
+                seq += 1;
+            }
+            Ok(())
+        })
+        .map_err(|_| 2)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fill_late_lease(store: &mut NativeStore) -> Result<(), i32> {
+    let mut worker = OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let mut seq = 0;
+            while seq < ROWS {
+                if worker.claim_next(tx, ROWS, true)?.is_none() {
+                    return Err(yomi_storage::StorageError::Constraint);
+                }
+                seq += 1;
+            }
+            let mut leased = 0;
+            while leased < LATE {
+                if worker.claim_next(tx, ROWS + 30_000, true)?.is_none() {
+                    return Err(yomi_storage::StorageError::Constraint);
+                }
+                leased += 1;
+            }
+            Ok(())
+        })
+        .map_err(|_| 2)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_late_shape(store: &NativeStore, kind: Arm, now: u64) -> Result<(), i32> {
+    store
+        .read_tx(|rx| {
+            let mut due = 0;
+            let mut expired = 0;
+            let mut unexpired = 0;
+            let mut seq = 1;
+            while seq <= ROWS {
+                let Some(state) = rx.outbox_state(seq)? else {
+                    return Err(yomi_storage::StorageError::Corrupt);
+                };
+                if state.status == 0 && !state.claimable && state.next_retry_at_ms <= now {
+                    due += 1;
+                    if seq != ROWS {
+                        return Err(yomi_storage::StorageError::Constraint);
+                    }
+                }
+                if state.status == 1 && state.lease_until_ms <= now {
+                    expired += 1;
+                    if seq != ROWS {
+                        return Err(yomi_storage::StorageError::Constraint);
+                    }
+                }
+                if state.status == 1 && state.lease_until_ms > now {
+                    unexpired += 1;
+                }
+                seq += 1;
+            }
+            match kind {
+                Arm::LateDue if due == 1 => Ok(()),
+                Arm::LateLease if expired == 1 && unexpired == LATE => Ok(()),
+                _ => Err(yomi_storage::StorageError::Constraint),
+            }
+        })
+        .map_err(|_| 4)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn rearm_late(
+    tx: &mut dyn yomi_storage::StorageTx,
+    kind: Arm,
+    now: u64,
+    claimed: Option<(yomi_outbox::OutboxEntryMeta, Vec<u8>, u64)>,
+) -> Result<(), yomi_storage::StorageError> {
+    if !matches!(kind, Arm::LateDue | Arm::LateLease) {
+        return Ok(());
+    }
+    let Some((meta, _, _)) = claimed else {
+        return Err(yomi_storage::StorageError::Constraint);
+    };
+    if meta.seq_id() != ROWS {
+        return Err(yomi_storage::StorageError::Constraint);
+    }
+    tx.rearm_outbox(ROWS, now, matches!(kind, Arm::LateLease))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

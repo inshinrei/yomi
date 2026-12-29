@@ -4,11 +4,11 @@ use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::{OutboxEntryMeta, OutboxWorker};
 use yomi_storage::{
     BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_CLAIM_HEAD_SQL, OUTBOX_DEMOTE_PLAN_SQL,
-    OUTBOX_DEMOTE_SQL, OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_FAILED_SQL,
-    OUTBOX_LEASE_SQL, OUTBOX_LEASED_HEAD_PLAN_SQL, OUTBOX_OLDEST_DUE_SQL,
-    OUTBOX_OLDEST_EXPIRED_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL,
-    OUTBOX_UNREADY_HEAD_PLAN_SQL, OUTBOX_WAITING_SQL, OutboxInsert, RemoteShape, SCHEMA_VERSION,
-    StorageError, StoragePort,
+    OUTBOX_DEMOTE_SQL, OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_DUE_SAMPLE_SQL,
+    OUTBOX_EXPIRED_SAMPLE_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL, OUTBOX_LEASED_HEAD_PLAN_SQL,
+    OUTBOX_LEASED_WALK_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL,
+    OUTBOX_UNREADY_HEAD_PLAN_SQL, OUTBOX_UNREADY_WALK_SQL, OUTBOX_WAITING_SQL, OutboxInsert,
+    RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
 };
 
 use super::store::NativeStore;
@@ -196,8 +196,10 @@ fn ready_waiting_and_failed_plans_use_partial_indexes() {
     let demote = explain_plan(&store, OUTBOX_DEMOTE_PLAN_SQL);
     assert!(demote.contains("SEARCH"), "{demote}");
     for sql in [
-        OUTBOX_OLDEST_DUE_SQL,
-        OUTBOX_OLDEST_EXPIRED_SQL,
+        OUTBOX_UNREADY_WALK_SQL,
+        OUTBOX_DUE_SAMPLE_SQL,
+        OUTBOX_LEASED_WALK_SQL,
+        OUTBOX_EXPIRED_SAMPLE_SQL,
         OUTBOX_PROMOTE_SQL,
         OUTBOX_RECOVER_SQL,
         OUTBOX_LEASE_SQL,
@@ -263,6 +265,65 @@ fn interleaved_due_rows_claim_in_created_order() {
 }
 
 #[test]
+fn late_due_row_behind_a_long_prefix_is_claimed() {
+    let path = scratch("outbox-late-due");
+    let mut store = migrated(&path);
+    insert_rows(&mut store, 40);
+    let conn = store.connection().unwrap();
+    conn.execute_batch(
+        "UPDATE outbox SET claimable = 0, next_retry_at_ms = 1000000 WHERE seq_id < 40;
+         UPDATE outbox SET claimable = 0, next_retry_at_ms = 10 WHERE seq_id = 40;",
+    )
+    .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 10, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), 40);
+}
+
+#[test]
+fn late_expired_lease_behind_unexpired_prefix_is_claimed() {
+    let path = scratch("outbox-late-lease");
+    let mut store = migrated(&path);
+    insert_rows(&mut store, 40);
+    let conn = store.connection().unwrap();
+    conn.execute_batch(
+        "UPDATE outbox SET status = 1, claimable = 0, lease_until_ms = 1000000 WHERE seq_id < 40;
+         UPDATE outbox SET status = 1, claimable = 0, lease_until_ms = 10 WHERE seq_id = 40;",
+    )
+    .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 100, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), 40);
+}
+
+#[test]
+fn due_index_fallback_can_miss_an_older_late_retry() {
+    let path = scratch("outbox-fallback-order");
+    let mut store = migrated(&path);
+    insert_rows(&mut store, 111);
+    let conn = store.connection().unwrap();
+    conn.execute_batch(
+        "UPDATE outbox SET claimable = 0, next_retry_at_ms = 1000000 WHERE seq_id <= 40;
+         UPDATE outbox SET claimable = 0, next_retry_at_ms = 50 WHERE seq_id = 41;
+         UPDATE outbox SET claimable = 0, next_retry_at_ms = 1 WHERE seq_id >= 42;",
+    )
+    .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let claimed = store
+        .write_tx(|tx| worker.claim_next(tx, 50, true))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.0.seq_id(), 42);
+    assert_ne!(claimed.0.seq_id(), 41);
+}
+
+#[test]
 fn epoch_enqueue_round_trips_sqlite_and_meta() {
     let path = scratch("epoch");
     let mut store = migrated(&path);
@@ -315,6 +376,25 @@ fn quiesce_after_enqueue_releases_fcntl_locks() {
     assert!(any_locks_held(&path));
     store.quiesce(1_000).unwrap();
     assert!(!any_locks_held(&path));
+}
+
+fn insert_rows(store: &mut NativeStore, rows: u64) {
+    store
+        .write_tx(|tx| {
+            let mut seq = 0;
+            while seq < rows {
+                tx.insert_outbox(&OutboxInsert {
+                    target_kind: 1,
+                    target_local: seq,
+                    op_kind: 1,
+                    payload: b"p",
+                    now_ms: seq,
+                })?;
+                seq += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 fn fill_outbox(store: &mut NativeStore, rows: u64) {
