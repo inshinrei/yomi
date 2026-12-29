@@ -17,21 +17,16 @@ fn bind(
     remote: i64,
 ) -> Result<BindOutcome<()>, yomi_storage::StorageError> {
     let remote = edge.remote_i64(remote);
-    store.write_tx(|tx| {
-        let mut waits = OutboxWaits::new(worker, tx, 12);
-        let (outcome, ticket) = edge
-            .bind_in_tx(
-                &mut waits,
-                BindAsk {
-                    kind: CHAT,
-                    optimistic,
-                    remote,
-                    prefer_visible: |_, holder| holder,
-                },
-            )
-            .map_err(yomi_storage::persist_err)?;
-        edge.commit(ticket);
-        Ok(outcome)
+    yomi_outbox::edge_commit(store, worker, edge, 12, |edge, tx| {
+        edge.bind_in_tx(
+            tx,
+            BindAsk {
+                kind: CHAT,
+                optimistic,
+                remote,
+                prefer_visible: |_, holder| holder,
+            },
+        )
     })
 }
 
@@ -41,10 +36,27 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
     let mut store = migrated(&path);
     let mut edge = IdEdge::new();
     let chat = edge.mint_local::<()>(CHAT);
+    let payload = yomi_id::LocalPayload::encode(
+        1,
+        yomi_id::EntityKey {
+            kind: CHAT,
+            local_raw: chat.raw(),
+        },
+        &[],
+    )
+    .unwrap();
     store
         .write_tx(|tx| {
-            tx.note_local(chat.raw())?;
-            Ok(())
+            OutboxWorker::enqueue_in_tx(
+                tx,
+                yomi_id::EntityKey {
+                    kind: CHAT,
+                    local_raw: chat.raw(),
+                },
+                1,
+                &payload,
+                10,
+            )
         })
         .unwrap();
     let mut worker = OutboxWorker::with_defaults();
@@ -52,21 +64,22 @@ fn crash_before_commit_leaves_bind_and_map_unapplied() {
     store
         .crash_before_commit(|tx| {
             let mut waits = OutboxWaits::new(&mut worker, tx, 12);
-            let (_outcome, _ticket) = edge
-                .bind_in_tx(
-                    &mut waits,
-                    BindAsk {
-                        kind: CHAT,
-                        optimistic: chat,
-                        remote,
-                        prefer_visible: |id, _| id,
-                    },
-                )
-                .map_err(yomi_storage::persist_err)?;
+            edge.bind_in_tx(
+                &mut waits,
+                BindAsk {
+                    kind: CHAT,
+                    optimistic: chat,
+                    remote,
+                    prefer_visible: |id, _| id,
+                },
+            )
+            .map_err(yomi_storage::persist_err)?;
             Ok(())
         })
         .unwrap();
-    edge.rollback_after_crash();
+    edge.abort(0);
+    let next = edge.mint_local::<()>(CHAT);
+    assert!(next.raw() > chat.raw());
     drop(store);
     let store = migrated(&path);
     assert!(
@@ -85,30 +98,22 @@ fn persist_rollback_leaves_memory_and_storage_unbound() {
     let chat = edge.mint_local::<()>(CHAT);
     let mut worker = OutboxWorker::with_defaults();
     let remote = edge.remote_i64::<()>(70);
-    let err = store.write_tx(|tx| -> Result<(), yomi_storage::StorageError> {
-        let mut waits = OutboxWaits::new(&mut worker, tx, 10);
-        let (_outcome, ticket) = edge
-            .bind_in_tx(
-                &mut waits,
+    let err: Result<(), yomi_storage::StorageError> =
+        yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 10, |edge, tx| {
+            edge.bind_in_tx(
+                tx,
                 BindAsk {
                     kind: CHAT,
                     optimistic: chat,
                     remote,
                     prefer_visible: |id, _| id,
                 },
-            )
-            .map_err(yomi_storage::persist_err)?;
-        edge.rollback_ticket(ticket);
-        Err(yomi_storage::StorageError::Constraint)
-    });
+            )?;
+            Err(yomi_id::PersistError::Constraint)
+        });
     assert!(err.is_err());
-    store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(&mut worker, tx, 10);
-            edge.rollback(&mut waits, yomi_id::BindTicket::empty())
-                .map_err(yomi_storage::persist_err)
-        })
-        .unwrap();
+    let next = edge.mint_local::<()>(CHAT);
+    assert!(next.raw() > chat.raw());
     assert!(
         store
             .read_tx(|rx| rx.id_by_local(CHAT.0, chat.raw()))
@@ -162,11 +167,8 @@ fn cold_resolve_or_mint_reuses_the_persisted_holder() {
     let outcome = store
         .write_tx(|tx| {
             let mut waits = OutboxWaits::new(&mut worker, tx, 11);
-            let (outcome, ticket) = cold
-                .resolve_in_tx(&mut waits, CHAT, remote)
-                .map_err(yomi_storage::persist_err)?;
-            cold.commit(ticket);
-            Ok(outcome)
+            cold.resolve_in_tx(&mut waits, CHAT, remote)
+                .map_err(yomi_storage::persist_err)
         })
         .unwrap();
     assert_eq!(outcome, BindOutcome::Existing(holder));
@@ -245,7 +247,16 @@ fn v4_rows_survive_the_alias_migration() {
                 target_kind: 1,
                 target_local: 1,
                 op_kind: 1,
-                payload: b"p",
+                payload: yomi_id::LocalPayload::encode(
+                    1,
+                    yomi_id::EntityKey {
+                        kind: yomi_id::EntityKind(1),
+                        local_raw: 1,
+                    },
+                    &[],
+                )
+                .unwrap()
+                .as_bytes(),
                 now_ms: 11,
             })?;
             Ok(())

@@ -6,7 +6,7 @@ use yomi_apple::NativeStore;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::{LeaseOutcome, OutboxWorker};
 use yomi_storage::StorageTx;
-use yomi_storage::{ID_MIGRATIONS, IdRow, OutboxInsert, RemoteShape, SCHEMA_VERSION, StoragePort};
+use yomi_storage::{ID_MIGRATIONS, IdRow, RemoteShape, SCHEMA_VERSION, StoragePort};
 
 fn key(kind: u16, local: u64) -> EntityKey {
     EntityKey {
@@ -30,13 +30,8 @@ fn int_row(kind: u16, local: u64, remote: i64) -> IdRow {
 fn enqueue_raw(store: &mut NativeStore, local: u64, now_ms: u64) -> u64 {
     store
         .write_tx(|tx| {
-            tx.insert_outbox(&OutboxInsert {
-                target_kind: 1,
-                target_local: local,
-                op_kind: 1,
-                payload: b"p",
-                now_ms,
-            })
+            let payload = LocalPayload::encode(1, key(1, local), &[key(1, 9)]).unwrap();
+            OutboxWorker::enqueue_in_tx(tx, key(1, local), 1, &payload, now_ms)
         })
         .unwrap()
 }
@@ -56,24 +51,21 @@ fn persist_and_wake(
     row: &IdRow,
     now_ms: u64,
 ) -> Result<(), yomi_storage::StorageError> {
-    tx.note_local(row.local)?;
     let mut edge = yomi_id::IdEdge::new();
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
     edge.restore(&mut waits)
         .map_err(yomi_storage::persist_err)?;
     let remote = edge.remote_i64::<()>(row.remote_int);
-    let (_outcome, ticket) = edge
-        .bind_in_tx(
-            &mut waits,
-            yomi_id::BindAsk {
-                kind: EntityKind(row.kind),
-                optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
-                remote,
-                prefer_visible: |id, _| id,
-            },
-        )
-        .map_err(yomi_storage::persist_err)?;
-    edge.commit(ticket);
+    edge.bind_in_tx(
+        &mut waits,
+        yomi_id::BindAsk {
+            kind: EntityKind(row.kind),
+            optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
+            remote,
+            prefer_visible: |id, _| id,
+        },
+    )
+    .map_err(yomi_storage::persist_err)?;
     Ok(())
 }
 
@@ -84,37 +76,31 @@ fn persist_collapse(
     dropped: EntityKey,
     now_ms: u64,
 ) -> Result<usize, yomi_storage::StorageError> {
-    tx.note_local(winner.local)?;
-    tx.note_local(dropped.local_raw)?;
     let mut edge = yomi_id::IdEdge::new();
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
     edge.restore(&mut waits)
         .map_err(yomi_storage::persist_err)?;
     let remote = edge.remote_i64::<()>(winner.remote_int);
-    let (_first, ticket) = edge
-        .bind_in_tx(
-            &mut waits,
-            yomi_id::BindAsk {
-                kind: EntityKind(winner.kind),
-                optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
-                remote: remote.clone(),
-                prefer_visible: |id, _| id,
-            },
-        )
-        .map_err(yomi_storage::persist_err)?;
-    edge.commit(ticket);
-    let (_outcome, ticket) = edge
-        .bind_in_tx(
-            &mut waits,
-            yomi_id::BindAsk {
-                kind: dropped.kind,
-                optimistic: yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
-                remote,
-                prefer_visible: |_, holder| holder,
-            },
-        )
-        .map_err(yomi_storage::persist_err)?;
-    edge.commit(ticket);
+    edge.bind_in_tx(
+        &mut waits,
+        yomi_id::BindAsk {
+            kind: EntityKind(winner.kind),
+            optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
+            remote: remote.clone(),
+            prefer_visible: |id, _| id,
+        },
+    )
+    .map_err(yomi_storage::persist_err)?;
+    edge.bind_in_tx(
+        &mut waits,
+        yomi_id::BindAsk {
+            kind: dropped.kind,
+            optimistic: yomi_id::LocalId::<()>::from_raw(dropped.local_raw),
+            remote,
+            prefer_visible: |_, holder| holder,
+        },
+    )
+    .map_err(yomi_storage::persist_err)?;
     Ok(2)
 }
 

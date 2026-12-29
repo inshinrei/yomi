@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use yomi_storage::{StorageError, put_u64};
 
 use crate::sql::{map_err, map_row_err};
@@ -25,7 +25,11 @@ pub(crate) fn rewrite_live(
     while let Some(row) = rows.next().map_err(map_err)? {
         let seq: i64 = row.get(0).map_err(map_row_err)?;
         let payload: Vec<u8> = row.get(1).map_err(map_row_err)?;
-        if let Some(next) = yomi_storage::rewrite_payload(&payload, kind, dropped, winner)? {
+        let lease_gen = yomi_storage::take_u64(row.get::<_, i64>(4).map_err(map_row_err)?);
+        let attempts = u8::try_from(row.get::<_, i64>(5).map_err(map_row_err)?).unwrap_or(u8::MAX);
+        let status = u8::try_from(row.get::<_, i64>(6).map_err(map_row_err)?).unwrap_or(u8::MAX);
+        let keep = yomi_storage::keeps_req_id(lease_gen, attempts, status);
+        if let Some(next) = yomi_storage::rewrite_payload(&payload, kind, dropped, winner, keep)? {
             updates.push((seq, next));
         }
     }
@@ -38,4 +42,55 @@ pub(crate) fn rewrite_live(
             .map_err(map_err)?;
     }
     Ok(())
+}
+
+pub(crate) fn evict_one(conn: &Connection) -> Result<(), StorageError> {
+    let count: i64 = conn
+        .query_row(yomi_storage::COUNT_ALIAS_SQL, [], |row| row.get(0))
+        .map_err(map_row_err)?;
+    if yomi_storage::take_u64(count) <= yomi_storage::ALIAS_RETENTION {
+        return Ok(());
+    }
+    let oldest = conn
+        .query_row(yomi_storage::OLDEST_ALIAS_SQL, [], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })
+        .optional()
+        .map_err(map_row_err)?;
+    let Some((kind, dropped)) = oldest else {
+        return Ok(());
+    };
+    let kind = u16::try_from(kind).unwrap_or(0);
+    let dropped = yomi_storage::take_u64(dropped);
+    if alias_pinned(conn, kind, dropped)? {
+        return Ok(());
+    }
+    conn.prepare_cached(yomi_storage::PRUNE_ALIAS_SQL)
+        .map_err(map_err)?
+        .execute(params![
+            i64::from(kind),
+            put_u64(dropped),
+            put_u64(yomi_storage::ALIAS_RETENTION)
+        ])
+        .map_err(map_err)?;
+    Ok(())
+}
+
+fn alias_pinned(conn: &Connection, kind: u16, dropped: u64) -> Result<bool, StorageError> {
+    let mut stmt = conn
+        .prepare_cached(yomi_storage::LIVE_OUTBOX_SQL)
+        .map_err(map_err)?;
+    let mut rows = stmt.query([]).map_err(map_err)?;
+    while let Some(row) = rows.next().map_err(map_err)? {
+        let payload: Vec<u8> = row.get(1).map_err(map_row_err)?;
+        let target_kind = u16::try_from(row.get::<_, i64>(2).map_err(map_row_err)?).unwrap_or(0);
+        let target_local = yomi_storage::take_u64(row.get::<_, i64>(3).map_err(map_row_err)?);
+        if target_kind == kind && target_local == dropped {
+            return Ok(true);
+        }
+        if yomi_storage::payload_refs(&payload, kind, dropped)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

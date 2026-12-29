@@ -105,6 +105,7 @@ CREATE TABLE id_alias (
     CHECK (dropped != winner)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX id_alias_winner ON id_alias (kind, winner);
+CREATE INDEX id_alias_ord ON id_alias (ord);
 CREATE TABLE id_high_water (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     high INTEGER NOT NULL CHECK (high >= 0),
@@ -214,7 +215,8 @@ SELECT winner FROM id_alias WHERE kind = ?1 AND dropped = ?2";
 pub const RETARGET_ALIAS_SQL: &str = "\
 UPDATE id_alias INDEXED BY id_alias_winner SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
 
-pub const RETARGET_ALIAS_PLAN_SQL: &str = "EXPLAIN QUERY PLAN\nUPDATE id_alias INDEXED BY id_alias_winner SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
+/// Alias rows kept after collapse. Eviction deletes one oldest unpinned row.
+pub const ALIAS_RETENTION: u64 = 1_024;
 
 pub const ID_HIGH_WATER_SQL: &str = "SELECT high FROM id_high_water WHERE id = 1";
 
@@ -231,38 +233,32 @@ SELECT kind, dropped FROM id_alias ORDER BY ord ASC LIMIT 1";
 
 pub const PRUNE_ALIAS_SQL: &str = "\
 DELETE FROM id_alias
-WHERE ord = (SELECT min(ord) FROM id_alias)
-AND (SELECT count(*) FROM id_alias) > 1024";
+WHERE kind = ?1 AND dropped = ?2
+AND (SELECT count(*) FROM id_alias) > ?3";
 
 pub const SCOPED_CHILDREN_SQL: &str = "\
 SELECT kind, local, remote_int FROM id_map
 WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
 
-pub const SCOPED_CHILDREN_PLAN_SQL: &str = concat!(
-    "EXPLAIN QUERY PLAN\n",
-    "SELECT kind, local, remote_int FROM id_map
-WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2"
-);
-
 pub const RETARGET_PARENT_SQL: &str = "\
 UPDATE id_map SET parent_local = ?3
 WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
 
-pub const RETARGET_PARENT_PLAN_SQL: &str = "\
-EXPLAIN QUERY PLAN
-UPDATE id_map SET parent_local = ?3
-WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
-
+/// Never-claimed rows may change `target_local`. Claimed rows keep reqId.
 pub const REWRITE_TARGET_SQL: &str = "\
 UPDATE outbox SET target_local = ?3
-WHERE status != 3 AND target_kind = ?1 AND target_local = ?2";
+WHERE target_kind = ?1 AND target_local = ?2
+AND lease_gen = 0 AND attempts = 0 AND status IN (0, 2)";
 
 pub const REWRITE_WAITING_SQL: &str = "\
 UPDATE outbox SET waiting_local = ?3
 WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
 
 pub const LIVE_OUTBOX_SQL: &str = "\
-SELECT seq_id, payload FROM outbox WHERE status != 3";
+SELECT seq_id, payload, target_kind, target_local, lease_gen, attempts, status
+FROM outbox";
+
+pub const OUTBOX_PAYLOAD_SQL: &str = "SELECT payload FROM outbox";
 
 pub const WRITE_PAYLOAD_SQL: &str = "UPDATE outbox SET payload = ?2 WHERE seq_id = ?1";
 

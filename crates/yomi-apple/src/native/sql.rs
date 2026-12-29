@@ -1,13 +1,11 @@
 use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
-use std::vec::Vec;
 use yomi_storage::{
     COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
-    IdRow, IdWrite, LIVE_OUTBOX_SQL, NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OLDEST_ALIAS_SQL,
-    OutboxRow, OutboxState, PRUNE_ALIAS_SQL, RETARGET_ALIAS_SQL, REWRITE_TARGET_SQL,
-    REWRITE_WAITING_SQL, RemoteKey, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL, StorageError, StoreRead,
-    USER_VERSION_PRAGMA, WRITE_PAYLOAD_SQL, put_u64, remote_shape, rewrite_payload, take_u64,
+    IdRow, IdWrite, NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OLDEST_ALIAS_SQL, OutboxRow,
+    OutboxState, RETARGET_ALIAS_SQL, RemoteKey, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL,
+    StorageError, StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
 };
 
 use super::outbox::{OutboxRead, OutboxWrite};
@@ -318,13 +316,8 @@ impl IdWrite for Writer<'_> {
     }
 
     fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
-        let removed = self
-            .conn
-            .prepare_cached(PRUNE_ALIAS_SQL)
-            .map_err(map_err)?
-            .execute([])
-            .map_err(map_err)?;
-        Ok(removed > 0)
+        super::sql_rewrite::evict_one(self.conn)?;
+        Ok(true)
     }
 
     fn alias_count(&mut self) -> Result<u64, StorageError> {
@@ -379,16 +372,11 @@ impl IdWrite for Writer<'_> {
         dropped: u64,
         winner: u64,
     ) -> Result<(), StorageError> {
-        rewrite_live(self.conn, kind, dropped, winner)
+        super::sql_rewrite::rewrite_live(self.conn, kind, dropped, winner)
     }
 
     fn evict_alias(&mut self) -> Result<(), StorageError> {
-        self.conn
-            .prepare_cached(PRUNE_ALIAS_SQL)
-            .map_err(map_err)?
-            .execute([])
-            .map_err(map_err)?;
-        Ok(())
+        super::sql_rewrite::evict_one(self.conn)
     }
 }
 
@@ -399,49 +387,14 @@ fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
     Ok(take_u64(found))
 }
 
-fn rewrite_live(
-    conn: &Connection,
-    kind: u16,
-    dropped: u64,
-    winner: u64,
-) -> Result<(), StorageError> {
-    conn.prepare_cached(REWRITE_TARGET_SQL)
-        .map_err(map_err)?
-        .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
-        .map_err(map_err)?;
-    conn.prepare_cached(REWRITE_WAITING_SQL)
-        .map_err(map_err)?
-        .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
-        .map_err(map_err)?;
-    let mut stmt = conn.prepare_cached(LIVE_OUTBOX_SQL).map_err(map_err)?;
-    let mut rows = stmt.query([]).map_err(map_err)?;
-    let mut updates = Vec::new();
-    while let Some(row) = rows.next().map_err(map_err)? {
-        let seq: i64 = row.get(0).map_err(map_row_err)?;
-        let payload: Vec<u8> = row.get(1).map_err(map_row_err)?;
-        if let Some(next) = rewrite_payload(&payload, kind, dropped, winner)? {
-            updates.push((seq, next));
-        }
-    }
-    drop(rows);
-    drop(stmt);
-    for (seq, payload) in updates {
-        conn.prepare_cached(WRITE_PAYLOAD_SQL)
-            .map_err(map_err)?
-            .execute(params![seq, payload])
-            .map_err(map_err)?;
-    }
-    Ok(())
-}
-
-fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
+pub(crate) fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
     let found: i64 = conn
         .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
         .map_err(map_row_err)?;
     Ok(take_u64(found))
 }
 
-fn fetch_oldest_alias(conn: &Connection) -> Result<Option<(u16, u64)>, StorageError> {
+pub(crate) fn fetch_oldest_alias(conn: &Connection) -> Result<Option<(u16, u64)>, StorageError> {
     conn.query_row(OLDEST_ALIAS_SQL, [], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
     })

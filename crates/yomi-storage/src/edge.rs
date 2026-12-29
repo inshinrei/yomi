@@ -119,12 +119,15 @@ pub fn rewrite_payload(
     kind: u16,
     dropped: u64,
     winner: u64,
+    keep_target: bool,
 ) -> Result<Option<Vec<u8>>, StorageError> {
-    let Ok((op, target, keys)) = LocalPayload::decode(bytes) else {
-        return Ok(None);
-    };
+    let (op, target, keys) = LocalPayload::decode(bytes).map_err(|_| StorageError::Corrupt)?;
     let mut changed = false;
-    let target = rewrite_key(target, kind, dropped, winner, &mut changed);
+    let target = if keep_target {
+        target
+    } else {
+        rewrite_key(target, kind, dropped, winner, &mut changed)
+    };
     let keys: Vec<EntityKey> = keys
         .into_iter()
         .map(|key| rewrite_key(key, kind, dropped, winner, &mut changed))
@@ -134,6 +137,30 @@ pub fn rewrite_payload(
     }
     let payload = LocalPayload::encode(op, target, &keys).map_err(|_| StorageError::Corrupt)?;
     Ok(Some(payload.as_bytes().to_vec()))
+}
+
+pub fn payload_refs(bytes: &[u8], kind: u16, local: u64) -> Result<bool, StorageError> {
+    let (_, target, keys) = LocalPayload::decode(bytes).map_err(|_| StorageError::Corrupt)?;
+    if target.kind.0 == kind && target.local_raw == local {
+        return Ok(true);
+    }
+    Ok(keys
+        .iter()
+        .any(|key| key.kind.0 == kind && key.local_raw == local))
+}
+
+pub fn payload_high(bytes: &[u8]) -> Result<u64, StorageError> {
+    let (_, target, keys) = LocalPayload::decode(bytes).map_err(|_| StorageError::Corrupt)?;
+    let mut high = target.local_raw;
+    for key in keys {
+        high = high.max(key.local_raw);
+    }
+    Ok(high)
+}
+
+/// A row that has been claimed keeps the target local that forms its reqId.
+pub fn keeps_req_id(lease_gen: u64, attempts: u8, status: u8) -> bool {
+    lease_gen > 0 || attempts > 0 || status == 1 || status == 3
 }
 
 fn rewrite_key(

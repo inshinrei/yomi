@@ -6,8 +6,9 @@ use crate::{
 
 /// Cap and map owned at the codec edge. Hosts never name `CodecCap`.
 pub struct IdEdge {
-    cap: CodecCap,
-    ids: IdMap,
+    pub(crate) cap: CodecCap,
+    pub(crate) ids: IdMap,
+    pub(crate) handed: u64,
 }
 
 /// One bind request. `prefer_visible` chooses the surviving local on collapse.
@@ -16,17 +17,6 @@ pub struct BindAsk<T, F> {
     pub optimistic: LocalId<T>,
     pub remote: RemoteId<T>,
     pub prefer_visible: F,
-}
-
-/// Memory undo for a bind that has not committed.
-pub struct BindTicket {
-    high: u64,
-}
-
-impl BindTicket {
-    pub fn empty() -> Self {
-        Self { high: 0 }
-    }
 }
 
 /// Result of encoding a claimed lease.
@@ -43,6 +33,7 @@ impl IdEdge {
         Self {
             cap: CodecCap::new(),
             ids: IdMap::new(),
+            handed: 1,
         }
     }
 
@@ -55,7 +46,13 @@ impl IdEdge {
     }
 
     pub fn mint_local<T>(&mut self, kind: EntityKind) -> LocalId<T> {
-        self.ids.mint_local(kind)
+        let id = self.ids.mint_local(kind);
+        self.handed = self.handed.max(self.ids.next_local());
+        id
+    }
+
+    pub fn next_local(&self) -> u64 {
+        self.ids.next_local().max(self.handed)
     }
 
     pub fn remote_i64<T>(&self, id: i64) -> RemoteId<T> {
@@ -84,7 +81,7 @@ impl IdEdge {
         &mut self,
         tx: &mut dyn EdgeTx,
         ask: BindAsk<T, F>,
-    ) -> Result<(BindOutcome<T>, BindTicket), PersistError>
+    ) -> Result<BindOutcome<T>, PersistError>
     where
         T: Copy,
         F: Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
@@ -95,9 +92,6 @@ impl IdEdge {
         }
         self.hydrate_local(tx, ask.kind, ask.optimistic.raw())?;
         self.hydrate_holder(tx, ask.kind, &ask.remote)?;
-        let ticket = BindTicket {
-            high: self.ids.next_local(),
-        };
         let outcome = self.ids.bind_or_collapse(
             &self.cap,
             ask.kind,
@@ -105,8 +99,9 @@ impl IdEdge {
             ask.remote.clone(),
             ask.prefer_visible,
         );
+        self.handed = self.handed.max(self.ids.next_local());
         self.persist_outcome(tx, ask.kind, outcome)?;
-        Ok((outcome, ticket))
+        Ok(outcome)
     }
 
     /// Inbound resolve on the live map, including mutations already made by decode.
@@ -115,38 +110,40 @@ impl IdEdge {
         tx: &mut dyn EdgeTx,
         kind: EntityKind,
         remote: RemoteId<T>,
-    ) -> Result<(BindOutcome<T>, BindTicket), PersistError> {
+    ) -> Result<BindOutcome<T>, PersistError> {
         self.restore(tx)?;
         self.hydrate_holder(tx, kind, &remote)?;
-        let ticket = BindTicket {
-            high: self.ids.next_local(),
-        };
         let outcome = self.ids.resolve_or_mint(&self.cap, kind, remote);
+        self.handed = self.handed.max(self.ids.next_local());
         self.persist_outcome(tx, kind, outcome)?;
-        Ok((outcome, ticket))
+        Ok(outcome)
     }
 
-    pub fn commit(&mut self, ticket: BindTicket) {
-        let _ = ticket.high;
-    }
-
-    pub fn rollback_ticket(&mut self, ticket: BindTicket) {
-        let _ = ticket.high;
-    }
-
-    pub fn rollback_after_crash(&mut self) {
-        self.ids = IdMap::new();
-    }
-
-    /// Drop locals minted by a bind whose transaction rolled back, then reload.
-    pub fn rollback(
+    /// Decode inbound bytes, persist every bind the codec made, and wake waiters.
+    pub fn decode_in_tx<C: CodecBoundary>(
         &mut self,
-        tx: &mut dyn IdPersist,
-        ticket: BindTicket,
-    ) -> Result<(), PersistError> {
-        let _ = ticket;
+        tx: &mut dyn EdgeTx,
+        raw: &[u8],
+    ) -> Result<C::DomainPayload, PersistError> {
+        self.restore(tx)?;
+        let payload =
+            C::decode_inbound(&self.cap, &mut self.ids, raw).map_err(|_| PersistError::Corrupt)?;
+        self.handed = self.handed.max(self.ids.next_local());
+        self.persist_live(tx)?;
+        Ok(payload)
+    }
+
+    /// Drop uncommitted map mutations. `next_local` never falls below a handed-out local.
+    pub fn abort(&mut self, high_water: u64) {
+        let keep = self
+            .ids
+            .next_local()
+            .max(self.handed)
+            .max(high_water.saturating_add(1));
         self.ids = IdMap::new();
-        self.restore(tx)
+        self.ids
+            .restore_high_water(&self.cap, keep.saturating_sub(1));
+        self.handed = keep;
     }
 
     /// Encode a claimed payload. Hydrate each dep at most once, then park or requeue.
@@ -201,6 +198,10 @@ impl IdEdge {
                 }
             }
         }
+    }
+
+    fn persist_live(&mut self, tx: &mut dyn EdgeTx) -> Result<(), PersistError> {
+        crate::edge_live::persist_live(self, tx)
     }
 
     fn persist_outcome<T: Copy>(
@@ -441,19 +442,14 @@ fn remote_from_cols<T>(cap: &CodecCap, cols: &RemoteCols) -> Result<RemoteId<T>,
     }
 }
 
-const _: () = {
-    assert!(core::mem::size_of::<BindTicket>() == 8);
-    assert!(core::mem::align_of::<BindTicket>() == 8);
-};
-
 #[cfg(not(target_arch = "wasm32"))]
 const _: () = {
-    assert!(core::mem::size_of::<IdEdge>() == 384);
+    assert!(core::mem::size_of::<IdEdge>() == 392);
     assert!(core::mem::align_of::<IdEdge>() == 8);
 };
 
 #[cfg(target_arch = "wasm32")]
 const _: () = {
-    assert!(core::mem::size_of::<IdEdge>() == 200);
+    assert!(core::mem::size_of::<IdEdge>() == 208);
     assert!(core::mem::align_of::<IdEdge>() == 8);
 };

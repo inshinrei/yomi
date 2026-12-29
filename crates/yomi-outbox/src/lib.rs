@@ -4,11 +4,13 @@
 extern crate alloc;
 
 mod backoff;
+mod drive;
 mod meta;
 mod waits;
 mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
+pub use drive::{abort_edge, edge_commit};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
 pub use waits::OutboxWaits;
 pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};

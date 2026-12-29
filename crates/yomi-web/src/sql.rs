@@ -5,9 +5,9 @@ use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params
 use yomi_storage::{
     COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
     IdRow, IdWrite, LeaseWrite, OLDEST_ALIAS_SQL, OutboxClaim, OutboxFail, OutboxInsert,
-    OutboxPark, OutboxRow, OutboxState, PRUNE_ALIAS_SQL, RETARGET_ALIAS_SQL, RemoteKey,
-    SELECT_ALIAS_SQL, SELECT_BY_LOCAL, SELECT_BY_REMOTE, StorageError, StorageTx, StoreRead,
-    USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    OutboxPark, OutboxRow, OutboxState, RETARGET_ALIAS_SQL, RemoteKey, SELECT_ALIAS_SQL,
+    SELECT_BY_LOCAL, SELECT_BY_REMOTE, StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA,
+    put_u64, remote_shape, take_u64,
 };
 
 use crate::outbox::{OutboxRead, OutboxWrite};
@@ -308,13 +308,8 @@ impl IdWrite for Writer<'_> {
     }
 
     fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
-        let removed = self
-            .conn
-            .prepare_cached(PRUNE_ALIAS_SQL)
-            .map_err(map_err)?
-            .execute([])
-            .map_err(map_err)?;
-        Ok(removed > 0)
+        crate::sql_rewrite::evict_one(self.conn)?;
+        Ok(true)
     }
 
     fn alias_count(&mut self) -> Result<u64, StorageError> {
@@ -373,12 +368,7 @@ impl IdWrite for Writer<'_> {
     }
 
     fn evict_alias(&mut self) -> Result<(), StorageError> {
-        self.conn
-            .prepare_cached(PRUNE_ALIAS_SQL)
-            .map_err(map_err)?
-            .execute([])
-            .map_err(map_err)?;
-        Ok(())
+        crate::sql_rewrite::evict_one(self.conn)
     }
 }
 

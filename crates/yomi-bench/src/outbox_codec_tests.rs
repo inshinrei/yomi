@@ -76,28 +76,22 @@ fn bind(
     prefer_holder: bool,
 ) -> BindOutcome<()> {
     let remote = edge.remote_i64(remote);
-    store
-        .write_tx(|tx| {
-            let mut waits = OutboxWaits::new(worker, tx, 12);
-            let (outcome, ticket) = edge
-                .bind_in_tx(
-                    &mut waits,
-                    BindAsk {
-                        kind: CHAT,
-                        optimistic,
-                        remote,
-                        prefer_visible: if prefer_holder {
-                            |_, holder| holder
-                        } else {
-                            |id, _| id
-                        },
-                    },
-                )
-                .map_err(yomi_storage::persist_err)?;
-            edge.commit(ticket);
-            Ok(outcome)
-        })
-        .unwrap()
+    yomi_outbox::edge_commit(&mut *store, worker, edge, 12, |edge, tx| {
+        edge.bind_in_tx(
+            tx,
+            BindAsk {
+                kind: CHAT,
+                optimistic,
+                remote,
+                prefer_visible: if prefer_holder {
+                    |_, holder| holder
+                } else {
+                    |id, _| id
+                },
+            },
+        )
+    })
+    .unwrap()
 }
 
 #[test]

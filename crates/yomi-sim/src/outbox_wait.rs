@@ -1,6 +1,6 @@
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::{LeaseOutcome, OutboxWorker};
-use yomi_storage::{IdRow, IdWrite, OutboxInsert, RemoteShape, StorageTx};
+use yomi_storage::{IdRow, IdWrite, RemoteShape, StorageTx};
 
 use crate::outbox_mem::MemOutbox;
 
@@ -32,14 +32,12 @@ fn enqueue(tx: &mut dyn StorageTx, kind: u16, local: u64, now_ms: u64) -> u64 {
 }
 
 fn enqueue_raw(tx: &mut dyn StorageTx, local: u64, now_ms: u64) -> u64 {
-    tx.insert_outbox(&OutboxInsert {
-        target_kind: 1,
-        target_local: local,
-        op_kind: 1,
-        payload: b"p",
-        now_ms,
-    })
-    .unwrap()
+    enqueue_dep(tx, local, local, now_ms)
+}
+
+fn enqueue_dep(tx: &mut dyn StorageTx, local: u64, dep: u64, now_ms: u64) -> u64 {
+    let payload = LocalPayload::encode(1, key(1, local), &[key(1, dep)]).unwrap();
+    OutboxWorker::enqueue_in_tx(tx, key(1, local), 1, &payload, now_ms).unwrap()
 }
 
 fn claim(worker: &mut OutboxWorker, tx: &mut dyn StorageTx, now_ms: u64) -> (u64, u64) {
@@ -53,23 +51,20 @@ fn persist_and_wake(
     row: &IdRow,
     now_ms: u64,
 ) -> usize {
-    tx.note_local(row.local).unwrap();
     let mut edge = yomi_id::IdEdge::new();
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
     edge.restore(&mut waits).unwrap();
     let remote = edge.remote_i64::<()>(row.remote_int);
-    let (_outcome, ticket) = edge
-        .bind_in_tx(
-            &mut waits,
-            yomi_id::BindAsk {
-                kind: EntityKind(row.kind),
-                optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
-                remote,
-                prefer_visible: |id, _| id,
-            },
-        )
-        .unwrap();
-    edge.commit(ticket);
+    edge.bind_in_tx(
+        &mut waits,
+        yomi_id::BindAsk {
+            kind: EntityKind(row.kind),
+            optimistic: yomi_id::LocalId::<()>::from_raw(row.local),
+            remote,
+            prefer_visible: |id, _| id,
+        },
+    )
+    .unwrap();
     1
 }
 
@@ -80,25 +75,21 @@ fn persist_collapse(
     dropped: EntityKey,
     now_ms: u64,
 ) -> usize {
-    tx.note_local(winner.local).unwrap();
-    tx.note_local(dropped.local_raw).unwrap();
     let mut edge = yomi_id::IdEdge::new();
     let mut waits = yomi_outbox::OutboxWaits::new(worker, tx, now_ms);
     edge.restore(&mut waits).unwrap();
     let remote = edge.remote_i64::<()>(winner.remote_int);
-    let (_first, ticket) = edge
-        .bind_in_tx(
-            &mut waits,
-            yomi_id::BindAsk {
-                kind: EntityKind(winner.kind),
-                optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
-                remote: remote.clone(),
-                prefer_visible: |id, _| id,
-            },
-        )
-        .unwrap();
-    edge.commit(ticket);
-    let (outcome, ticket) = edge
+    edge.bind_in_tx(
+        &mut waits,
+        yomi_id::BindAsk {
+            kind: EntityKind(winner.kind),
+            optimistic: yomi_id::LocalId::<()>::from_raw(winner.local),
+            remote: remote.clone(),
+            prefer_visible: |id, _| id,
+        },
+    )
+    .unwrap();
+    let outcome = edge
         .bind_in_tx(
             &mut waits,
             yomi_id::BindAsk {
@@ -109,7 +100,6 @@ fn persist_collapse(
             },
         )
         .unwrap();
-    edge.commit(ticket);
     assert!(matches!(outcome, yomi_id::BindOutcome::Collapsed { .. }));
     2
 }
@@ -198,8 +188,8 @@ mod tests {
     #[test]
     fn collapsed_bind_wakes_waiters_on_the_dropped_local() {
         let mut store = MemOutbox::default();
-        let dropped = enqueue_raw(&mut store, 1, 10);
-        let winner_wait = enqueue_raw(&mut store, 2, 11);
+        let dropped = enqueue_dep(&mut store, 1, 4, 10);
+        let winner_wait = enqueue_dep(&mut store, 2, 5, 11);
         let mut worker = OutboxWorker::with_defaults();
         let (_, dropped_gen) = claim(&mut worker, &mut store, 11);
         worker
@@ -225,8 +215,8 @@ mod tests {
     #[test]
     fn unrelated_waiters_and_other_leases_stay_put() {
         let mut store = MemOutbox::default();
-        let parked = enqueue_raw(&mut store, 1, 10);
-        let other_wait = enqueue_raw(&mut store, 2, 11);
+        let parked = enqueue_dep(&mut store, 1, 8, 10);
+        let other_wait = enqueue_dep(&mut store, 2, 9, 11);
         let leased = enqueue_raw(&mut store, 3, 12);
         let mut worker = OutboxWorker::with_defaults();
         let (_, parked_gen) = claim(&mut worker, &mut store, 12);
@@ -311,7 +301,7 @@ mod tests {
     #[test]
     fn bind_remote_is_the_production_wake_path() {
         let mut store = MemOutbox::default();
-        let seq = enqueue_raw(&mut store, 1, 10);
+        let seq = enqueue_dep(&mut store, 1, 3, 10);
         let mut worker = OutboxWorker::with_defaults();
         let (_, lease_gen) = claim(&mut worker, &mut store, 10);
         worker

@@ -227,10 +227,8 @@ impl yomi_storage::IdWrite for MemOutbox {
         winner: u64,
     ) -> Result<(), StorageError> {
         for row in &mut self.rows {
-            if row.status == 3 {
-                continue;
-            }
-            if row.target_kind == kind && row.target_local == dropped {
+            let keep = yomi_storage::keeps_req_id(row.lease_gen, row.attempts, row.status);
+            if !keep && row.target_kind == kind && row.target_local == dropped {
                 row.target_local = winner;
             }
             if row.status == 2
@@ -239,7 +237,8 @@ impl yomi_storage::IdWrite for MemOutbox {
             {
                 row.waiting_local = Some(winner);
             }
-            if let Some(next) = yomi_storage::rewrite_payload(&row.payload, kind, dropped, winner)?
+            if let Some(next) =
+                yomi_storage::rewrite_payload(&row.payload, kind, dropped, winner, keep)?
             {
                 row.payload = next;
             }
@@ -248,13 +247,34 @@ impl yomi_storage::IdWrite for MemOutbox {
     }
 
     fn evict_alias(&mut self) -> Result<(), StorageError> {
-        if self.aliases.len() <= 1_024 {
+        if self.aliases.len() as u64 <= yomi_storage::ALIAS_RETENTION {
             return Ok(());
         }
-        if let Some(oldest) = self.aliases.iter().map(|alias| alias.3).min() {
-            self.aliases.retain(|alias| alias.3 != oldest);
+        let Some(oldest) = self.aliases.iter().min_by_key(|alias| alias.3).copied() else {
+            return Ok(());
+        };
+        if self.alias_pinned(oldest.0, oldest.1)? {
+            return Ok(());
         }
+        self.aliases.retain(|alias| alias.3 != oldest.3);
         Ok(())
+    }
+}
+
+impl MemOutbox {
+    fn alias_pinned(&self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
+        for row in &self.rows {
+            if row.target_kind == kind && row.target_local == dropped {
+                return Ok(true);
+            }
+            if row.waiting_kind == Some(kind) && row.waiting_local == Some(dropped) {
+                return Ok(true);
+            }
+            if yomi_storage::payload_refs(&row.payload, kind, dropped)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

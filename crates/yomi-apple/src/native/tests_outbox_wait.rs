@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use yomi_id::{EntityKey, EntityKind};
+use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{
     ID_MIGRATIONS, IdRow, OUTBOX_WAKE_SQL, OutboxInsert, RETARGET_ALIAS_SQL, RemoteShape,
@@ -37,10 +37,10 @@ fn v4_outbox_statuses_survive_the_alias_migration() {
                 created_at_ms, lease_until_ms, next_retry_at_ms, attempts, status, claimable,
                 lease_gen, failed_at_ms
             ) VALUES
-                (1, 1, NULL, NULL, 1, x'70', 11, 0, 11, 0, 0, 1, 0, 0),
-                (1, 2, NULL, NULL, 1, x'70', 12, 50, 12, 0, 1, 0, 1, 0),
-                (1, 3, 1, 9, 1, x'70', 13, 0, 13, 0, 2, 0, 1, 0),
-                (1, 4, NULL, NULL, 1, x'70', 14, 0, 14, 5, 3, 0, 1, 14);",
+                (1, 1, NULL, NULL, 1, x'01010100', 11, 0, 11, 0, 0, 1, 0, 0),
+                (1, 2, NULL, NULL, 1, x'01010200', 12, 50, 12, 0, 1, 0, 1, 0),
+                (1, 3, 1, 9, 1, x'01010300', 13, 0, 13, 0, 2, 0, 1, 0),
+                (1, 4, NULL, NULL, 1, x'01010400', 14, 0, 14, 5, 3, 0, 1, 14);",
         )
         .unwrap();
     }
@@ -103,6 +103,21 @@ fn retarget_alias_searches_the_winner_index() {
 }
 
 #[test]
+fn alias_ord_plans_use_the_ord_index() {
+    let path = scratch("ord-plan");
+    let store = migrated(&path);
+    let oldest = explain(&store, yomi_storage::OLDEST_ALIAS_SQL);
+    assert!(oldest.contains("id_alias_ord"), "{oldest}");
+    let prune = explain(&store, yomi_storage::PRUNE_ALIAS_SQL);
+    assert!(
+        prune.contains("SEARCH id_alias USING PRIMARY KEY"),
+        "{prune}"
+    );
+    assert!(prune.contains("id_alias_ord"), "{prune}");
+    assert!(!prune.contains("SCAN id_alias\n"), "{prune}");
+}
+
+#[test]
 fn scoped_parent_update_searches_the_parent_index() {
     let path = scratch("parent-plan");
     let store = migrated(&path);
@@ -132,7 +147,7 @@ fn alias_retention_keeps_a_parked_dropped_key() {
                 target_kind: 1,
                 target_local: 1,
                 op_kind: 1,
-                payload: b"p",
+                payload: payload_bytes().as_slice(),
                 now_ms: 11,
             })
         })
@@ -157,8 +172,10 @@ fn alias_retention_keeps_a_parked_dropped_key() {
             tx.retarget_alias(1, 2, 50_002)?;
             tx.rewrite_outbox_local(1, 1, 50_001)?;
             let _ = worker.on_remote_bound(tx, key(1, 50_001), 12)?;
-            while tx.alias_count()? > 1_024 {
+            let mut spins = 0u32;
+            while tx.alias_count()? > yomi_storage::ALIAS_RETENTION && spins < 8 {
                 tx.evict_alias()?;
+                spins += 1;
             }
             Ok(())
         })
@@ -167,7 +184,11 @@ fn alias_retention_keeps_a_parked_dropped_key() {
     assert_eq!(state.status, 0);
     assert_eq!(state.waiting_local, None);
     let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
-    assert_eq!(row.target_local, 50_001);
+    assert_eq!(row.target_local, 1);
+    assert_eq!(
+        yomi_id::LocalId::<()>::from_raw(row.target_local).to_req_id(),
+        "1"
+    );
 }
 
 #[test]
@@ -180,7 +201,7 @@ fn quiesce_after_park_and_wake_releases_fcntl_locks() {
                 target_kind: 1,
                 target_local: 1,
                 op_kind: 1,
-                payload: b"p",
+                payload: payload_bytes().as_slice(),
                 now_ms: 11,
             })
         })
@@ -209,7 +230,7 @@ fn fill_mixed(store: &mut NativeStore, rows: u64) {
                     target_kind: 1,
                     target_local: seq,
                     op_kind: 1,
-                    payload: b"p",
+                    payload: payload_bytes().as_slice(),
                     now_ms: seq,
                 })?;
                 seq += 1;
@@ -256,6 +277,13 @@ fn migrated(path: &Path) -> NativeStore {
         .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
         .unwrap();
     store
+}
+
+fn payload_bytes() -> Vec<u8> {
+    LocalPayload::encode(1, key(1, 1), &[])
+        .unwrap()
+        .as_bytes()
+        .to_vec()
 }
 
 fn key(kind: u16, local: u64) -> EntityKey {
