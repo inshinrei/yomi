@@ -37,6 +37,9 @@ fn run() -> i32 {
     eprintln!("commit {}", commit_sha());
     eprintln!("cpu {}", cpu_name());
     eprintln!("os {}", std::env::consts::OS);
+    if let Err(code) = measure_due_burst() {
+        return code;
+    }
     for (name, kind) in [
         ("all-ready", Arm::AllReady),
         ("backed-off-prefix", Arm::Prefix),
@@ -65,14 +68,31 @@ enum Arm {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn report(name: &str, samples: &[u64], allocs: u64) {
+    let (lo, hi) = bootstrap_ci(samples, 50);
+    eprintln!("arm {name}");
+    eprintln!("samples {}", samples.len());
+    eprintln!("p50 {}", percentile(samples, 50));
+    eprintln!("p99 {}", percentile(samples, 99));
+    eprintln!("p50_ci95 {lo} {hi}");
+    eprintln!("allocs_per_claim {allocs}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn measure_arm(name: &str, kind: Arm) -> Result<(), i32> {
     let mut pooled = Vec::new();
     let mut allocs = 0u64;
     for run in 0..RUNS {
-        let scratch = Scratch::create(&format!("{name}-{run}"));
-        let mut store = open_filled(scratch.path(), kind)?;
-        let mut worker = OutboxWorker::with_defaults();
         let now = measure_now(kind);
+        if matches!(kind, Arm::LateDue | Arm::LateLease) {
+            let (samples, run_allocs) = measure_late_run(name, run, kind, now)?;
+            allocs = allocs.saturating_add(run_allocs);
+            pooled.extend_from_slice(&samples);
+            continue;
+        }
+        let scratch = Scratch::create(&format!("{name}-{run}"));
+        let mut store = open_filled(&scratch.path, kind)?;
+        let mut worker = OutboxWorker::with_defaults();
         if matches!(kind, Arm::Prefix) {
             let expired = count_expired(&store, now)?;
             if expired != EXPIRED {
@@ -80,37 +100,25 @@ fn measure_arm(name: &str, kind: Arm) -> Result<(), i32> {
                 return Err(4);
             }
         }
-        if matches!(kind, Arm::LateDue | Arm::LateLease) {
-            assert_late_shape(&store, kind, now)?;
-        }
-        let mut before = AllocTag::Ours.count() + AllocTag::Storage.count();
+        let before = AllocTag::Ours.count() + AllocTag::Storage.count();
         let mut samples = [0u64; SAMPLES];
         store
             .write_tx(|tx| {
                 for _ in 0..WARMUP {
                     let claimed = worker.claim_next(tx, now, true)?;
                     black_box(claimed.as_ref().map(|(meta, _, _)| meta.seq_id()));
-                    rearm_late(tx, kind, now, claimed)?;
-                }
-                if matches!(kind, Arm::LateDue | Arm::LateLease) {
-                    before = AllocTag::Ours.count() + AllocTag::Storage.count();
                 }
                 for sample in &mut samples {
                     let start = now_instant();
                     let claimed = worker.claim_next(tx, now, true)?;
                     *sample = elapsed_ps(start);
                     black_box(claimed.as_ref().map(|(meta, _, _)| meta.seq_id()));
-                    rearm_late(tx, kind, now, claimed)?;
                 }
                 Ok(())
             })
             .map_err(|_| 2)?;
         let after = AllocTag::Ours.count() + AllocTag::Storage.count();
-        let claims = if matches!(kind, Arm::LateDue | Arm::LateLease) {
-            SAMPLES as u64
-        } else {
-            (WARMUP + SAMPLES) as u64
-        };
+        let claims = (WARMUP + SAMPLES) as u64;
         allocs = allocs.saturating_add(after.saturating_sub(before) / claims);
         pooled.extend_from_slice(&samples);
         eprintln!(
@@ -119,22 +127,54 @@ fn measure_arm(name: &str, kind: Arm) -> Result<(), i32> {
             percentile(&samples, 99)
         );
     }
-    let p50 = percentile(&pooled, 50);
-    let p99 = percentile(&pooled, 99);
-    let (lo, hi) = bootstrap_ci(&pooled, 50);
-    eprintln!("arm {name}");
-    eprintln!("samples {}", pooled.len());
-    eprintln!("p50 {p50}");
-    eprintln!("p99 {p99}");
-    eprintln!("p50_ci95 {lo} {hi}");
-    eprintln!("allocs_per_claim {}", allocs / RUNS as u64);
+    report(name, &pooled, allocs / RUNS as u64);
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_late_run(
+    name: &str,
+    run: usize,
+    kind: Arm,
+    now: u64,
+) -> Result<([u64; SAMPLES], u64), i32> {
+    let probe = Scratch::create(&format!("{name}-{run}-shape"));
+    let store = open_filled(&probe.path, kind)?;
+    assert_late_shape(&store, kind, now)?;
+    let mut allocs = 0u64;
+    let mut samples = [0u64; SAMPLES];
+    for (index, sample) in samples.iter_mut().enumerate() {
+        let scratch = Scratch::create(&format!("{name}-{run}-{index}"));
+        let mut fresh = open_filled(&scratch.path, kind)?;
+        let mut worker = OutboxWorker::with_defaults();
+        let before = AllocTag::Ours.count() + AllocTag::Storage.count();
+        fresh
+            .write_tx(|tx| {
+                let start = now_instant();
+                let claimed = worker.claim_next(tx, now, true)?;
+                *sample = elapsed_ps(start);
+                if claimed.as_ref().map(|(meta, _, _)| meta.seq_id()) != Some(ROWS) {
+                    return Err(yomi_storage::StorageError::Constraint);
+                }
+                Ok(())
+            })
+            .map_err(|_| 2)?;
+        allocs = allocs.saturating_add(
+            (AllocTag::Ours.count() + AllocTag::Storage.count()).saturating_sub(before),
+        );
+    }
+    eprintln!(
+        "run {run} {name} p50 {} p99 {}",
+        percentile(&samples, 50),
+        percentile(&samples, 99)
+    );
+    Ok((samples, allocs / SAMPLES as u64))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn discard_cold_run(name: &str, kind: Arm) -> Result<(), i32> {
     let scratch = Scratch::create(&format!("{name}-cold"));
-    let mut store = open_filled(scratch.path(), kind)?;
+    let mut store = open_filled(&scratch.path, kind)?;
     let mut worker = OutboxWorker::with_defaults();
     let now = measure_now(kind);
     store
@@ -155,7 +195,7 @@ fn measure_now(kind: Arm) -> u64 {
     match kind {
         Arm::AllReady => ROWS + 1,
         Arm::Prefix | Arm::Due | Arm::LateDue => ROWS + 40_000,
-        Arm::LateLease => ROWS + 30_000,
+        Arm::LateLease => ROWS + 1,
     }
 }
 
@@ -184,8 +224,8 @@ fn open_filled(path: &Path, kind: Arm) -> Result<NativeStore, i32> {
     match kind {
         Arm::AllReady => {}
         Arm::Prefix => fill_prefix(&mut store)?,
-        Arm::Due => fill_due(&mut store)?,
-        Arm::LateDue => fill_late_due(&mut store)?,
+        Arm::Due => fill_due(&mut store, false)?,
+        Arm::LateDue => fill_due(&mut store, true)?,
         Arm::LateLease => fill_late_lease(&mut store)?,
     }
     Ok(store)
@@ -221,7 +261,7 @@ fn fill_prefix(store: &mut NativeStore) -> Result<(), i32> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fill_due(store: &mut NativeStore) -> Result<(), i32> {
+fn fill_due(store: &mut NativeStore, late: bool) -> Result<(), i32> {
     let mut worker = OutboxWorker::with_defaults();
     store
         .write_tx(|tx| {
@@ -234,29 +274,7 @@ fn fill_due(store: &mut NativeStore) -> Result<(), i32> {
                 if meta.seq_id() != seq {
                     return Err(yomi_storage::StorageError::Constraint);
                 }
-                worker.record_failure(tx, seq, lease_gen, true, true, Some(1), ROWS, 0)?;
-                seq += 1;
-            }
-            Ok(())
-        })
-        .map_err(|_| 2)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn fill_late_due(store: &mut NativeStore) -> Result<(), i32> {
-    let mut worker = OutboxWorker::with_defaults();
-    store
-        .write_tx(|tx| {
-            let mut seq = 1;
-            while seq <= ROWS {
-                let claimed = worker.claim_next(tx, ROWS, true)?;
-                let Some((meta, _, lease_gen)) = claimed else {
-                    return Err(yomi_storage::StorageError::Constraint);
-                };
-                if meta.seq_id() != seq {
-                    return Err(yomi_storage::StorageError::Constraint);
-                }
-                let retry = if seq <= LATE { 1_000_000 } else { 1 };
+                let retry = if late && seq <= LATE { 1_000_000 } else { 1 };
                 worker.record_failure(tx, seq, lease_gen, true, true, Some(retry), ROWS, 0)?;
                 seq += 1;
             }
@@ -267,22 +285,17 @@ fn fill_late_due(store: &mut NativeStore) -> Result<(), i32> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn fill_late_lease(store: &mut NativeStore) -> Result<(), i32> {
-    let mut worker = OutboxWorker::with_defaults();
     store
         .write_tx(|tx| {
-            let mut seq = 0;
-            while seq < ROWS {
-                if worker.claim_next(tx, ROWS, true)?.is_none() {
-                    return Err(yomi_storage::StorageError::Constraint);
-                }
-                seq += 1;
-            }
             let mut leased = 0;
             while leased < LATE {
-                if worker.claim_next(tx, ROWS + 30_000, true)?.is_none() {
+                if tx.claim_outbox(ROWS, 60_000)?.is_none() {
                     return Err(yomi_storage::StorageError::Constraint);
                 }
                 leased += 1;
+            }
+            if tx.claim_outbox(ROWS, 1)?.is_none() {
+                return Err(yomi_storage::StorageError::Constraint);
             }
             Ok(())
         })
@@ -328,22 +341,34 @@ fn assert_late_shape(store: &NativeStore, kind: Arm, now: u64) -> Result<(), i32
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn rearm_late(
-    tx: &mut dyn yomi_storage::StorageTx,
-    kind: Arm,
-    now: u64,
-    claimed: Option<(yomi_outbox::OutboxEntryMeta, Vec<u8>, u64)>,
-) -> Result<(), yomi_storage::StorageError> {
-    if !matches!(kind, Arm::LateDue | Arm::LateLease) {
-        return Ok(());
+fn measure_due_burst() -> Result<(), i32> {
+    let mut samples = [0u64; RUNS];
+    let mut allocs = 0u64;
+    for (run, sample) in samples.iter_mut().enumerate() {
+        let scratch = Scratch::create(&format!("due-burst-{run}"));
+        let mut store = open_filled(&scratch.path, Arm::Due)?;
+        let mut worker = OutboxWorker::with_defaults();
+        let before = AllocTag::Ours.count() + AllocTag::Storage.count();
+        store
+            .write_tx(|tx| {
+                let start = now_instant();
+                let claimed = worker.claim_next(tx, measure_now(Arm::Due), true)?;
+                *sample = elapsed_ps(start);
+                black_box(claimed.as_ref().map(|(meta, _, _)| meta.seq_id()));
+                Ok(())
+            })
+            .map_err(|_| 2)?;
+        allocs += (AllocTag::Ours.count() + AllocTag::Storage.count()).saturating_sub(before);
+        eprintln!("burst run {run} twelve-k-due first claim {sample}");
     }
-    let Some((meta, _, _)) = claimed else {
-        return Err(yomi_storage::StorageError::Constraint);
-    };
-    if meta.seq_id() != ROWS {
-        return Err(yomi_storage::StorageError::Constraint);
-    }
-    tx.rearm_outbox(ROWS, now, matches!(kind, Arm::LateLease))
+    eprintln!(
+        "arm twelve-k-due-burst samples {} p50 {} p99 {} allocs_per_claim {}",
+        samples.len(),
+        percentile(&samples, 50),
+        percentile(&samples, 99),
+        allocs / RUNS as u64
+    );
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -410,8 +435,10 @@ fn commit_sha() -> String {
         .args(["rev-parse", "HEAD"])
         .output()
         .ok()
+        .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "unknown".to_string())
 }
 
@@ -442,10 +469,6 @@ impl Scratch {
         remove_db(&path);
         Self { path }
     }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -458,16 +481,9 @@ impl Drop for Scratch {
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::disallowed_methods)]
 fn remove_db(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(suffix(path, "-wal"));
-    let _ = std::fs::remove_file(suffix(path, "-shm"));
-    let _ = std::fs::remove_file(suffix(path, "-journal"));
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn suffix(path: &Path, tail: &str) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    let mut bytes = path.as_os_str().as_bytes().to_vec();
-    bytes.extend_from_slice(tail.as_bytes());
-    PathBuf::from(std::ffi::OsStr::from_bytes(&bytes))
+    for tail in ["", "-wal", "-shm", "-journal"] {
+        let mut raw = path.as_os_str().to_os_string();
+        raw.push(tail);
+        let _ = std::fs::remove_file(PathBuf::from(raw));
+    }
 }

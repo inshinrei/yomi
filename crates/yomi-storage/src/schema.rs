@@ -68,12 +68,6 @@ pub const DOMAIN_OUTBOX_SQL: &str = concat!(
     "CREATE INDEX outbox_failed ON outbox (created_at_ms, seq_id) WHERE status = 3;\n",
 );
 
-/// Max rows promoted, demoted, or recovered in one `claim_outbox`.
-pub const OUTBOX_RECONCILE_BATCH: usize = 32;
-
-/// Created-order rows inspected before the due-index fallback.
-pub const OUTBOX_RECONCILE_SCAN: usize = 32;
-
 /// v4 keeps every v3 row. `claimable` is the eligibility key: backed-off
 /// Pending rows and unexpired Leased rows stay out of `outbox_claim`, so
 /// `claim_next` SEARCH stays O(log N) behind a large delayed prefix.
@@ -88,10 +82,8 @@ pub const OUTBOX_CLAIM_SQL_V4: &str = concat!(
     "DROP INDEX outbox_ready;\n",
     "CREATE INDEX outbox_claim ON outbox (created_at_ms, seq_id) WHERE claimable = 1 AND status = 0;\n",
     "CREATE INDEX outbox_due_retry ON outbox (next_retry_at_ms, seq_id) WHERE status = 0 AND claimable = 0;\n",
-    "CREATE INDEX outbox_unready ON outbox (created_at_ms, seq_id) WHERE status = 0 AND claimable = 0;\n",
     "CREATE INDEX outbox_ready_pending ON outbox (next_retry_at_ms, seq_id) WHERE status = 0 AND claimable = 1;\n",
     "CREATE INDEX outbox_due_lease ON outbox (lease_until_ms, seq_id) WHERE status = 1;\n",
-    "CREATE INDEX outbox_leased_order ON outbox (created_at_ms, seq_id) WHERE status = 1;\n",
     "CREATE INDEX outbox_failed_age ON outbox (failed_at_ms, seq_id) WHERE status = 3;\n",
     "CREATE TRIGGER outbox_claimable_insert BEFORE INSERT ON outbox\n",
     "WHEN NEW.claimable = 1 AND NEW.status != 0\n",
@@ -205,73 +197,18 @@ pub const COUNT_ENTITY_SQL: &str = "SELECT count(*) FROM entity";
 
 pub const OUTBOX_DEMOTE_SQL: &str = "\
 UPDATE outbox SET claimable = 0
-WHERE seq_id IN (
-    SELECT seq_id FROM outbox
-    WHERE status = 0 AND claimable = 1 AND next_retry_at_ms > ?1
-    LIMIT 32
-)";
-
-pub const OUTBOX_UNREADY_HEAD_SQL: &str = "\
-SELECT seq_id, created_at_ms, next_retry_at_ms FROM outbox
-WHERE status = 0 AND claimable = 0 AND created_at_ms >= ?1
-ORDER BY created_at_ms ASC, seq_id ASC
-LIMIT 1";
-
-pub const OUTBOX_UNREADY_WALK_SQL: &str = "\
-SELECT seq_id, created_at_ms, next_retry_at_ms FROM outbox
-WHERE status = 0 AND claimable = 0 AND created_at_ms >= ?1
-ORDER BY created_at_ms ASC, seq_id ASC";
-
-pub const OUTBOX_DUE_SAMPLE_SQL: &str = "\
-SELECT seq_id, created_at_ms FROM outbox
-WHERE status = 0 AND claimable = 0 AND next_retry_at_ms <= ?1
-LIMIT 33";
-
-pub const OUTBOX_ANY_DUE_SQL: &str = "\
-SELECT seq_id FROM outbox
-WHERE status = 0 AND claimable = 0 AND next_retry_at_ms <= ?1
-LIMIT 1";
-
-pub const OUTBOX_LEASED_HEAD_SQL: &str = "\
-SELECT seq_id, created_at_ms, lease_until_ms FROM outbox
-WHERE status = 1 AND created_at_ms >= ?1
-ORDER BY created_at_ms ASC, seq_id ASC
-LIMIT 1";
-
-pub const OUTBOX_LEASED_WALK_SQL: &str = "\
-SELECT seq_id, created_at_ms, lease_until_ms FROM outbox
-WHERE status = 1 AND created_at_ms >= ?1
-ORDER BY created_at_ms ASC, seq_id ASC";
-
-pub const OUTBOX_EXPIRED_SAMPLE_SQL: &str = "\
-SELECT seq_id, created_at_ms FROM outbox
-WHERE status = 1 AND lease_until_ms <= ?1
-LIMIT 33";
-
-pub const OUTBOX_ANY_EXPIRED_SQL: &str = "\
-SELECT seq_id FROM outbox
-WHERE status = 1 AND lease_until_ms <= ?1
-LIMIT 1";
-
-pub const OUTBOX_DUE_SQL: &str = OUTBOX_ANY_DUE_SQL;
-pub const OUTBOX_EXPIRED_SQL: &str = OUTBOX_ANY_EXPIRED_SQL;
+WHERE status = 0 AND claimable = 1 AND next_retry_at_ms > ?1";
 
 pub const OUTBOX_PROMOTE_SQL: &str = "\
 UPDATE outbox SET claimable = 1
-WHERE seq_id = ?1 AND status = 0 AND claimable = 0";
+WHERE status = 0 AND claimable = 0 AND next_retry_at_ms <= ?1";
 
 pub const OUTBOX_RECOVER_SQL: &str = "\
 UPDATE outbox SET
     status = 0,
     lease_until_ms = 0,
-    claimable = CASE WHEN next_retry_at_ms <= ?2 THEN 1 ELSE 0 END
-WHERE seq_id = ?1 AND status = 1";
-
-pub const OUTBOX_CLAIM_HEAD_SQL: &str = "\
-SELECT seq_id, created_at_ms FROM outbox
-WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
-ORDER BY created_at_ms ASC, seq_id ASC
-LIMIT 1";
+    claimable = CASE WHEN next_retry_at_ms <= ?1 THEN 1 ELSE 0 END
+WHERE status = 1 AND lease_until_ms <= ?1";
 
 pub const OUTBOX_CLAIM_SQL: &str = "\
 SELECT seq_id, target_kind, target_local, waiting_kind, waiting_local,
@@ -359,25 +296,10 @@ SELECT seq_id FROM outbox
 WHERE status = 1 AND lease_until_ms <= ?1
 LIMIT 1";
 
-pub const OUTBOX_UNREADY_HEAD_PLAN_SQL: &str = "\
-EXPLAIN QUERY PLAN
-SELECT seq_id, created_at_ms, next_retry_at_ms FROM outbox
-WHERE status = 0 AND claimable = 0 AND created_at_ms >= ?1
-ORDER BY created_at_ms ASC, seq_id ASC
-LIMIT 1";
-
-pub const OUTBOX_LEASED_HEAD_PLAN_SQL: &str = "\
-EXPLAIN QUERY PLAN
-SELECT seq_id, created_at_ms, lease_until_ms FROM outbox
-WHERE status = 1 AND created_at_ms >= ?1
-ORDER BY created_at_ms ASC, seq_id ASC
-LIMIT 1";
-
 pub const OUTBOX_DEMOTE_PLAN_SQL: &str = "\
 EXPLAIN QUERY PLAN
 SELECT seq_id FROM outbox
-WHERE status = 0 AND claimable = 1 AND next_retry_at_ms > ?1
-LIMIT 32";
+WHERE status = 0 AND claimable = 1 AND next_retry_at_ms > ?1";
 
 pub const BEGIN_IMMEDIATE: &str = "BEGIN IMMEDIATE";
 pub const BEGIN_DEFERRED: &str = "BEGIN DEFERRED";

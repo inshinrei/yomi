@@ -1,6 +1,6 @@
 use yomi_storage::{
-    IdRow, LeaseWrite, OUTBOX_RECONCILE_BATCH, OutboxClaim, OutboxFail, OutboxInsert, OutboxRow,
-    OutboxState, RemoteKey, StorageError, StorageTx,
+    IdRow, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxRow, OutboxState, RemoteKey,
+    StorageError, StorageTx,
 };
 
 #[derive(Clone, Debug)]
@@ -61,60 +61,18 @@ impl MemOutbox {
     }
 
     fn reconcile(&mut self, now_ms: u64) {
-        let mut demoted = 0;
         for row in &mut self.rows {
-            if demoted >= OUTBOX_RECONCILE_BATCH {
-                break;
-            }
             if row.status == 0 && row.claimable && row.next_retry_at_ms > now_ms {
                 row.claimable = false;
-                demoted += 1;
             }
-        }
-        let mut writes = 0;
-        while writes < OUTBOX_RECONCILE_BATCH {
-            let due = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| {
-                    row.status == 0 && !row.claimable && row.next_retry_at_ms <= now_ms
-                })
-                .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
-                .map(|(index, _)| index);
-            let expired = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.status == 1 && row.lease_until_ms <= now_ms)
-                .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
-                .map(|(index, _)| index);
-            let pick = match (due, expired) {
-                (None, None) => break,
-                (Some(due), None) => due,
-                (None, Some(lease)) => lease,
-                (Some(due), Some(lease)) => {
-                    let due_key = (self.rows[due].created_at_ms, self.rows[due].seq_id);
-                    let lease_key = (self.rows[lease].created_at_ms, self.rows[lease].seq_id);
-                    if due_key <= lease_key { due } else { lease }
-                }
-            };
-            let head = self
-                .rows
-                .iter()
-                .filter(|row| row.status == 0 && row.claimable && row.next_retry_at_ms <= now_ms)
-                .map(|row| (row.created_at_ms, row.seq_id))
-                .min();
-            let unready = (self.rows[pick].created_at_ms, self.rows[pick].seq_id);
-            if head.is_some_and(|head| head <= unready) {
-                break;
+            if row.status == 0 && !row.claimable && row.next_retry_at_ms <= now_ms {
+                row.claimable = true;
             }
-            if self.rows[pick].status == 1 {
-                self.rows[pick].status = 0;
-                self.rows[pick].lease_until_ms = 0;
+            if row.status == 1 && row.lease_until_ms <= now_ms {
+                row.status = 0;
+                row.lease_until_ms = 0;
+                row.claimable = row.next_retry_at_ms <= now_ms;
             }
-            self.rows[pick].claimable = self.rows[pick].next_retry_at_ms <= now_ms;
-            writes += 1;
         }
     }
 }
@@ -224,25 +182,6 @@ impl StorageTx for MemOutbox {
         row.lease_until_ms = 0;
         row.failed_at_ms = fail.failed_at_ms;
         Ok(LeaseWrite::Applied)
-    }
-
-    fn rearm_outbox(&mut self, seq_id: u64, now_ms: u64, leased: bool) -> Result<(), StorageError> {
-        let row = self
-            .rows
-            .iter_mut()
-            .find(|row| row.seq_id == seq_id)
-            .ok_or(StorageError::Constraint)?;
-        if leased {
-            row.status = 1;
-            row.claimable = false;
-            row.lease_until_ms = now_ms;
-        } else {
-            row.status = 0;
-            row.claimable = false;
-            row.lease_until_ms = 0;
-            row.next_retry_at_ms = now_ms;
-        }
-        Ok(())
     }
 
     fn prune_outbox_dead_letter(

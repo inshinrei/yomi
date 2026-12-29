@@ -3,11 +3,9 @@ use std::path::Path;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_outbox::{OutboxEntryMeta, OutboxWorker};
 use yomi_storage::{
-    BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_CLAIM_HEAD_SQL, OUTBOX_DEMOTE_PLAN_SQL,
-    OUTBOX_DEMOTE_SQL, OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_DUE_SAMPLE_SQL,
-    OUTBOX_EXPIRED_SAMPLE_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL, OUTBOX_LEASED_HEAD_PLAN_SQL,
-    OUTBOX_LEASED_WALK_SQL, OUTBOX_PROMOTE_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL,
-    OUTBOX_UNREADY_HEAD_PLAN_SQL, OUTBOX_UNREADY_WALK_SQL, OUTBOX_WAITING_SQL, OutboxInsert,
+    BlobPort, EvictionClass, ID_MIGRATIONS, IdRow, OUTBOX_DEMOTE_PLAN_SQL, OUTBOX_DEMOTE_SQL,
+    OUTBOX_DUE_LEASE_PLAN_SQL, OUTBOX_DUE_RETRY_PLAN_SQL, OUTBOX_FAILED_SQL, OUTBOX_LEASE_SQL,
+    OUTBOX_PROMOTE_SQL, OUTBOX_READY_SQL, OUTBOX_RECOVER_SQL, OUTBOX_WAITING_SQL, OutboxInsert,
     RemoteShape, SCHEMA_VERSION, StorageError, StoragePort,
 };
 
@@ -185,26 +183,13 @@ fn ready_waiting_and_failed_plans_use_partial_indexes() {
     assert!(lease.contains("SEARCH"), "{lease}");
     assert!(lease.contains("outbox_due_lease"), "{lease}");
     assert!(!lease.contains("TEMP B-TREE"), "{lease}");
-    let unready = explain_plan(&store, OUTBOX_UNREADY_HEAD_PLAN_SQL);
-    assert!(unready.contains("SEARCH"), "{unready}");
-    assert!(unready.contains("outbox_unready"), "{unready}");
-    assert!(!unready.contains("TEMP B-TREE"), "{unready}");
-    let leased = explain_plan(&store, OUTBOX_LEASED_HEAD_PLAN_SQL);
-    assert!(leased.contains("SEARCH"), "{leased}");
-    assert!(leased.contains("outbox_leased_order"), "{leased}");
-    assert!(!leased.contains("TEMP B-TREE"), "{leased}");
     let demote = explain_plan(&store, OUTBOX_DEMOTE_PLAN_SQL);
     assert!(demote.contains("SEARCH"), "{demote}");
     for sql in [
-        OUTBOX_UNREADY_WALK_SQL,
-        OUTBOX_DUE_SAMPLE_SQL,
-        OUTBOX_LEASED_WALK_SQL,
-        OUTBOX_EXPIRED_SAMPLE_SQL,
         OUTBOX_PROMOTE_SQL,
         OUTBOX_RECOVER_SQL,
         OUTBOX_LEASE_SQL,
         OUTBOX_DEMOTE_SQL,
-        OUTBOX_CLAIM_HEAD_SQL,
     ] {
         let plan = explain(&store, sql);
         assert!(plan.contains("SEARCH"), "{sql}\n{plan}");
@@ -303,8 +288,8 @@ fn late_expired_lease_behind_unexpired_prefix_is_claimed() {
 }
 
 #[test]
-fn due_index_fallback_can_miss_an_older_late_retry() {
-    let path = scratch("outbox-fallback-order");
+fn older_due_row_wins_over_newer_early_retries() {
+    let path = scratch("outbox-strict-order");
     let mut store = migrated(&path);
     insert_rows(&mut store, 111);
     let conn = store.connection().unwrap();
@@ -319,8 +304,7 @@ fn due_index_fallback_can_miss_an_older_late_retry() {
         .write_tx(|tx| worker.claim_next(tx, 50, true))
         .unwrap()
         .unwrap();
-    assert_eq!(claimed.0.seq_id(), 42);
-    assert_ne!(claimed.0.seq_id(), 41);
+    assert_eq!(claimed.0.seq_id(), 41);
 }
 
 #[test]

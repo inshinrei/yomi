@@ -308,6 +308,89 @@ fn sqlite_dead_letter_never_exceeds_two_hundred() {
 }
 
 #[test]
+fn sqlite_starvation_sequence_still_claims_the_older_due_row() {
+    let path = scratch("starve");
+    let mut store = open_migrated(&path);
+    let mut worker = OutboxWorker::with_defaults();
+    let mut n = 0;
+    while n < 111 {
+        enqueue_raw(&mut store, n, n);
+        n += 1;
+    }
+    let mut seq = 1;
+    while seq <= 40 {
+        let (id, lease_gen) = claim(&mut store, &mut worker, 111, true).unwrap();
+        assert_eq!(id, seq);
+        fail(
+            &mut store,
+            &mut worker,
+            id,
+            lease_gen,
+            true,
+            true,
+            Some(1_000_000),
+            111,
+            0,
+        );
+        seq += 1;
+    }
+    let (older, older_gen) = claim(&mut store, &mut worker, 111, true).unwrap();
+    assert_eq!(older, 41);
+    fail(
+        &mut store,
+        &mut worker,
+        older,
+        older_gen,
+        true,
+        true,
+        Some(50),
+        111,
+        0,
+    );
+    let mut newer = 42;
+    while newer <= 111 {
+        let (id, lease_gen) = claim(&mut store, &mut worker, 111, true).unwrap();
+        assert_eq!(id, newer);
+        fail(
+            &mut store,
+            &mut worker,
+            id,
+            lease_gen,
+            true,
+            true,
+            Some(1),
+            111,
+            0,
+        );
+        newer += 1;
+    }
+    let mut now = 1_200;
+    let mut saw_older = false;
+    for _ in 0..200 {
+        let Some((id, lease_gen)) = claim(&mut store, &mut worker, now, true) else {
+            break;
+        };
+        if id == 41 {
+            saw_older = true;
+            break;
+        }
+        fail(
+            &mut store,
+            &mut worker,
+            id,
+            lease_gen,
+            true,
+            true,
+            Some(1),
+            now,
+            0,
+        );
+        now += 1_000;
+    }
+    assert!(saw_older);
+}
+
+#[test]
 fn sqlite_claim_order_is_created_at_then_seq() {
     let path = scratch("order");
     let mut store = open_migrated(&path);

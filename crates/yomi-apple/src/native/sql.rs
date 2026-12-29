@@ -12,27 +12,6 @@ use super::rows::{DomainRead, DomainWrite};
 
 pub(crate) use yomi_storage::{SELECT_BY_LOCAL, SELECT_BY_REMOTE};
 
-fn rearm_row(
-    conn: &Connection,
-    seq_id: u64,
-    now_ms: u64,
-    leased: bool,
-) -> Result<(), StorageError> {
-    let sql = if leased {
-        "UPDATE outbox SET status = 1, claimable = 0, lease_until_ms = ?2 WHERE seq_id = ?1"
-    } else {
-        "UPDATE outbox SET status = 0, claimable = 0, lease_until_ms = 0, next_retry_at_ms = ?2 WHERE seq_id = ?1"
-    };
-    let changed = conn
-        .execute(sql, params![put_u64(seq_id), put_u64(now_ms)])
-        .map_err(map_err)?;
-    if changed == 1 {
-        Ok(())
-    } else {
-        Err(StorageError::Constraint)
-    }
-}
-
 pub(crate) fn map_err(err: rusqlite::Error) -> StorageError {
     match err {
         rusqlite::Error::SqliteFailure(code, _) => map_code(code.extended_code.get()),
@@ -326,9 +305,5 @@ impl StorageTx for Writer<'_> {
         max_rows: usize,
     ) -> Result<usize, StorageError> {
         self.outbox_ops()?.prune(now_ms, max_age_ms, max_rows)
-    }
-
-    fn rearm_outbox(&mut self, seq_id: u64, now_ms: u64, leased: bool) -> Result<(), StorageError> {
-        rearm_row(self.conn, seq_id, now_ms, leased)
     }
 }

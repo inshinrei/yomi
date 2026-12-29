@@ -42,7 +42,6 @@ pub trait StorageTx: IdWrite {
         max_age_ms: u64,
         max_rows: usize,
     ) -> Result<usize, StorageError>;
-    fn rearm_outbox(&mut self, seq_id: u64, now_ms: u64, leased: bool) -> Result<(), StorageError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

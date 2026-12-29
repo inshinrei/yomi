@@ -278,6 +278,74 @@ mod tests {
     }
 
     #[test]
+    fn starvation_sequence_still_claims_the_older_due_row() {
+        let mut store = MemOutbox::default();
+        let mut worker = OutboxWorker::with_defaults();
+        let mut seq = 0;
+        while seq < 111 {
+            enqueue_raw(&mut store, seq, seq);
+            seq += 1;
+        }
+        let mut n = 1;
+        while n <= 40 {
+            let (_, lease_gen) = claim(&mut worker, &mut store, 111);
+            worker
+                .record_failure(
+                    &mut store,
+                    n,
+                    lease_gen,
+                    true,
+                    true,
+                    Some(1_000_000),
+                    111,
+                    0,
+                )
+                .unwrap();
+            n += 1;
+        }
+        let (_, older_gen) = claim(&mut worker, &mut store, 111);
+        worker
+            .record_failure(&mut store, 41, older_gen, true, true, Some(50), 111, 0)
+            .unwrap();
+        let mut newer = 42;
+        while newer <= 111 {
+            let (_, lease_gen) = claim(&mut worker, &mut store, 111);
+            worker
+                .record_failure(&mut store, newer, lease_gen, true, true, Some(1), 111, 0)
+                .unwrap();
+            newer += 1;
+        }
+        let mut saw_older = false;
+        let mut claim_n = 0;
+        let mut now = 1_200;
+        while claim_n < 200 {
+            let Some((meta, _, lease_gen)) = worker.claim_next(&mut store, now, true).unwrap()
+            else {
+                break;
+            };
+            if meta.seq_id() == 41 {
+                saw_older = true;
+                break;
+            }
+            worker
+                .record_failure(
+                    &mut store,
+                    meta.seq_id(),
+                    lease_gen,
+                    true,
+                    true,
+                    Some(1),
+                    now,
+                    0,
+                )
+                .unwrap();
+            now += 1_000;
+            claim_n += 1;
+        }
+        assert!(saw_older);
+    }
+
+    #[test]
     fn older_due_row_beyond_the_reconcile_batch_still_wins() {
         let mut store = MemOutbox::default();
         let mut worker = OutboxWorker::with_defaults();
