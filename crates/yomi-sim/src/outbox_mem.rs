@@ -210,9 +210,6 @@ impl yomi_storage::IdWrite for MemOutbox {
     ) -> Result<(), StorageError> {
         for row in &mut self.rows {
             let keep = yomi_storage::keeps_req_id(row.lease_gen, row.attempts, row.status);
-            if !keep && row.target_kind == kind && row.target_local == dropped {
-                row.target_local = winner;
-            }
             if row.status == 2
                 && row.waiting_kind == Some(kind)
                 && row.waiting_local == Some(dropped)
@@ -222,10 +219,16 @@ impl yomi_storage::IdWrite for MemOutbox {
             if yomi_storage::holds_claim_bytes(row.status) {
                 continue;
             }
-            if let yomi_storage::PayloadRewrite::Bytes(next) =
-                yomi_storage::rewrite_payload(&row.payload, kind, dropped, winner, keep)?
-            {
-                row.payload = next;
+            match yomi_storage::rewrite_payload(&row.payload, kind, dropped, winner, keep)? {
+                yomi_storage::PayloadRewrite::Pin => {}
+                rewrite => {
+                    if !keep && row.target_kind == kind && row.target_local == dropped {
+                        row.target_local = winner;
+                    }
+                    if let yomi_storage::PayloadRewrite::Bytes(next) = rewrite {
+                        row.payload = next;
+                    }
+                }
             }
         }
         Ok(())

@@ -23,13 +23,15 @@ impl CodecBoundary for AckCodec {
         Ok(())
     }
 
-    fn decode_inbound(
+    fn decode_inbound<D: yomi_id::IdDecode>(
         cap: &CodecCap,
-        ids: &mut IdMap,
+        ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
         let id = i64::from_le_bytes(raw.try_into().map_err(|_| CodecError::Decode)?);
-        let _ = ids.resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(id));
+        let _ = ids
+            .resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(id))
+            .map_err(|_| CodecError::Decode)?;
         Ok(())
     }
 

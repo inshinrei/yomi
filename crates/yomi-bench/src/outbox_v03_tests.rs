@@ -74,6 +74,14 @@ fn collapse_keeps_payload_that_would_exceed_the_cap() {
         .expect("collapse must keep the original payload");
     let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
     assert_eq!(row.payload, payload.as_bytes());
+    let (op, target, keys) = LocalPayload::decode(&row.payload).unwrap();
+    let stored = LocalPayload::encode(op, target, &keys).unwrap();
+    OutboxWorker::check_enqueue(
+        key(EntityKind(row.target_kind), row.target_local),
+        row.op_kind,
+        &stored,
+    )
+    .expect("pinned collapse row must stay enqueue-valid");
     assert_eq!(
         store
             .read_tx(|rx| rx.alias_winner(CHAT.0, dropped.raw()))
@@ -103,6 +111,15 @@ fn enqueue_keeps_payload_that_would_exceed_the_cap() {
         .expect("enqueue must keep bytes that would exceed the cap");
     let row = store.read_tx(|rx| rx.outbox_row(seq)).unwrap().unwrap();
     assert_eq!(row.payload, payload.as_bytes());
+    assert_eq!(row.target_local, 1);
+    let (op, target, keys) = LocalPayload::decode(&row.payload).unwrap();
+    let stored = LocalPayload::encode(op, target, &keys).unwrap();
+    OutboxWorker::check_enqueue(
+        key(EntityKind(row.target_kind), row.target_local),
+        row.op_kind,
+        &stored,
+    )
+    .expect("pinned enqueue row must stay enqueue-valid");
     assert_eq!(
         store
             .read_tx(|rx| rx.alias_winner(CHAT.0, dropped.raw()))
@@ -189,16 +206,22 @@ fn cold_decode_reuses_a_remote_already_on_disk() {
     bind(&mut store, &mut worker, &mut warm, CHAT, holder, 70, false).unwrap();
     let mut cold = yomi_outbox::open_edge(&store).unwrap();
     let raw = 70i64.to_le_bytes();
-    yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
-        body.decode::<ChatCodec>(&raw)?;
-        Ok(())
+    let payload = yomi_outbox::edge_commit(&mut store, &mut worker, &mut cold, 12, |body| {
+        body.decode::<ChatCodec>(&raw)
     })
     .expect("cold decode of a persisted remote");
+    assert_eq!(payload.target().local_raw, holder.raw());
     assert!(
         store
             .read_tx(|rx| rx.id_by_local(CHAT.0, holder.raw()))
             .unwrap()
             .is_some()
+    );
+    assert!(
+        store
+            .read_tx(|rx| rx.id_by_local(CHAT.0, holder.raw() + 1))
+            .unwrap()
+            .is_none()
     );
 }
 

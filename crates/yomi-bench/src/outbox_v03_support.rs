@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use yomi_apple::NativeStore;
 use yomi_id::{
     CodecBoundary, CodecCap, CodecError, EncodeWait, EntityKey, EntityKind, IdEdge, IdMap, LocalId,
@@ -34,14 +36,20 @@ impl CodecBoundary for ChatCodec {
         Ok(payload.as_bytes().to_vec())
     }
 
-    fn decode_inbound(
+    fn decode_inbound<D: yomi_id::IdDecode>(
         cap: &CodecCap,
-        ids: &mut IdMap,
+        ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
         let remote = i64::from_le_bytes(raw.try_into().map_err(|_| CodecError::Decode)?);
-        let _ = ids.resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(remote));
-        LocalPayload::encode(1, key(CHAT, 1), &[])
+        let local = match ids
+            .resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(remote))
+            .map_err(|_| CodecError::Decode)?
+        {
+            yomi_id::BindOutcome::Existing(local) | yomi_id::BindOutcome::Minted(local) => local,
+            yomi_id::BindOutcome::Collapsed { winner, .. } => winner,
+        };
+        LocalPayload::encode(1, key(CHAT, local.raw()), &[])
     }
 
     fn remote_from_ack<T>(cap: &CodecCap, ack: &[u8]) -> Result<yomi_id::RemoteId<T>, CodecError> {

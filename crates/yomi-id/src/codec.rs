@@ -21,9 +21,9 @@ pub trait CodecBoundary {
         payload: &Self::DomainPayload,
     ) -> Result<Self::WireBytes, EncodeWait>;
 
-    fn decode_inbound(
+    fn decode_inbound<D: crate::IdDecode>(
         cap: &CodecCap,
-        ids: &mut IdMap,
+        ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError>;
 
@@ -48,13 +48,15 @@ impl CodecBoundary for IntAckCodec {
         Ok(())
     }
 
-    fn decode_inbound(
+    fn decode_inbound<D: crate::IdDecode>(
         cap: &CodecCap,
-        ids: &mut IdMap,
+        ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
         let id = i64::from_le_bytes(raw.try_into().map_err(|_| CodecError::Decode)?);
-        let _ = ids.resolve_or_mint(cap, crate::EntityKind(1), cap.remote_i64::<()>(id));
+        let _ = ids
+            .resolve_or_mint(cap, crate::EntityKind(1), cap.remote_i64::<()>(id))
+            .map_err(|_| CodecError::Decode)?;
         Ok(())
     }
 
@@ -86,9 +88,9 @@ mod tests {
             }))
         }
 
-        fn decode_inbound(
+        fn decode_inbound<D: crate::IdDecode>(
             _cap: &CodecCap,
-            _ids: &mut IdMap,
+            _ids: &mut D,
             _raw: &[u8],
         ) -> Result<Self::DomainPayload, CodecError> {
             Ok(())

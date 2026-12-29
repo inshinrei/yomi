@@ -112,13 +112,13 @@ impl OutboxWorker {
         for key in canon {
             next.push(canonical_key(tx, key)?);
         }
-        let bytes = match Payload::encode(op_kind, canon_target, &next) {
-            Ok(rewritten) => rewritten.as_bytes().to_vec(),
-            Err(_) => payload.as_bytes().to_vec(),
+        let (store_target, bytes) = match Payload::encode(op_kind, canon_target, &next) {
+            Ok(rewritten) => (canon_target, rewritten.as_bytes().to_vec()),
+            Err(_) => (target, payload.as_bytes().to_vec()),
         };
         tx.insert_outbox(&OutboxInsert {
-            target_kind: canon_target.kind.0,
-            target_local: canon_target.local_raw,
+            target_kind: store_target.kind.0,
+            target_local: store_target.local_raw,
             op_kind,
             payload: &bytes,
             now_ms,

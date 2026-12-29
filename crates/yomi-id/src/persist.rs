@@ -26,6 +26,29 @@ pub trait HighWater {
     fn high_water(&mut self) -> Result<u64, PersistError>;
 }
 
+/// Map operations a codec may call while decoding. Disk-backed views load
+/// stored holders before `IdMap` decides.
+pub trait IdDecode {
+    fn resolve_or_mint<T: Copy>(
+        &mut self,
+        cap: &crate::CodecCap,
+        kind: crate::EntityKind,
+        remote: crate::RemoteId<T>,
+    ) -> Result<crate::BindOutcome<T>, PersistError>;
+
+    fn bind_or_collapse<T, F>(
+        &mut self,
+        cap: &crate::CodecCap,
+        kind: crate::EntityKind,
+        optimistic: crate::LocalId<T>,
+        remote: crate::RemoteId<T>,
+        prefer_visible: F,
+    ) -> Result<crate::BindOutcome<T>, PersistError>
+    where
+        T: Copy,
+        F: Fn(crate::LocalId<T>, crate::LocalId<T>) -> crate::LocalId<T>;
+}
+
 /// Narrow identity persistence. `yomi-storage` implements this for a transaction.
 pub trait IdPersist: HighWater {
     fn id_by_local(&mut self, kind: u16, local: u64) -> Result<Option<RemoteCols>, PersistError>;

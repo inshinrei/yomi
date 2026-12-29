@@ -25,17 +25,28 @@ pub(crate) fn persist_collapse(
     dropped: u64,
     winner: u64,
 ) -> Result<usize, PersistError> {
+    let mut woke = apply_collapse(edge, tx, kind, dropped, winner)?;
+    woke += retarget_children(edge, tx, kind, dropped, winner)?;
+    tx.evict_alias()?;
+    Ok(woke)
+}
+
+fn apply_collapse(
+    edge: &mut IdEdge,
+    tx: &mut dyn EdgeTx,
+    kind: u16,
+    dropped: u64,
+    winner: u64,
+) -> Result<usize, PersistError> {
     let _ = tx.delete_id(kind, dropped)?;
     tx.insert_alias(kind, dropped, winner)?;
     tx.retarget_alias(kind, dropped, winner)?;
     tx.rewrite_outbox_local(kind, dropped, winner)?;
-    let mut woke = retarget_children(edge, tx, kind, dropped, winner)?;
-    woke += persist_bound(edge, tx, EntityKind(kind), winner)?;
+    let mut woke = persist_bound(edge, tx, EntityKind(kind), winner)?;
     woke += tx.wake(EntityKey {
         kind: EntityKind(kind),
         local_raw: dropped,
     })?;
-    tx.evict_alias()?;
     Ok(woke)
 }
 
@@ -126,7 +137,7 @@ pub(crate) fn hydrate_local(
     Ok(true)
 }
 
-fn canonical_parent(
+pub(crate) fn canonical_parent(
     edge: &mut IdEdge,
     tx: &mut dyn IdPersist,
     parent_kind: u16,
@@ -183,7 +194,7 @@ fn retarget_children(
             if let Some(holder) = tx.id_by_remote(kind, &next)?
                 && holder != local
             {
-                woke += persist_collapse(edge, tx, kind, local, holder)?;
+                woke += apply_collapse(edge, tx, kind, local, holder)?;
                 queue.push((kind, local, holder));
                 continue;
             }

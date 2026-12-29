@@ -12,9 +12,9 @@ impl yomi_id::CodecBoundary for ProbeCodec {
         Ok(())
     }
 
-    fn decode_inbound(
+    fn decode_inbound<D: yomi_id::IdDecode>(
         _cap: &yomi_id::CodecCap,
-        _ids: &mut yomi_id::IdMap,
+        _ids: &mut D,
         _raw: &[u8],
     ) -> Result<Self::DomainPayload, yomi_id::CodecError> {
         Ok(())

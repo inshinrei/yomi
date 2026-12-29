@@ -130,23 +130,6 @@ impl IdMap {
         self.next_local
     }
 
-    pub(crate) fn each_bound(&self, mut visit: impl FnMut(u16, u64, &crate::remote::RemoteRaw)) {
-        for slot in &self.slots {
-            if slot.live {
-                visit(slot.kind, slot.local, &slot.remote);
-            }
-        }
-        for cold in &self.cold {
-            visit(cold.kind, cold.local, &cold.remote);
-        }
-    }
-
-    pub(crate) fn each_alias(&self, mut visit: impl FnMut(u16, u64, u64)) {
-        for alias in &self.ring {
-            visit(alias.kind, alias.dropped, alias.winner);
-        }
-    }
-
     /// Raise the issued high-water so persisted locals are not reissued.
     pub fn restore_high_water(&mut self, _cap: &CodecCap, high: u64) {
         if high >= self.next_local {
@@ -305,12 +288,6 @@ impl IdMap {
         self.slots[index as usize]
             .visited
             .store(true, Ordering::Relaxed);
-    }
-
-    pub(crate) fn drop_pair(&mut self, kind: u16, local: u64) {
-        if let Some(index) = self.find_local(kind, local) {
-            self.detach(index);
-        }
     }
 
     pub(crate) fn rebind(&mut self, kind: u16, local: u64, remote: RemoteRaw) {

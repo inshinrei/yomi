@@ -69,3 +69,36 @@ impl IdMap {
         self.issued(local)
     }
 }
+
+impl crate::IdDecode for IdMap {
+    fn resolve_or_mint<T: Copy>(
+        &mut self,
+        cap: &CodecCap,
+        kind: EntityKind,
+        remote: RemoteId<T>,
+    ) -> Result<crate::BindOutcome<T>, crate::PersistError> {
+        Ok(IdMap::resolve_or_mint(self, cap, kind, remote))
+    }
+
+    fn bind_or_collapse<T, F>(
+        &mut self,
+        cap: &CodecCap,
+        kind: EntityKind,
+        optimistic: LocalId<T>,
+        remote: RemoteId<T>,
+        prefer_visible: F,
+    ) -> Result<crate::BindOutcome<T>, crate::PersistError>
+    where
+        T: Copy,
+        F: Fn(LocalId<T>, LocalId<T>) -> LocalId<T>,
+    {
+        Ok(IdMap::bind_or_collapse(
+            self,
+            cap,
+            kind,
+            optimistic,
+            remote,
+            prefer_visible,
+        ))
+    }
+}

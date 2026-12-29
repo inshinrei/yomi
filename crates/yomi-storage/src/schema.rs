@@ -236,15 +236,14 @@ pub const SCOPED_CHILDREN_SQL: &str = "\
 SELECT kind, local, remote_int FROM id_map
 WHERE shape = 3 AND parent_kind = ?1 AND parent_local = ?2";
 
-/// Never-claimed rows may change `target_local`. Claimed rows keep reqId.
-pub const REWRITE_TARGET_SQL: &str = "\
-UPDATE outbox SET target_local = ?3
-WHERE target_kind = ?1 AND target_local = ?2
-AND lease_gen = 0 AND attempts = 0 AND status IN (0, 2)";
-
 pub const REWRITE_WAITING_SQL: &str = "\
 UPDATE outbox SET waiting_local = ?3
 WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2";
+
+/// Never-claimed rows may change `target_local`. Claimed rows keep reqId.
+pub const REWRITE_ROW_TARGET_SQL: &str = "\
+UPDATE outbox SET target_local = ?2
+WHERE seq_id = ?1 AND lease_gen = 0 AND attempts = 0 AND status IN (0, 2)";
 
 pub const LIVE_OUTBOX_SQL: &str = "\
 SELECT seq_id, payload, target_kind, target_local, lease_gen, attempts, status

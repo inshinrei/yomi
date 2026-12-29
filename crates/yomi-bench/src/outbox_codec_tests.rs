@@ -31,9 +31,9 @@ impl CodecBoundary for ChatCodec {
         Ok(payload.as_bytes().to_vec())
     }
 
-    fn decode_inbound(
+    fn decode_inbound<D: yomi_id::IdDecode>(
         _cap: &CodecCap,
-        _ids: &mut IdMap,
+        _ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
         let (op, target, keys) = LocalPayload::decode(raw)?;

@@ -11,10 +11,6 @@ pub(crate) fn rewrite_live(
     dropped: u64,
     winner: u64,
 ) -> Result<(), StorageError> {
-    conn.prepare_cached(yomi_storage::REWRITE_TARGET_SQL)
-        .map_err(map_err)?
-        .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
-        .map_err(map_err)?;
     conn.prepare_cached(yomi_storage::REWRITE_WAITING_SQL)
         .map_err(map_err)?
         .execute(params![i64::from(kind), put_u64(dropped), put_u64(winner)])
@@ -24,9 +20,12 @@ pub(crate) fn rewrite_live(
         .map_err(map_err)?;
     let mut rows = stmt.query([]).map_err(map_err)?;
     let mut updates = Vec::new();
+    let mut targets = Vec::new();
     while let Some(row) = rows.next().map_err(map_err)? {
         let seq: i64 = row.get(0).map_err(map_row_err)?;
         let payload = blob(row, 1)?;
+        let target_kind = yomi_storage::take_u16(row.get::<_, i64>(2).map_err(map_row_err)?)?;
+        let target_local = yomi_storage::take_u64(row.get::<_, i64>(3).map_err(map_row_err)?);
         let lease_gen = yomi_storage::take_u64(row.get::<_, i64>(4).map_err(map_row_err)?);
         let attempts = yomi_storage::take_u8(row.get::<_, i64>(5).map_err(map_row_err)?)?;
         let status = yomi_storage::take_u8(row.get::<_, i64>(6).map_err(map_row_err)?)?;
@@ -34,14 +33,26 @@ pub(crate) fn rewrite_live(
             continue;
         }
         let keep = yomi_storage::keeps_req_id(lease_gen, attempts, status);
-        if let PayloadRewrite::Bytes(next) =
-            yomi_storage::rewrite_payload(payload, kind, dropped, winner, keep)?
-        {
-            updates.push((seq, next));
+        match yomi_storage::rewrite_payload(payload, kind, dropped, winner, keep)? {
+            PayloadRewrite::Pin => {}
+            rewrite => {
+                if !keep && target_kind == kind && target_local == dropped {
+                    targets.push(seq);
+                }
+                if let PayloadRewrite::Bytes(next) = rewrite {
+                    updates.push((seq, next));
+                }
+            }
         }
     }
     drop(rows);
     drop(stmt);
+    for seq in targets {
+        conn.prepare_cached(yomi_storage::REWRITE_ROW_TARGET_SQL)
+            .map_err(map_err)?
+            .execute(params![seq, put_u64(winner)])
+            .map_err(map_err)?;
+    }
     for (seq, payload) in updates {
         conn.prepare_cached(yomi_storage::WRITE_PAYLOAD_SQL)
             .map_err(map_err)?

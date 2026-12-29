@@ -174,6 +174,12 @@ fn hydrate_io_error_propagates_and_leaves_the_lease() {
     });
     assert_eq!(err, Err(StorageError::Io));
 
+    let decode_err = yomi_outbox::edge_commit(&mut failing, &mut worker, &mut cold, 13, |body| {
+        body.decode::<ChatCodec>(&70i64.to_le_bytes())?;
+        Ok(())
+    });
+    assert_eq!(decode_err, Err(StorageError::Io));
+
     let after = store.read_tx(|rx| rx.outbox_state(seq)).unwrap().unwrap();
     assert_eq!(after.status, 1);
     assert_eq!(after.attempts, 0);

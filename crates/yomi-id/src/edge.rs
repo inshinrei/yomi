@@ -117,18 +117,16 @@ impl IdEdge {
         tx: &mut dyn EdgeTx,
         raw: &[u8],
     ) -> Result<C::DomainPayload, PersistError> {
-        let mut before_pairs = alloc::vec::Vec::new();
-        self.ids.each_bound(|kind, local, remote| {
-            before_pairs.push((kind, local, remote.clone()));
-        });
-        let mut before_alias = alloc::vec::Vec::new();
-        self.ids.each_alias(|kind, dropped, winner| {
-            before_alias.push((kind, dropped, winner));
-        });
-        let payload =
-            C::decode_inbound(&self.cap, &mut self.ids, raw).map_err(|_| PersistError::Corrupt)?;
+        let cap = self.cap;
+        let mut view = crate::edge_live::DiskView::new(self, tx);
+        let decoded = C::decode_inbound(&cap, &mut view, raw);
+        if let Some(err) = view.take_error() {
+            return Err(err);
+        }
+        let payload = decoded.map_err(|_| PersistError::Corrupt)?;
+        let woke = view.persist()?;
         self.handed = self.handed.max(self.ids.next_local());
-        crate::edge_live::persist_delta(self, tx, &before_pairs, &before_alias)?;
+        self.woke = self.woke.saturating_add(woke);
         Ok(payload)
     }
 

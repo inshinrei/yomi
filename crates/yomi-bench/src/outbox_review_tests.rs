@@ -35,9 +35,9 @@ impl CodecBoundary for StuckCodec {
         Err(EncodeWait::PendingRemote(keys[0]))
     }
 
-    fn decode_inbound(
+    fn decode_inbound<D: yomi_id::IdDecode>(
         _cap: &CodecCap,
-        _ids: &mut IdMap,
+        _ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
         let (op, target, keys) = LocalPayload::decode(raw)?;
@@ -67,17 +67,21 @@ impl CodecBoundary for BindOnDecode {
         Ok(payload.as_bytes().to_vec())
     }
 
-    fn decode_inbound(
+    fn decode_inbound<D: yomi_id::IdDecode>(
         cap: &CodecCap,
-        ids: &mut IdMap,
+        ids: &mut D,
         raw: &[u8],
     ) -> Result<Self::DomainPayload, CodecError> {
         if raw.len() == 8 {
             let remote = i64::from_le_bytes(raw.try_into().unwrap());
-            let _ = ids.resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(remote));
+            let _ = ids
+                .resolve_or_mint(cap, CHAT, cap.remote_i64::<()>(remote))
+                .map_err(|_| CodecError::Decode)?;
         } else {
             let local = LocalId::<()>::from_raw(1);
-            let _ = ids.bind_or_collapse(cap, CHAT, local, cap.remote_i64(44), |id, _| id);
+            let _ = ids
+                .bind_or_collapse(cap, CHAT, local, cap.remote_i64(44), |id, _| id)
+                .map_err(|_| CodecError::Decode)?;
         }
         LocalPayload::encode(1, key(CHAT, 1), &[])
     }
