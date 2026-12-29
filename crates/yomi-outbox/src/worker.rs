@@ -130,8 +130,23 @@ impl OutboxWorker {
         if state.status != OutboxStatus::Leased as u8 || state.lease_gen != lease_gen {
             return Ok(LeaseOutcome::Stale);
         }
-        let bound = tx.id_by_local(dep.kind.0, dep.local_raw)?.is_some();
-        let park = park_decision(seq_id, lease_gen, dep, bound, now_ms);
+        let mut local = dep.local_raw;
+        let mut hops = 0u8;
+        while hops < 32 {
+            let Some(winner) = tx.alias_winner(dep.kind.0, local)? else {
+                break;
+            };
+            local = winner;
+            hops = hops.saturating_add(1);
+        }
+        let canonical = EntityKey {
+            kind: dep.kind,
+            local_raw: local,
+        };
+        let bound = tx
+            .id_by_local(canonical.kind.0, canonical.local_raw)?
+            .is_some();
+        let park = park_decision(seq_id, lease_gen, canonical, bound, now_ms);
         match tx.park_outbox(&park)? {
             LeaseWrite::Stale => Ok(LeaseOutcome::Stale),
             LeaseWrite::Applied => {

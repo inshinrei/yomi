@@ -142,7 +142,11 @@ async fn outbox_line() -> Result<(), String> {
         kind: yomi_id::EntityKind(1),
         local_raw: 9,
     };
-    let payload = yomi_id::LocalPayload::encode(1, target, &[])
+    let dep = yomi_id::EntityKey {
+        kind: yomi_id::EntityKind(1),
+        local_raw: 8,
+    };
+    let payload = yomi_id::LocalPayload::encode(1, target, &[dep])
         .map_err(|_| "fail outbox payload".to_string())?;
     let seq = store
         .write_tx(|tx| {
@@ -156,7 +160,6 @@ async fn outbox_line() -> Result<(), String> {
     let row = store
         .read_tx(|rx| rx.outbox_row(seq))
         .map_err(|err| format!("fail outbox row {err:?}"))?;
-    let _ = store.quiesce(5_000);
     if entity.as_deref() != Some(&b"optimistic"[..]) {
         return Err("fail outbox entity".to_string());
     }
@@ -165,31 +168,49 @@ async fn outbox_line() -> Result<(), String> {
         _ => return Err("fail outbox row missing".to_string()),
     }
     let mut worker = yomi_outbox::OutboxWorker::with_defaults();
+    let cap = yomi_id::CodecCap::new();
+    let mut ids = yomi_id::IdMap::new();
+    ids.restore_high_water(&cap, 9);
     store
         .write_tx(|tx| {
             let claimed = worker
                 .claim_next(tx, 11, true)?
                 .ok_or(yomi_storage::StorageError::Constraint)?;
-            worker.park_waiting_remote(tx, seq, claimed.2, target, 11)?;
-            tx.insert_id(&yomi_storage::IdRow {
-                kind: 1,
-                local: 9,
-                shape: yomi_storage::RemoteShape::Int64,
-                parent_kind: 0,
-                parent_local: 0,
-                remote_int: 90,
-                remote_text: String::new(),
-            })?;
-            worker.on_remote_bound(tx, target, 12)?;
-            let woken = tx
-                .outbox_state(seq)?
-                .ok_or(yomi_storage::StorageError::Constraint)?;
-            if woken.status != 0 || !woken.claimable || woken.attempts != 0 {
-                return Err(yomi_storage::StorageError::Constraint);
-            }
+            worker.park_waiting_remote(tx, seq, claimed.2, dep, 11)?;
             Ok(())
         })
         .map_err(|err| format!("fail outbox wait {err:?}"))?;
+    let parked = store
+        .read_tx(|rx| rx.outbox_state(seq))
+        .map_err(|err| format!("fail outbox parked {err:?}"))?
+        .ok_or_else(|| "fail outbox parked missing".to_string())?;
+    if parked.status != 2 || parked.waiting_local != Some(8) || parked.attempts != 0 {
+        return Err("fail outbox not waiting".to_string());
+    }
+    yomi_outbox::bind_and_persist(
+        &mut store,
+        &mut worker,
+        &mut yomi_outbox::IdCtx {
+            cap: &cap,
+            ids: &mut ids,
+        },
+        yomi_outbox::BindAsk {
+            kind: dep.kind,
+            optimistic: yomi_id::LocalId::<()>::from_raw(8),
+            remote: cap.remote_i64::<()>(80),
+            prefer_visible: |id, _| id,
+            now_ms: 12,
+        },
+    )
+    .map_err(|err| format!("fail outbox bind {err:?}"))?;
+    let woken = store
+        .read_tx(|rx| rx.outbox_state(seq))
+        .map_err(|err| format!("fail outbox woken {err:?}"))?
+        .ok_or_else(|| "fail outbox woken missing".to_string())?;
+    if woken.status != 0 || !woken.claimable || woken.attempts != 0 {
+        return Err("fail outbox wake".to_string());
+    }
+    let _ = store.quiesce(5_000);
     Ok(())
 }
 

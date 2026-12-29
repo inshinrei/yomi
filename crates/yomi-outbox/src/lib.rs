@@ -7,11 +7,12 @@ mod backoff;
 mod bind;
 mod encode;
 mod meta;
+mod wire;
 mod worker;
 
 pub use backoff::{RETRY_AFTER_CAP_MS, retry_delay_ms};
-pub use bind::{parts_from_row, persist_outcome, row_from_parts};
-pub use encode::{EncodeLease, reload_dep};
+pub use bind::{BindAsk, bind_and_persist, persist_outcome, resolve_and_persist};
+pub use encode::{EncodeLease, IdCtx};
 pub use meta::{OutboxEntryMeta, OutboxStatus, WaitingError};
 pub use worker::{LeaseOutcome, OutboxWorker, failure_decision, park_decision};
 pub use yomi_id::LocalPayload;

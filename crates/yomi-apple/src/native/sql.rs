@@ -2,9 +2,10 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    DELETE_ID_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite, LeaseWrite,
-    OutboxClaim, OutboxFail, OutboxInsert, OutboxPark, OutboxRow, OutboxState, RETARGET_ALIAS_SQL,
-    RemoteKey, SELECT_ALIAS_SQL, StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA, put_u64,
+    COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
+    IdRow, IdWrite, LeaseWrite, OLDEST_ALIAS_SQL, OutboxClaim, OutboxFail, OutboxInsert,
+    OutboxPark, OutboxRow, OutboxState, PRUNE_ALIAS_SQL, RETARGET_ALIAS_SQL, RemoteKey,
+    SELECT_ALIAS_SQL, StorageError, StorageTx, StoreRead, USER_VERSION_PRAGMA, put_u64,
     remote_shape, take_u64,
 };
 
@@ -168,6 +169,10 @@ impl IdRead for Reader<'_> {
     fn alias_winner(&self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
         fetch_alias(self.conn, kind, dropped)
     }
+
+    fn id_high_water(&self) -> Result<u64, StorageError> {
+        fetch_high_water(self.conn)
+    }
 }
 
 impl StoreRead for Reader<'_> {
@@ -290,6 +295,51 @@ impl IdWrite for Writer<'_> {
             .map_err(map_err)?;
         Ok(())
     }
+
+    fn id_high_water(&mut self) -> Result<u64, StorageError> {
+        fetch_high_water(self.conn)
+    }
+
+    fn prune_alias(&mut self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
+        let removed = self
+            .conn
+            .prepare_cached(PRUNE_ALIAS_SQL)
+            .map_err(map_err)?
+            .execute(params![i64::from(kind), put_u64(dropped)])
+            .map_err(map_err)?;
+        Ok(removed > 0)
+    }
+
+    fn alias_count(&mut self) -> Result<u64, StorageError> {
+        fetch_alias_count(self.conn)
+    }
+
+    fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
+        fetch_oldest_alias(self.conn)
+    }
+}
+
+fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
+    let found: Option<i64> = conn
+        .query_row(ID_HIGH_WATER_SQL, [], |row| row.get(0))
+        .map_err(map_row_err)?;
+    Ok(found.map(take_u64).unwrap_or(0))
+}
+
+fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
+    let found: i64 = conn
+        .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
+        .map_err(map_row_err)?;
+    Ok(take_u64(found))
+}
+
+fn fetch_oldest_alias(conn: &Connection) -> Result<Option<(u16, u64)>, StorageError> {
+    conn.query_row(OLDEST_ALIAS_SQL, [], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    })
+    .optional()
+    .map_err(map_row_err)
+    .map(|found| found.map(|(kind, dropped)| (u16::try_from(kind).unwrap_or(0), take_u64(dropped))))
 }
 
 fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {

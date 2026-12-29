@@ -162,6 +162,45 @@ impl yomi_storage::IdWrite for MemOutbox {
         }
         Ok(())
     }
+
+    fn id_high_water(&mut self) -> Result<u64, StorageError> {
+        Ok(mem_high_water(self))
+    }
+
+    fn prune_alias(&mut self, kind: u16, dropped: u64) -> Result<bool, StorageError> {
+        if self.rows.iter().any(|row| {
+            row.status == 2 && row.waiting_kind == Some(kind) && row.waiting_local == Some(dropped)
+        }) {
+            return Ok(false);
+        }
+        let before = self.aliases.len();
+        self.aliases
+            .retain(|alias| !(alias.0 == kind && alias.1 == dropped));
+        Ok(self.aliases.len() < before)
+    }
+
+    fn alias_count(&mut self) -> Result<u64, StorageError> {
+        Ok(u64::try_from(self.aliases.len()).unwrap_or(u64::MAX))
+    }
+
+    fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
+        Ok(self
+            .aliases
+            .iter()
+            .min_by_key(|alias| (alias.0, alias.1))
+            .map(|alias| (alias.0, alias.1)))
+    }
+}
+
+fn mem_high_water(store: &MemOutbox) -> u64 {
+    let mut high = 0u64;
+    for row in &store.ids {
+        high = high.max(row.local);
+    }
+    for alias in &store.aliases {
+        high = high.max(alias.1).max(alias.2);
+    }
+    high
 }
 
 impl StorageTx for MemOutbox {

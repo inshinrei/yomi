@@ -254,6 +254,24 @@ mod tests {
     }
 
     #[test]
+    fn park_resolves_a_persisted_alias_to_the_canonical_key() {
+        let mut store = MemOutbox::default();
+        let seq = enqueue_raw(&mut store, 1, 10);
+        let mut worker = OutboxWorker::with_defaults();
+        let (_, lease_gen) = claim(&mut worker, &mut store, 10);
+        store.insert_alias(CHAT, 3, 4).unwrap();
+        store.insert_id(&int_row(CHAT, 4, 40)).unwrap();
+        assert_eq!(
+            worker
+                .park_waiting_remote(&mut store, seq, lease_gen, key(CHAT, 3), 10)
+                .unwrap(),
+            LeaseOutcome::Applied
+        );
+        assert_eq!(store.status(seq), Some(0));
+        assert_eq!(store.waiting_on(seq), None);
+    }
+
+    #[test]
     fn bind_remote_is_the_production_wake_path() {
         let mut store = MemOutbox::default();
         let seq = enqueue_raw(&mut store, 1, 10);

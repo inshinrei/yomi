@@ -113,6 +113,22 @@ impl yomi_storage::IdWrite for MemTxStore {
     fn retarget_alias(&mut self, _kind: u16, _from: u64, _to: u64) -> Result<(), StorageError> {
         Ok(())
     }
+
+    fn id_high_water(&mut self) -> Result<u64, StorageError> {
+        Ok(0)
+    }
+
+    fn prune_alias(&mut self, _kind: u16, _dropped: u64) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+
+    fn alias_count(&mut self) -> Result<u64, StorageError> {
+        Ok(0)
+    }
+
+    fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError> {
+        Ok(None)
+    }
 }
 
 impl StorageTx for MemTxStore {

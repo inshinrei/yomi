@@ -16,7 +16,6 @@ pub const ALIAS_CAP: usize = 1_024;
 pub const COLD_CAP: usize = 1_024;
 pub const TEXT_BYTE_CAP: usize = 1024 * 1024;
 
-#[derive(Clone)]
 pub(crate) struct Loc {
     pub(crate) hash: u64,
     pub(crate) index: u32,
@@ -31,27 +30,12 @@ pub(crate) struct Slot {
     pub(crate) live: bool,
 }
 
-impl Clone for Slot {
-    fn clone(&self) -> Self {
-        Self {
-            kind: self.kind,
-            local: self.local,
-            remote: self.remote.clone(),
-            queue: self.queue,
-            visited: AtomicBool::new(self.visited.load(Ordering::Relaxed)),
-            live: self.live,
-        }
-    }
-}
-
-#[derive(Clone)]
 pub(crate) struct Cold {
     pub(crate) kind: u16,
     pub(crate) local: u64,
     pub(crate) remote: RemoteRaw,
 }
 
-#[derive(Clone)]
 pub struct IdMap {
     pub(crate) slots: Vec<Slot>,
     pub(crate) free: Vec<u32>,
@@ -140,6 +124,17 @@ impl IdMap {
     pub fn mint_local<T>(&mut self, kind: EntityKind) -> LocalId<T> {
         let _ = kind;
         LocalId::from_raw(self.mint_raw())
+    }
+
+    pub fn next_local(&self) -> u64 {
+        self.next_local
+    }
+
+    /// Raise the issued high-water so persisted locals are not reissued.
+    pub fn restore_high_water(&mut self, _cap: &CodecCap, high: u64) {
+        if high >= self.next_local {
+            self.next_local = high.saturating_add(1);
+        }
     }
 
     pub fn resolve_or_mint<T>(

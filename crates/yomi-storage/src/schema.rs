@@ -100,8 +100,10 @@ CREATE TABLE id_alias (
     kind INTEGER NOT NULL CHECK (kind >= 0 AND kind <= 65535),
     dropped INTEGER NOT NULL,
     winner INTEGER NOT NULL,
-    PRIMARY KEY (kind, dropped)
+    PRIMARY KEY (kind, dropped),
+    CHECK (dropped != winner)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX id_alias_winner ON id_alias (kind, winner);
 ";
 
 pub static ID_MIGRATIONS: [Migration; 5] = [
@@ -198,6 +200,34 @@ SELECT winner FROM id_alias WHERE kind = ?1 AND dropped = ?2";
 
 pub const RETARGET_ALIAS_SQL: &str = "\
 UPDATE id_alias SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
+
+pub const RETARGET_ALIAS_PLAN_SQL: &str = "\
+EXPLAIN QUERY PLAN
+UPDATE id_alias SET winner = ?3 WHERE kind = ?1 AND winner = ?2";
+
+pub const ID_HIGH_WATER_SQL: &str = "\
+SELECT max(v) FROM (
+    SELECT max(local) AS v FROM id_map
+    UNION ALL
+    SELECT max(dropped) FROM id_alias
+    UNION ALL
+    SELECT max(winner) FROM id_alias
+)";
+
+pub const PRUNE_ALIAS_SQL: &str = "\
+DELETE FROM id_alias
+WHERE kind = ?1 AND dropped = ?2
+AND NOT EXISTS (
+    SELECT 1 FROM outbox
+    WHERE status = 2 AND waiting_kind = ?1 AND waiting_local = ?2
+)";
+
+pub const COUNT_ALIAS_SQL: &str = "SELECT count(*) FROM id_alias";
+
+pub const OLDEST_ALIAS_SQL: &str = "\
+SELECT kind, dropped FROM id_alias
+ORDER BY kind ASC, dropped ASC
+LIMIT 1";
 
 pub const UPSERT_ENTITY_SQL: &str = "\
 INSERT INTO entity (kind, local, bytes) VALUES (?1, ?2, ?3)

@@ -3,7 +3,8 @@ use std::path::Path;
 use yomi_id::{EntityKey, EntityKind};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{
-    ID_MIGRATIONS, IdRow, OUTBOX_WAKE_SQL, OutboxInsert, RemoteShape, SCHEMA_VERSION, StoragePort,
+    ID_MIGRATIONS, IdRow, OUTBOX_WAKE_SQL, OutboxInsert, RETARGET_ALIAS_SQL, RemoteShape,
+    SCHEMA_VERSION, StoragePort,
 };
 
 use super::store::NativeStore;
@@ -77,6 +78,86 @@ fn v4_outbox_statuses_survive_the_alias_migration() {
             .unwrap()
             .status,
         3
+    );
+}
+
+#[test]
+fn retarget_alias_searches_the_winner_index() {
+    let path = scratch("alias-plan");
+    let mut store = migrated(&path);
+    store
+        .write_tx(|tx| {
+            let mut dropped = 1u64;
+            while dropped <= 2_000 {
+                tx.insert_alias(1, dropped, dropped + 10_000)?;
+                dropped += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let plan = explain(&store, RETARGET_ALIAS_SQL);
+    assert!(plan.contains("SEARCH"), "{plan}");
+    assert!(plan.contains("id_alias_winner"), "{plan}");
+    assert!(!plan.contains("SCAN id_alias"), "{plan}");
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+}
+
+#[test]
+fn alias_rejects_dropped_equal_to_winner() {
+    let path = scratch("alias-self");
+    let mut store = migrated(&path);
+    let err = store.write_tx(|tx| tx.insert_alias(1, 4, 4));
+    assert!(err.is_err());
+}
+
+#[test]
+fn alias_retention_keeps_a_parked_dropped_key() {
+    let path = scratch("alias-retain");
+    let mut store = migrated(&path);
+    let seq = store
+        .write_tx(|tx| {
+            tx.insert_outbox(&OutboxInsert {
+                target_kind: 1,
+                target_local: 1,
+                op_kind: 1,
+                payload: b"p",
+                now_ms: 11,
+            })
+        })
+        .unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            let claimed = worker.claim_next(tx, 11, true)?.unwrap();
+            worker.park_waiting_remote(tx, seq, claimed.2, key(1, 1), 11)?;
+            let mut dropped = 1u64;
+            while dropped <= 1_025 {
+                tx.insert_alias(1, dropped, dropped + 50_000)?;
+                dropped += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+    store
+        .write_tx(|tx| {
+            tx.insert_id(&int_row(1, 50_002, 2))?;
+            tx.insert_alias(1, 2, 50_002)?;
+            tx.retarget_alias(1, 2, 50_002)?;
+            let _ = worker.on_remote_bound(tx, key(1, 2), 12)?;
+            while tx.alias_count()? > 1_024 {
+                let Some((kind, dropped)) = tx.oldest_alias()? else {
+                    break;
+                };
+                if !tx.prune_alias(kind, dropped)? {
+                    break;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.read_tx(|rx| rx.alias_winner(1, 1)).unwrap(),
+        Some(50_001)
     );
 }
 

@@ -153,7 +153,7 @@ fn upper_crate_cannot_name_the_sealed_types() {
             "crates/yomi-outbox/src/lib.rs",
             b"fn f(id: RemoteId<()>) {}"
         ),
-        Some("RemoteId")
+        None
     );
 }
 

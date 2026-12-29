@@ -11,7 +11,11 @@ fn hydrate_restores_a_persisted_pair_after_a_cold_map() {
     let kind = EntityKind(1);
     let local = live.mint_local::<()>(kind);
     live.bind_or_collapse(&codec, kind, local, codec.remote_i64::<()>(70), |id, _| id);
-    let parts = live.remote_parts(&codec, kind, local.raw()).unwrap();
+    let remote = live
+        .bound_remote(&codec, kind, local)
+        .and_then(|borrowed| codec.i64(&borrowed))
+        .map(|id| codec.remote_i64::<()>(id))
+        .unwrap();
 
     let mut cold = IdMap::new();
     assert!(matches!(
@@ -19,7 +23,6 @@ fn hydrate_restores_a_persisted_pair_after_a_cold_map() {
         Err(EncodeWait::PendingRemote(_))
     ));
     assert!(cold.admit_issued(&codec, local.raw()));
-    let remote = codec.remote_from_parts::<()>(&parts).unwrap();
     assert!(cold.hydrate_remote(&codec, kind, local, remote));
     assert!(cold.require_remote(&codec, kind, local).is_ok());
 }
@@ -58,9 +61,7 @@ fn hydrate_alias_canonicalizes_a_dropped_local() {
     assert!(cold.admit_issued(&codec, dropped.raw()));
     assert!(cold.admit_issued(&codec, winner.raw()));
     assert!(cold.hydrate_alias(&codec, kind, dropped.raw(), winner.raw()));
-    let parts = live.remote_parts(&codec, kind, winner.raw()).unwrap();
-    let remote = codec.remote_from_parts::<()>(&parts).unwrap();
-    assert!(cold.hydrate_remote(&codec, kind, winner, remote));
+    assert!(cold.hydrate_remote(&codec, kind, winner, codec.remote_i64::<()>(5)));
     assert_eq!(cold.canonical(kind, dropped), winner);
     assert!(cold.require_remote(&codec, kind, dropped).is_ok());
     let _ = EntityKey {
@@ -76,11 +77,9 @@ fn hydrate_after_eviction_restores_require_remote() {
     let kind = EntityKind(1);
     let first = map.mint_local::<()>(kind);
     map.bind_or_collapse(&codec, kind, first, codec.remote_i64::<()>(1), |id, _| id);
-    let parts = map.remote_parts(&codec, kind, first.raw()).unwrap();
     let second = map.mint_local::<()>(kind);
     map.bind_or_collapse(&codec, kind, second, codec.remote_i64::<()>(2), |id, _| id);
-    let remote = codec.remote_from_parts::<()>(&parts).unwrap();
-    let _ = map.hydrate_remote(&codec, kind, first, remote);
+    let _ = map.hydrate_remote(&codec, kind, first, codec.remote_i64::<()>(1));
     assert!(
         map.require_remote(&codec, kind, first).is_ok()
             || map.require_remote(&codec, kind, second).is_ok()
@@ -88,14 +87,10 @@ fn hydrate_after_eviction_restores_require_remote() {
 }
 
 #[test]
-fn clone_keeps_bind_and_restore_independent() {
+fn restore_high_water_blocks_reissue() {
     let codec = cap();
     let mut map = IdMap::new();
-    let kind = EntityKind(1);
-    let local = map.mint_local::<()>(kind);
-    let before = map.clone();
-    map.bind_or_collapse(&codec, kind, local, codec.remote_i64::<()>(3), |id, _| id);
-    assert!(map.require_remote(&codec, kind, local).is_ok());
-    map = before;
-    assert!(map.require_remote(&codec, kind, local).is_err());
+    map.restore_high_water(&codec, 9);
+    let minted = map.mint_local::<()>(EntityKind(1));
+    assert_eq!(minted.raw(), 10);
 }

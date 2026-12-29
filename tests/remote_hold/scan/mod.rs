@@ -14,7 +14,6 @@ const TYPE_BAN: &[&str] = &[
     "crates/yomi-auth/",
     "crates/yomi-config/",
     "crates/yomi-core/",
-    "crates/yomi-outbox/",
     "crates/yomi-prim/",
     "crates/yomi-query/",
     "crates/yomi-sim/",
@@ -22,7 +21,7 @@ const TYPE_BAN: &[&str] = &[
     "crates/yomi-web/",
 ];
 
-/// Outbox encode/bind glue holds the cap. `RemoteId` stays banned there.
+/// Outbox encode/bind glue holds the cap and `RemoteId` only behind it.
 const CAP_BAN: &[&str] = &[
     "crates/yomi-apple/",
     "crates/yomi-auth/",

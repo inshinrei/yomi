@@ -8,6 +8,7 @@ pub trait IdRead {
     fn id_by_local(&self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError>;
     fn id_by_remote(&self, key: &RemoteKey) -> Result<Option<u64>, StorageError>;
     fn alias_winner(&self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError>;
+    fn id_high_water(&self) -> Result<u64, StorageError>;
 }
 
 pub trait IdWrite {
@@ -18,6 +19,10 @@ pub trait IdWrite {
     fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError>;
     fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError>;
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError>;
+    fn id_high_water(&mut self) -> Result<u64, StorageError>;
+    fn prune_alias(&mut self, kind: u16, dropped: u64) -> Result<bool, StorageError>;
+    fn alias_count(&mut self) -> Result<u64, StorageError>;
+    fn oldest_alias(&mut self) -> Result<Option<(u16, u64)>, StorageError>;
 }
 
 pub trait StoreRead: IdRead {
