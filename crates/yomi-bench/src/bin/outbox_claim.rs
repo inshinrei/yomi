@@ -7,8 +7,8 @@ mod support;
 #[cfg(not(target_arch = "wasm32"))]
 use support::{
     Arm, EXPIRED, PREFIX, ROWS, RUNS, SAMPLES, Scratch, WARMUP, assert_late_shape, commit_sha,
-    count_expired, cpu_name, measure_now, open_filled, percentile, report, time_claim,
-    timed_rollback, warm_claims_nothing, warm_now,
+    count_expired, cpu_name, measure_now, open_filled, open_recovery, percentile, report,
+    snapshot_read, time_claim, timed_rollback, warm_claims_nothing, warm_now,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use yomi_apple::NativeStore;
@@ -81,12 +81,16 @@ fn measure_arm(name: &str, kind: Arm) -> Result<(), i32> {
             );
             continue;
         }
+        if matches!(kind, Arm::AllReady) {
+            warm_steady(&mut store, &mut worker, now)?;
+        }
         if matches!(kind, Arm::Prefix) {
             let expired = count_expired(&store, now)?;
             if expired != EXPIRED {
                 eprintln!("expired leases {expired} != {EXPIRED}");
                 return Err(4);
             }
+            warm_steady(&mut store, &mut worker, now)?;
             commit_recovery(&mut store, &mut worker, now)?;
         }
         if matches!(kind, Arm::Due) {
@@ -132,6 +136,21 @@ fn measure_steady(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn warm_steady(store: &mut NativeStore, worker: &mut OutboxWorker, now: u64) -> Result<(), i32> {
+    let before = store.read_tx(|rx| snapshot_read(rx)).map_err(|_| 2)?;
+    let mut claimed = false;
+    let rolled: Result<(), yomi_storage::StorageError> = store.write_tx(|tx| {
+        claimed = worker.claim_next(tx, now, true)?.is_some();
+        Err(yomi_storage::StorageError::Constraint)
+    });
+    let after = store.read_tx(|rx| snapshot_read(rx)).map_err(|_| 2)?;
+    if rolled.is_ok() || !claimed || before != after {
+        return Err(2);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn commit_recovery(
     store: &mut NativeStore,
     worker: &mut OutboxWorker,
@@ -151,7 +170,7 @@ fn measure_prefix_recovery() -> Result<(), i32> {
     let mut allocs = 0u64;
     for run in 0..RUNS {
         let scratch = Scratch::create(&format!("prefix-recovery-{run}"));
-        let mut store = open_filled(&scratch.path, Arm::Prefix)?;
+        let mut store = open_recovery(&scratch.path)?;
         let mut worker = OutboxWorker::with_defaults();
         let now = measure_now(Arm::Prefix);
         let expired = count_expired(&store, now)?;
@@ -159,11 +178,12 @@ fn measure_prefix_recovery() -> Result<(), i32> {
             eprintln!("expired leases {expired} != {EXPIRED}");
             return Err(4);
         }
+        warm_claims_nothing(&mut store, &mut worker, ROWS)?;
         warm_recovery(&mut store, &mut worker, now)?;
         let mut samples = [0u64; SAMPLES];
         for sample in &mut samples {
             let (elapsed, claim_allocs) =
-                timed_rollback(&mut store, &mut worker, 0, now, PREFIX + 1)?;
+                timed_rollback(&mut store, &mut worker, ROWS, now, PREFIX + 1)?;
             *sample = elapsed;
             allocs = allocs.saturating_add(claim_allocs);
         }
@@ -181,7 +201,7 @@ fn measure_prefix_recovery() -> Result<(), i32> {
 #[cfg(not(target_arch = "wasm32"))]
 fn warm_recovery(store: &mut NativeStore, worker: &mut OutboxWorker, now: u64) -> Result<(), i32> {
     for _ in 0..WARMUP {
-        timed_rollback(store, worker, 0, now, PREFIX + 1)?;
+        timed_rollback(store, worker, ROWS, now, PREFIX + 1)?;
     }
     Ok(())
 }

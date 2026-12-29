@@ -15,6 +15,7 @@ pub(crate) const SAMPLES: usize = 256;
 pub(crate) const WARMUP: usize = 16;
 pub(crate) const RUNS: usize = 5;
 const CI_DRAWS: usize = 256;
+type RowSnap = (u8, bool, u64, u64, u64);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Arm {
@@ -72,14 +73,54 @@ pub(crate) fn warm_claims_nothing(
 ) -> Result<(), i32> {
     store
         .write_tx(|tx| {
+            let before = snapshot(tx)?;
             for _ in 0..WARMUP {
                 if worker.claim_next(tx, now, true)?.is_some() {
                     return Err(StorageError::Constraint);
                 }
             }
+            if snapshot(tx)? != before {
+                return Err(StorageError::Constraint);
+            }
             Ok(())
         })
         .map_err(|_| 2)
+}
+
+pub(crate) fn snapshot_read(
+    rx: &dyn yomi_storage::StoreRead,
+) -> Result<Vec<RowSnap>, StorageError> {
+    let mut rows = Vec::with_capacity(ROWS as usize);
+    let mut seq = 1;
+    while seq <= ROWS {
+        let state = rx.outbox_state(seq)?.ok_or(StorageError::Corrupt)?;
+        rows.push((
+            state.status,
+            state.claimable,
+            state.lease_gen,
+            state.next_retry_at_ms,
+            state.lease_until_ms,
+        ));
+        seq += 1;
+    }
+    Ok(rows)
+}
+
+fn snapshot(tx: &mut dyn StorageTx) -> Result<Vec<RowSnap>, StorageError> {
+    let mut rows = Vec::with_capacity(ROWS as usize);
+    let mut seq = 1;
+    while seq <= ROWS {
+        let state = tx.outbox_state(seq)?.ok_or(StorageError::Corrupt)?;
+        rows.push((
+            state.status,
+            state.claimable,
+            state.lease_gen,
+            state.next_retry_at_ms,
+            state.lease_until_ms,
+        ));
+        seq += 1;
+    }
+    Ok(rows)
 }
 
 pub(crate) fn timed_rollback(
@@ -134,6 +175,12 @@ pub(crate) fn open_filled(path: &Path, kind: Arm) -> Result<NativeStore, i32> {
     Ok(store)
 }
 
+pub(crate) fn open_recovery(path: &Path) -> Result<NativeStore, i32> {
+    let mut store = open_filled(path, Arm::Prefix)?;
+    fill_prefix_tail(&mut store)?;
+    Ok(store)
+}
+
 fn fill_prefix(store: &mut NativeStore) -> Result<(), i32> {
     let mut worker = OutboxWorker::with_defaults();
     store
@@ -156,6 +203,27 @@ fn fill_prefix(store: &mut NativeStore) -> Result<(), i32> {
                     return Err(StorageError::Constraint);
                 }
                 leased += 1;
+            }
+            Ok(())
+        })
+        .map_err(|_| 2)
+}
+
+fn fill_prefix_tail(store: &mut NativeStore) -> Result<(), i32> {
+    let mut worker = OutboxWorker::with_defaults();
+    store
+        .write_tx(|tx| {
+            while let Some((meta, _, lease_gen)) = worker.claim_next(tx, ROWS, true)? {
+                worker.record_failure(
+                    tx,
+                    meta.seq_id(),
+                    lease_gen,
+                    true,
+                    true,
+                    Some(1_000_000),
+                    ROWS,
+                    0,
+                )?;
             }
             Ok(())
         })
