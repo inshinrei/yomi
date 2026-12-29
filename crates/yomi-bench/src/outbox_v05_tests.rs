@@ -214,9 +214,10 @@ impl CodecBoundary for ManyCodec {
 }
 
 fn warm_reads(
+    name: &str,
     setup: impl FnOnce(&mut NativeStore, &mut OutboxWorker, &mut yomi_id::IdEdge) -> Vec<u8>,
 ) -> (u32, u32) {
-    let path = scratch("warm-reads");
+    let path = scratch(name);
     let mut store = migrated(&path);
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
     let mut worker = OutboxWorker::with_defaults();
@@ -245,7 +246,7 @@ fn warm_reads(
 
 #[test]
 fn warm_integer_resolve_does_no_id_or_alias_reads() {
-    let (cold, warm) = warm_reads(|store, worker, edge| {
+    let (cold, warm) = warm_reads("warm-int-reads", |store, worker, edge| {
         let chat = edge.mint_local::<()>(CHAT);
         bind(store, worker, edge, CHAT, chat, 70, false).unwrap();
         ack_i64(70).to_vec()
@@ -256,7 +257,7 @@ fn warm_integer_resolve_does_no_id_or_alias_reads() {
 
 #[test]
 fn warm_scoped_resolve_does_no_id_or_alias_reads() {
-    let (cold, warm) = warm_reads(|store, worker, edge| {
+    let (cold, warm) = warm_reads("warm-scoped-reads", |store, worker, edge| {
         let parent = edge.mint_local::<()>(CHAT);
         let child = edge.mint_local::<()>(yomi_id::EntityKind(3));
         bind(store, worker, edge, CHAT, parent, 10, false).unwrap();
@@ -301,6 +302,27 @@ fn scoped_miss_reads_the_parent_alias_once() {
     .unwrap();
     assert_eq!(payload.target(), key(yomi_id::EntityKind(3), child.raw()));
     assert_eq!(parent_aliases.get(), 1);
+
+    drop(counted);
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let mut counted = CountStore {
+        store: &mut store,
+        reads: Rc::clone(&reads),
+        parent_aliases: Rc::clone(&parent_aliases),
+    };
+    parent_aliases.set(0);
+    let minted = yomi_outbox::edge_commit(&mut counted, &mut worker, &mut edge, 13, |body| {
+        body.decode::<ChatCodec>(&ack_scoped(CHAT, parent.raw(), 11))
+    })
+    .unwrap();
+    assert_ne!(minted.target().local_raw, child.raw());
+    assert_eq!(parent_aliases.get(), 1);
+    let row = store
+        .read_tx(|rx| rx.id_by_local(yomi_id::EntityKind(3).0, minted.target().local_raw))
+        .unwrap()
+        .expect("scoped mint must commit");
+    assert_eq!(row.parent_local, parent.raw());
+    assert_eq!(row.remote_int, 11);
 }
 
 #[test]

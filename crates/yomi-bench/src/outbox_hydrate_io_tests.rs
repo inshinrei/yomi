@@ -56,8 +56,8 @@ impl IdWrite for FailTx<'_> {
     fn id_by_local(&mut self, _kind: u16, _local: u64) -> Result<Option<IdRow>, StorageError> {
         Err(StorageError::Io)
     }
-    fn id_by_remote(&mut self, key: &RemoteKey) -> Result<Option<u64>, StorageError> {
-        self.tx.id_by_remote(key)
+    fn id_by_remote(&mut self, _key: &RemoteKey) -> Result<Option<u64>, StorageError> {
+        Err(StorageError::Io)
     }
     fn insert_alias(&mut self, kind: u16, dropped: u64, winner: u64) -> Result<(), StorageError> {
         self.tx.insert_alias(kind, dropped, winner)

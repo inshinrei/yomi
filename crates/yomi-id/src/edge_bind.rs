@@ -69,21 +69,7 @@ pub(crate) fn persist_bound(
     if cols.shape == 3 {
         cols.parent_local = canonical_parent(edge, tx, cols.parent_kind, cols.parent_local)?;
     }
-    if let Some(holder) = tx.id_by_remote(kind.0, &cols)?
-        && holder != local
-    {
-        return Err(PersistError::Constraint);
-    }
-    if tx.id_by_local(kind.0, local)?.as_ref() != Some(&cols) {
-        if tx.id_by_local(kind.0, local)?.is_some() {
-            let _ = tx.delete_id(kind.0, local)?;
-        }
-        tx.insert_id(kind.0, local, &cols)?;
-    }
-    tx.wake(EntityKey {
-        kind,
-        local_raw: local,
-    })
+    write_bound(tx, kind, local, &cols)
 }
 
 pub(crate) fn hydrate_holder<T: Copy>(
@@ -96,22 +82,10 @@ pub(crate) fn hydrate_holder<T: Copy>(
     let Some(holder) = tx.id_by_remote(kind.0, &cols)? else {
         return Ok(());
     };
-    let mut current = holder;
-    if let Some(winner) = tx.alias_winner(kind.0, current)? {
-        if tx.alias_winner(kind.0, winner)?.is_some() {
-            return Err(PersistError::Constraint);
-        }
-        admit(&mut edge.ids, &edge.cap, current)?;
-        admit(&mut edge.ids, &edge.cap, winner)?;
-        if !edge.ids.hydrate_alias(&edge.cap, kind, current, winner) {
-            return Err(PersistError::Constraint);
-        }
-        current = winner;
-    }
-    admit(&mut edge.ids, &edge.cap, current)?;
+    admit(&mut edge.ids, &edge.cap, holder)?;
     if !edge
         .ids
-        .hydrate_remote(&edge.cap, kind, LocalId::from_raw(current), remote.clone())
+        .hydrate_remote(&edge.cap, kind, LocalId::from_raw(holder), remote.clone())
     {
         return Err(PersistError::Constraint);
     }
@@ -129,16 +103,26 @@ pub(crate) fn persist_remote<T: Copy>(
         return Err(PersistError::Constraint);
     }
     let cols = cols_from_remote(&edge.cap, remote)?;
-    if let Some(holder) = tx.id_by_remote(kind.0, &cols)?
+    write_bound(tx, kind, local, &cols)
+}
+
+fn write_bound(
+    tx: &mut dyn EdgeTx,
+    kind: EntityKind,
+    local: u64,
+    cols: &RemoteCols,
+) -> Result<usize, PersistError> {
+    if let Some(holder) = tx.id_by_remote(kind.0, cols)?
         && holder != local
     {
         return Err(PersistError::Constraint);
     }
-    if tx.id_by_local(kind.0, local)?.as_ref() != Some(&cols) {
-        if tx.id_by_local(kind.0, local)?.is_some() {
+    let existing = tx.id_by_local(kind.0, local)?;
+    if existing.as_ref() != Some(cols) {
+        if existing.is_some() {
             let _ = tx.delete_id(kind.0, local)?;
         }
-        tx.insert_id(kind.0, local, &cols)?;
+        tx.insert_id(kind.0, local, cols)?;
     }
     tx.wake(EntityKey {
         kind,
