@@ -270,12 +270,8 @@ impl StreamMachine {
             }
             self.evict_for_resync(victim, now_ms, out);
             match self.slots[index].hold(frame, &mut self.budget) {
-                Ingest::Held => return,
                 Ingest::Overflow(held) => frame = held,
-                Ingest::Exhausted => {
-                    self.evict_for_resync(index, now_ms, out);
-                    return;
-                }
+                _ => return,
             }
         }
     }
