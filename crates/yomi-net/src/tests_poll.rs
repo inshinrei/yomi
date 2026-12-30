@@ -22,7 +22,11 @@ pub(crate) fn ok(out: &PollOut, body: Vec<u8>) -> HostOutcome {
     HostOutcome {
         req_id: send.req_id,
         cancel_gen: send.cancel_gen,
-        result: HostResult::Http { status: 200, body },
+        result: HostResult::Http {
+            status: 200,
+            body,
+            etag: None,
+        },
     }
 }
 
@@ -236,6 +240,7 @@ fn non_2xx_and_transport_back_off_from_1s_to_30s() {
             HostResult::Http {
                 status: 503,
                 body: Vec::new(),
+                etag: None,
             }
         };
         poll.on_outcome(
@@ -350,6 +355,7 @@ fn stale_cancel_gen_is_dropped() {
             result: HostResult::Http {
                 status: 200,
                 body: Vec::new(),
+                etag: None,
             },
         },
         11,

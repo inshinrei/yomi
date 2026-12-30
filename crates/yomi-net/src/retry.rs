@@ -1,5 +1,7 @@
 use alloc::vec::Vec;
 
+use compact_str::CompactString;
+
 use crate::config::RetryConfig;
 use crate::types::{ApiErrorKind, FinishKind, HostResult};
 
@@ -7,6 +9,7 @@ pub(crate) enum Class {
     Success {
         status: u16,
         body: Vec<u8>,
+        etag: Option<CompactString>,
     },
     Permanent {
         status: u16,
@@ -44,17 +47,17 @@ pub(crate) fn classify(result: HostResult) -> Class {
             kind: ApiErrorKind::Transport,
             body: Vec::new(),
         },
-        HostResult::Http { status, body } if status == 429 || (500..600).contains(&status) => {
+        HostResult::Http { status, body, .. } if status == 429 || (500..600).contains(&status) => {
             Class::Retryable {
                 status,
                 kind: ApiErrorKind::Http,
                 body,
             }
         }
-        HostResult::Http { status, body } if (200..400).contains(&status) => {
-            Class::Success { status, body }
+        HostResult::Http { status, body, etag } if (200..400).contains(&status) => {
+            Class::Success { status, body, etag }
         }
-        HostResult::Http { status, body } => Class::Permanent { status, body },
+        HostResult::Http { status, body, .. } => Class::Permanent { status, body },
     }
 }
 

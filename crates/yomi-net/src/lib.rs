@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![no_std]
 
-//! Pure HTTP, long-poll, and WebSocket/SSE `NetPort` machines.
+//! Pure HTTP, long-poll, WebSocket/SSE, InterestSet, and ETag poll machines.
 //!
 //! `yomi-core` emits `Effect::Net` with opaque request bytes. The L2 caller
 //! encodes those bytes through the codec edge, then [`NetMachine::submit`]s an
@@ -10,10 +10,14 @@
 //! [`NetFinish`] body is decoded through `EdgeSession::decode` before core sees
 //! `Event::NetResult`. Core never receives the raw wire body from this crate.
 //! [`StreamMachine`] takes already-parsed `(stream, seq, bytes)` frames.
+//! [`InterestSet`] emits `(kind, keys)` batches for the codec edge.
+//! [`EtagPoller`] submits adaptive polls through [`NetMachine`]. A 304 skips decode.
 
 extern crate alloc;
 
 mod config;
+mod etag_poll;
+mod interest;
 mod machine;
 mod poll;
 mod poll_config;
@@ -29,6 +33,12 @@ mod stream_machine;
 mod types;
 
 pub use config::RetryConfig;
+pub use etag_poll::{
+    ETAG_MAX_BYTES, EtagPollConfig, EtagPollError, EtagPoller, PollSpec, REQ_ID_WINDOW,
+};
+pub use interest::{
+    InterestBatch, InterestConfig, InterestError, InterestOut, InterestSet, InterestTtl,
+};
 pub use machine::NetMachine;
 pub use poll::{PollBatch, PollError, PollOut, PollSplit};
 pub use poll_config::PollConfig;
@@ -47,7 +57,11 @@ pub use types::{
 };
 
 #[cfg(test)]
+mod tests_etag;
+#[cfg(test)]
 mod tests_gate;
+#[cfg(test)]
+mod tests_interest;
 #[cfg(test)]
 mod tests_policy;
 #[cfg(test)]
@@ -92,6 +106,11 @@ const _: () = {
     assert!(size_of::<StreamError>() == 1 && align_of::<StreamError>() == 1);
     assert!(size_of::<StreamConfig>() == 32 && align_of::<StreamConfig>() == 4);
     assert!(size_of::<StreamSync>() == 32 && align_of::<StreamSync>() == 8);
+    assert!(size_of::<InterestError>() == 1 && align_of::<InterestError>() == 1);
+    assert!(size_of::<EtagPollError>() == 1 && align_of::<EtagPollError>() == 1);
+    assert!(size_of::<InterestConfig>() == 16 && align_of::<InterestConfig>() == 4);
+    assert!(size_of::<InterestTtl>() == 8 && align_of::<InterestTtl>() == 4);
+    assert!(size_of::<EtagPollConfig>() == 12 && align_of::<EtagPollConfig>() == 4);
 };
 
 #[cfg(target_pointer_width = "64")]
@@ -100,9 +119,9 @@ const _: () = {
     assert!(size_of::<Target>() == 32 && align_of::<Target>() == 8);
     assert!(size_of::<HttpCall>() == 384 && align_of::<HttpCall>() == 8);
     assert!(size_of::<HttpRequestEffect>() == 384 && align_of::<HttpRequestEffect>() == 8);
-    assert!(size_of::<HostOutcome>() == 48 && align_of::<HostOutcome>() == 8);
-    assert!(size_of::<HostResult>() == 32 && align_of::<HostResult>() == 8);
-    assert!(size_of::<NetFinish>() == 40 && align_of::<NetFinish>() == 8);
+    assert!(size_of::<HostOutcome>() == 72 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<HostResult>() == 56 && align_of::<HostResult>() == 8);
+    assert!(size_of::<NetFinish>() == 64 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 72 && align_of::<NetOut>() == 8);
     assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 56 && align_of::<PollSplit>() == 8);
@@ -113,6 +132,11 @@ const _: () = {
     assert!(size_of::<StreamFrame>() == 40 && align_of::<StreamFrame>() == 8);
     assert!(size_of::<StreamOut>() == 72 && align_of::<StreamOut>() == 8);
     assert!(size_of::<StreamMachine>() == 136 && align_of::<StreamMachine>() == 8);
+    assert!(size_of::<InterestBatch>() == 48 && align_of::<InterestBatch>() == 8);
+    assert!(size_of::<InterestOut>() == 48 && align_of::<InterestOut>() == 8);
+    assert!(size_of::<InterestSet>() == 56 && align_of::<InterestSet>() == 8);
+    assert!(size_of::<PollSpec>() == 40 && align_of::<PollSpec>() == 8);
+    assert!(size_of::<EtagPoller>() == 56 && align_of::<EtagPoller>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -121,9 +145,9 @@ const _: () = {
     assert!(size_of::<Target>() == 16 && align_of::<Target>() == 4);
     assert!(size_of::<HttpCall>() == 216 && align_of::<HttpCall>() == 8);
     assert!(size_of::<HttpRequestEffect>() == 216 && align_of::<HttpRequestEffect>() == 8);
-    assert!(size_of::<HostOutcome>() == 32 && align_of::<HostOutcome>() == 8);
-    assert!(size_of::<HostResult>() == 16 && align_of::<HostResult>() == 4);
-    assert!(size_of::<NetFinish>() == 24 && align_of::<NetFinish>() == 8);
+    assert!(size_of::<HostOutcome>() == 40 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<HostResult>() == 28 && align_of::<HostResult>() == 4);
+    assert!(size_of::<NetFinish>() == 40 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 36 && align_of::<NetOut>() == 4);
     assert!(size_of::<NetMachine>() == 1264 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 32 && align_of::<PollSplit>() == 4);
@@ -134,4 +158,9 @@ const _: () = {
     assert!(size_of::<StreamFrame>() == 24 && align_of::<StreamFrame>() == 8);
     assert!(size_of::<StreamOut>() == 36 && align_of::<StreamOut>() == 4);
     assert!(size_of::<StreamMachine>() == 104 && align_of::<StreamMachine>() == 8);
+    assert!(size_of::<InterestBatch>() == 32 && align_of::<InterestBatch>() == 8);
+    assert!(size_of::<InterestOut>() == 24 && align_of::<InterestOut>() == 4);
+    assert!(size_of::<InterestSet>() == 40 && align_of::<InterestSet>() == 8);
+    assert!(size_of::<PollSpec>() == 24 && align_of::<PollSpec>() == 4);
+    assert!(size_of::<EtagPoller>() == 48 && align_of::<EtagPoller>() == 8);
 };
