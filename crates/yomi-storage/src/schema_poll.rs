@@ -17,3 +17,5 @@ INSERT INTO poll_cursor (id, url) VALUES (1, ?1)
 ON CONFLICT(id) DO UPDATE SET url = excluded.url";
 
 pub const SELECT_POLL_URL_SQL: &str = "SELECT url FROM poll_cursor WHERE id = 1";
+
+pub const DELETE_POLL_URL_SQL: &str = "DELETE FROM poll_cursor WHERE id = 1";

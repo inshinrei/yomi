@@ -1,5 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
-use yomi_storage::{POLL_URL_MAX_BYTES, SELECT_POLL_URL_SQL, StorageError, UPSERT_POLL_URL_SQL};
+use yomi_storage::{
+    DELETE_POLL_URL_SQL, POLL_URL_MAX_BYTES, SELECT_POLL_URL_SQL, StorageError, UPSERT_POLL_URL_SQL,
+};
 
 use super::sql::{map_err, map_row_err};
 
@@ -20,4 +22,12 @@ pub(crate) fn poll_url(conn: &Connection) -> Result<Option<String>, StorageError
         .query_row([], |row| row.get(0))
         .optional()
         .map_err(map_row_err)
+}
+
+pub(crate) fn clear_poll_url(conn: &Connection) -> Result<(), StorageError> {
+    conn.prepare_cached(DELETE_POLL_URL_SQL)
+        .map_err(map_err)?
+        .execute([])
+        .map_err(map_err)?;
+    Ok(())
 }

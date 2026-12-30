@@ -222,6 +222,11 @@ impl StorageTx for CountTx<'_> {
         self.bump();
         self.tx.put_poll_url(url)
     }
+
+    fn clear_poll_url(&mut self) -> Result<(), StorageError> {
+        self.bump();
+        self.tx.clear_poll_url()
+    }
 }
 
 struct ManyCodec;

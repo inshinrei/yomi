@@ -74,6 +74,8 @@ pub trait StorageTx: IdWrite {
     fn lease_ack(&mut self, seq_id: u64, lease_gen: u64) -> Result<Option<LeaseAck>, StorageError>;
     /// Persist the rotated fetch URL in the same `write_tx` as the decoded events.
     fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError>;
+    /// Drop the stored poll cursor. The host calls this when resetting the session.
+    fn clear_poll_url(&mut self) -> Result<(), StorageError>;
 }
 
 /// One lease read plus alias-resolved remote/marker presence.

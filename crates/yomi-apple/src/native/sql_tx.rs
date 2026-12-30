@@ -80,4 +80,8 @@ impl StorageTx for Writer<'_> {
     fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError> {
         super::sql_poll::put_poll_url(self.conn, url)
     }
+
+    fn clear_poll_url(&mut self) -> Result<(), StorageError> {
+        super::sql_poll::clear_poll_url(self.conn)
+    }
 }

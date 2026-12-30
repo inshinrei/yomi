@@ -21,7 +21,8 @@ struct Host {
 impl Host {
     fn ready(seed: u64) -> Self {
         let sim = Sim::new(seed);
-        let mut machine = LongPollMachine::new(POLL_REQ, yomi_net::PollConfig::DEFAULT);
+        let mut machine =
+            LongPollMachine::new(POLL_REQ, yomi_net::PollConfig::DEFAULT, &[]).unwrap();
         let mut out = PollOut::new();
         machine.set_session_live(true, sim.clock(), &mut out);
         machine.set_online(true, sim.clock(), &mut out);

@@ -342,6 +342,11 @@ impl StorageTx for MemOutbox {
         self.poll_url = Some(url.to_string());
         Ok(())
     }
+
+    fn clear_poll_url(&mut self) -> Result<(), StorageError> {
+        self.poll_url = None;
+        Ok(())
+    }
 }
 
 impl MemOutbox {

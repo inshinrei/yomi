@@ -1,4 +1,8 @@
+use compact_str::CompactString;
 use yomi_storage::POLL_URL_MAX_BYTES;
+
+pub(crate) const CRED_QUERY_MAX: usize = 8;
+pub(crate) const CRED_NAME_MAX: usize = 64;
 
 /// Absolute http/https cursor with no userinfo. The host attaches credentials at send time.
 pub(crate) fn poll_url_ok(url: &str) -> bool {
@@ -17,6 +21,54 @@ pub(crate) fn poll_url_ok(url: &str) -> bool {
 /// A rotated cursor must keep the current scheme and authority.
 pub(crate) fn poll_url_rotate_ok(current: &str, next: &str) -> bool {
     poll_url_ok(next) && origin(current) == origin(next)
+}
+
+pub(crate) fn cred_query_ok(names: &[&str]) -> bool {
+    if names.len() > CRED_QUERY_MAX {
+        return false;
+    }
+    names.iter().all(|name| {
+        !name.is_empty()
+            && name.len() <= CRED_NAME_MAX
+            && !name.bytes().any(|byte| {
+                byte.is_ascii_whitespace()
+                    || byte.is_ascii_control()
+                    || matches!(byte, b'=' | b'&' | b'?' | b'#' | b'\\')
+            })
+    })
+}
+
+/// Drop declared credential query parameters. Other parameters and the fragment stay.
+pub(crate) fn strip_cred_query(url: &str, names: &[CompactString]) -> CompactString {
+    if names.is_empty() {
+        return CompactString::from(url);
+    }
+    let (before_frag, frag) = match url.split_once('#') {
+        Some((head, frag)) => (head, Some(frag)),
+        None => (url, None),
+    };
+    let Some((base, query)) = before_frag.split_once('?') else {
+        return CompactString::from(url);
+    };
+    let mut out = CompactString::from(base);
+    let mut kept = false;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let name = pair.split_once('=').map(|(name, _)| name).unwrap_or(pair);
+        if names.iter().any(|cred| cred.as_str() == name) {
+            continue;
+        }
+        out.push(if kept { '&' } else { '?' });
+        kept = true;
+        out.push_str(pair);
+    }
+    if let Some(frag) = frag {
+        out.push('#');
+        out.push_str(frag);
+    }
+    out
 }
 
 fn origin(url: &str) -> Option<(&str, &str)> {

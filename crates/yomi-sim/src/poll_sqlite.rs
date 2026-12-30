@@ -91,7 +91,7 @@ fn burst(count: usize, url: &str) -> PollSplit {
 }
 
 fn start_from_store(store: &NativeStore) -> (LongPollMachine, PollOut) {
-    let mut machine = LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT);
+    let mut machine = LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT, &[]).unwrap();
     let mut out = PollOut::new();
     let url = store
         .read_tx(|rx| rx.poll_url())
@@ -274,12 +274,14 @@ fn sqlite_failed_flush_retries_without_losing_events() {
     );
     let mut worker = OutboxWorker::with_defaults();
     let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    let retry = machine.next_due_ms().unwrap();
+    assert!(retry > due);
     commit_edge(
         &mut store,
         &mut worker,
         &mut edge,
         &mut machine,
-        due,
+        retry,
         &mut out,
     )
     .unwrap();
@@ -336,6 +338,105 @@ fn sqlite_hidden_flush_commits_after_visible() {
         Some(CURSOR2)
     );
     assert_eq!(machine.fetch_base_url(), CURSOR2);
+}
+
+#[test]
+fn sqlite_stripped_credential_never_reaches_poll_cursor() {
+    let path = scratch("cred");
+    let mut native = open_migrated(&path);
+    let mut machine = LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT, &["sid"]).unwrap();
+    let mut out = PollOut::new();
+    machine.set_session_live(true, 0, &mut out);
+    machine.set_online(true, 0, &mut out);
+    machine
+        .restore_url(
+            "https://poll.example/fetch?sid=secret&cursor=1",
+            0,
+            &mut out,
+        )
+        .unwrap();
+    assert!(!out.send[0].url.contains("sid="));
+    let commits = Rc::new(Cell::new(0));
+    let mut store = CountStore {
+        store: &mut native,
+        commits: Rc::clone(&commits),
+    };
+    deliver(
+        &mut machine,
+        &mut out,
+        burst(1, "https://poll.example/fetch?cursor=2&sid=next"),
+        1,
+    );
+    let due = machine.next_due_ms().unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    commit_edge(
+        &mut store,
+        &mut worker,
+        &mut edge,
+        &mut machine,
+        due,
+        &mut out,
+    )
+    .unwrap();
+    let stored = store.read_tx(|rx| rx.poll_url()).unwrap().unwrap();
+    assert_eq!(stored, "https://poll.example/fetch?cursor=2");
+    assert!(!stored.contains("sid"));
+}
+
+#[test]
+fn sqlite_unstored_restore_commits_without_rotation() {
+    let path = scratch("unstored");
+    let mut native = open_migrated(&path);
+    native.write_tx(|tx| tx.put_poll_url(CURSOR1)).unwrap();
+    let commits = Rc::new(Cell::new(0));
+    let mut machine = LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT, &[]).unwrap();
+    let mut out = PollOut::new();
+    machine.set_session_live(true, 0, &mut out);
+    machine.set_online(true, 0, &mut out);
+    machine.restore_url(CURSOR2, 0, &mut out).unwrap();
+    let mut store = CountStore {
+        store: &mut native,
+        commits: Rc::clone(&commits),
+    };
+    deliver(
+        &mut machine,
+        &mut out,
+        PollSplit {
+            next_url: None,
+            events: vec![1i64.to_le_bytes().to_vec()],
+            fetch_timeout_ms: 30_000,
+            next_delay_ms: 0,
+        },
+        1,
+    );
+    let due = machine.next_due_ms().unwrap();
+    let mut worker = OutboxWorker::with_defaults();
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    commit_edge(
+        &mut store,
+        &mut worker,
+        &mut edge,
+        &mut machine,
+        due,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
+        Some(CURSOR2)
+    );
+}
+
+#[test]
+fn sqlite_reset_session_clears_the_stored_cursor() {
+    let path = scratch("clear");
+    let mut native = open_migrated(&path);
+    native.write_tx(|tx| tx.put_poll_url(CURSOR1)).unwrap();
+    let (mut machine, mut out) = start_from_store(&native);
+    machine.reset_session(&mut out);
+    native.write_tx(|tx| tx.clear_poll_url()).unwrap();
+    assert_eq!(native.read_tx(|rx| rx.poll_url()).unwrap(), None);
 }
 
 #[test]

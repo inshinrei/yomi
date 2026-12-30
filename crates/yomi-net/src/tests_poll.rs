@@ -8,7 +8,7 @@ pub(crate) const CURSOR1: &str = "https://poll.example/fetch?cursor=1";
 pub(crate) const CURSOR2: &str = "https://poll.example/fetch?cursor=2";
 
 pub(crate) fn machine() -> LongPollMachine {
-    LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT)
+    LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT, &[]).unwrap()
 }
 
 pub(crate) fn ready(machine: &mut LongPollMachine, out: &mut PollOut) {
@@ -41,7 +41,7 @@ fn accept(machine: &mut LongPollMachine, out: &mut PollOut, split: PollSplit, no
     machine.on_outcome(ok(out, Vec::new()), now_ms, out, |_| Ok(split));
 }
 
-fn commit_ok(
+pub(crate) fn commit_ok(
     machine: &mut LongPollMachine,
     out: &mut PollOut,
     now_ms: u64,
@@ -76,6 +76,8 @@ fn hold_timeout_on_the_effect_may_exceed_120s() {
         },
         1,
     );
+    let due = poll.next_due_ms().unwrap();
+    commit_ok(&mut poll, &mut out, due);
     assert_eq!(out.send.last().unwrap().timeout_ms, 215_000);
     assert!(out.send.last().unwrap().timeout_ms > 120_000);
 }
@@ -128,10 +130,19 @@ fn failed_flush_keeps_events_and_retries() {
     });
     assert_eq!(err, Err(()));
     assert_eq!(poll.fetch_base_url(), CURSOR1);
+    let retry = poll.next_due_ms().unwrap();
+    assert!(retry > due);
     out.clear();
     poll.tick(due, &mut out);
     assert!(out.send.is_empty());
-    let (count, url) = commit_ok(&mut poll, &mut out, due);
+    let mut ran = false;
+    poll.flush(due, &mut out, |_| {
+        ran = true;
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    assert!(!ran);
+    let (count, url) = commit_ok(&mut poll, &mut out, retry);
     assert_eq!(count, 1);
     assert_eq!(url.as_deref(), Some(CURSOR2));
 }
@@ -281,8 +292,14 @@ fn empty_response_writes_only_a_changed_cursor() {
     let mut out = PollOut::new();
     ready(&mut poll, &mut out);
     accept(&mut poll, &mut out, split(None, 0, 0), 1);
+    let (count, url) = commit_ok(&mut poll, &mut out, 1);
+    assert_eq!(count, 0);
+    assert_eq!(url.as_deref(), Some(CURSOR1));
+    assert_eq!(out.send.last().unwrap().url, CURSOR1);
+
+    accept(&mut poll, &mut out, split(None, 0, 0), 2);
     let mut ran = false;
-    poll.flush(1, &mut out, |_| {
+    poll.flush(2, &mut out, |_| {
         ran = true;
         Ok::<(), ()>(())
     })

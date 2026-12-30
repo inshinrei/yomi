@@ -159,6 +159,10 @@ impl StorageTx for FailTx<'_> {
     fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError> {
         self.tx.put_poll_url(url)
     }
+
+    fn clear_poll_url(&mut self) -> Result<(), StorageError> {
+        self.tx.clear_poll_url()
+    }
 }
 
 #[test]
