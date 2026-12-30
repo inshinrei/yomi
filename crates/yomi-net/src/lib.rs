@@ -23,7 +23,7 @@ mod types;
 
 pub use config::RetryConfig;
 pub use machine::NetMachine;
-pub use poll::{FlushError, LongPollMachine, PollBatch, PollError, PollOut, PollSplit};
+pub use poll::{LongPollMachine, PollBatch, PollError, PollOut, PollSplit};
 pub use poll_config::PollConfig;
 pub use ring::{API_ERRORS_CAP, ApiErrorsRing};
 pub use types::{
@@ -40,8 +40,6 @@ mod tests_policy;
 mod tests_poll;
 #[cfg(test)]
 mod tests_poll_pause;
-#[cfg(test)]
-mod tests_poll_tx;
 #[cfg(test)]
 mod tests_retry;
 #[cfg(test)]
@@ -80,9 +78,8 @@ const _: () = {
     assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 56 && align_of::<PollSplit>() == 8);
     assert!(size_of::<PollOut>() == 48 && align_of::<PollOut>() == 8);
-    assert!(size_of::<LongPollMachine>() == 280 && align_of::<LongPollMachine>() == 8);
-    assert!(size_of::<PollBatch<'_>>() == 40 && align_of::<PollBatch<'_>>() == 8);
-    assert!(size_of::<FlushError<()>>() == 1 && align_of::<FlushError<()>>() == 1);
+    assert!(size_of::<LongPollMachine>() == 256 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<PollBatch<'_>>() == 32 && align_of::<PollBatch<'_>>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -98,7 +95,6 @@ const _: () = {
     assert!(size_of::<NetMachine>() == 1264 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 32 && align_of::<PollSplit>() == 4);
     assert!(size_of::<PollOut>() == 24 && align_of::<PollOut>() == 4);
-    assert!(size_of::<LongPollMachine>() == 200 && align_of::<LongPollMachine>() == 8);
-    assert!(size_of::<PollBatch<'_>>() == 20 && align_of::<PollBatch<'_>>() == 4);
-    assert!(size_of::<FlushError<()>>() == 1 && align_of::<FlushError<()>>() == 1);
+    assert!(size_of::<LongPollMachine>() == 184 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<PollBatch<'_>>() == 16 && align_of::<PollBatch<'_>>() == 4);
 };

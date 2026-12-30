@@ -48,12 +48,10 @@ fn commit_ok(
 ) -> (usize, Option<alloc::string::String>) {
     let mut seen = 0;
     let mut url = None;
-    let mut tx = crate::tests_poll_tx::CursorTx { url: None };
     machine
         .flush(now_ms, out, |batch| {
             seen = batch.events().len();
             url = batch.cursor().map(alloc::string::String::from);
-            batch.write_cursor(&mut tx).unwrap();
             Ok::<(), ()>(())
         })
         .unwrap();
@@ -128,9 +126,7 @@ fn failed_flush_keeps_events_and_retries() {
         assert_eq!(batch.cursor(), Some(CURSOR2));
         Err(())
     });
-    assert_eq!(err, Err(crate::FlushError::Commit(())));
-    let skipped = poll.flush(due, &mut out, |_| Ok::<(), ()>(()));
-    assert_eq!(skipped, Err(crate::FlushError::Cursor));
+    assert_eq!(err, Err(()));
     assert_eq!(poll.fetch_base_url(), CURSOR1);
     out.clear();
     poll.tick(due, &mut out);
@@ -298,19 +294,16 @@ fn empty_response_writes_only_a_changed_cursor() {
     let mut out = PollOut::new();
     ready(&mut changed, &mut out);
     accept(&mut changed, &mut out, split(Some(CURSOR2), 0, 0), 2);
-    let mut tx = crate::tests_poll_tx::CursorTx { url: None };
     let mut ran = false;
     changed
         .flush(2, &mut out, |batch| {
             ran = true;
             assert!(batch.events().is_empty());
             assert_eq!(batch.cursor(), Some(CURSOR2));
-            batch.write_cursor(&mut tx).unwrap();
             Ok::<(), ()>(())
         })
         .unwrap();
     assert!(ran);
-    assert_eq!(tx.url.as_deref(), Some(CURSOR2));
     assert_eq!(changed.fetch_base_url(), CURSOR2);
 }
 

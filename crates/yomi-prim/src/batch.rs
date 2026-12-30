@@ -101,6 +101,15 @@ impl<T> BatchingQueue<T> {
         self.take(out);
     }
 
+    /// Drops the current batch. A window that has elapsed at `now_ms` counts as flushed.
+    pub fn discard_batch(&mut self, now_ms: u64) {
+        self.record(now_ms);
+        self.items.clear();
+        self.bytes = 0;
+        self.opened_at = None;
+        self.flush_noted = false;
+    }
+
     /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`. A window that has elapsed at `now_ms` counts as flushed.
     pub fn shutdown_drain(&mut self, out: &mut Vec<T>, now_ms: u64) {
         self.record(now_ms);
@@ -204,6 +213,13 @@ mod tests {
         early.drain_batch(&mut out, 15);
         assert_eq!(out, [b'c']);
         assert_eq!(early.count(Counter::BatchFlushed), 0);
+
+        let mut dropped = BatchingQueue::new(4, 100, 16);
+        assert_eq!(dropped.push(b'd', 10, 0), Ok(false));
+        dropped.discard_batch(16);
+        assert_eq!(dropped.flush_deadline_ms(), None);
+        assert_eq!(dropped.count(Counter::BatchFlushed), 1);
+        assert_eq!(dropped.push(b'e', 10, 16), Ok(false));
     }
 
     #[test]

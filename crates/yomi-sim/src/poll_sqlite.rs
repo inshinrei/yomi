@@ -127,7 +127,7 @@ fn commit_edge(
     machine: &mut LongPollMachine,
     now_ms: u64,
     out: &mut PollOut,
-) -> Result<(), yomi_net::FlushError<StorageError>> {
+) -> Result<(), StorageError> {
     machine.flush(now_ms, out, |batch| {
         yomi_outbox::edge_commit(store, worker, edge, now_ms, |cx| {
             for event in batch.events() {
@@ -267,7 +267,7 @@ fn sqlite_failed_flush_retries_without_losing_events() {
             Err(StorageError::Io)
         })
     });
-    assert_eq!(err, Err(yomi_net::FlushError::Commit(StorageError::Io)));
+    assert_eq!(err, Err(StorageError::Io));
     assert_eq!(
         store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
         Some(CURSOR1)
@@ -289,6 +289,53 @@ fn sqlite_failed_flush_retries_without_losing_events() {
         store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
         Some(CURSOR2)
     );
+}
+
+#[test]
+fn sqlite_hidden_flush_commits_after_visible() {
+    let path = scratch("hidden");
+    let mut native = open_migrated(&path);
+    native.write_tx(|tx| tx.put_poll_url(CURSOR1)).unwrap();
+    let commits = Rc::new(Cell::new(0));
+    let (mut machine, mut out) = start_from_store(&native);
+    let mut store = CountStore {
+        store: &mut native,
+        commits: Rc::clone(&commits),
+    };
+    deliver(&mut machine, &mut out, burst(1, CURSOR2), 1);
+    machine.set_visible(false, 2, &mut out);
+    let mut ran = false;
+    machine
+        .flush(20, &mut out, |_| {
+            ran = true;
+            Ok::<(), StorageError>(())
+        })
+        .unwrap();
+    assert!(!ran);
+    assert_eq!(commits.get(), 0);
+    assert_eq!(
+        store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
+        Some(CURSOR1)
+    );
+    machine.set_visible(true, 21, &mut out);
+    let mut worker = OutboxWorker::with_defaults();
+    let mut edge = yomi_outbox::open_edge(&store).unwrap();
+    commit_edge(
+        &mut store,
+        &mut worker,
+        &mut edge,
+        &mut machine,
+        21,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(commits.get(), 1);
+    assert!(remote_bound(store.store, 1));
+    assert_eq!(
+        store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
+        Some(CURSOR2)
+    );
+    assert_eq!(machine.fetch_base_url(), CURSOR2);
 }
 
 #[test]

@@ -47,18 +47,13 @@ pub enum PollError {
     Split,
 }
 
-/// Flush failure. A skipped cursor write is a failed flush.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlushError<E> {
-    Commit(E),
-    Cursor,
-}
-
 /// One borrowed commit batch. The cursor is written through [`Self::write_cursor`].
+///
+/// The commit closure must call [`Self::write_cursor`] inside the same
+/// transaction that applies [`Self::events`].
 pub struct PollBatch<'a> {
     events: &'a [Vec<u8>],
     cursor: Option<&'a str>,
-    wrote: bool,
 }
 
 impl PollBatch<'_> {
@@ -70,11 +65,10 @@ impl PollBatch<'_> {
         self.cursor
     }
 
-    pub fn write_cursor(&mut self, tx: &mut dyn StorageTx) -> Result<(), StorageError> {
+    pub fn write_cursor(&self, tx: &mut dyn StorageTx) -> Result<(), StorageError> {
         if let Some(url) = self.cursor {
             tx.put_poll_url(url)?;
         }
-        self.wrote = true;
         Ok(())
     }
 }
@@ -119,7 +113,6 @@ pub struct LongPollMachine {
     batch: BatchingQueue<Vec<u8>>,
     pending: VecDeque<Vec<u8>>,
     pending_url: Option<CompactString>,
-    cleared: Vec<Vec<u8>>,
 }
 
 impl LongPollMachine {
@@ -140,7 +133,6 @@ impl LongPollMachine {
             batch: BatchingQueue::new(BATCH_ITEMS, BATCH_BYTES, BATCH_WINDOW_MS),
             pending: VecDeque::new(),
             pending_url: None,
-            cleared: Vec::new(),
         }
     }
 
@@ -207,7 +199,6 @@ impl LongPollMachine {
         self.batch.shutdown_discard();
         self.pending.clear();
         self.pending_url = None;
-        self.cleared.clear();
         self.fetch_base_url = CompactString::new("");
         self.fetch_timeout_ms = 0;
         self.phase = Phase::Idle;
@@ -235,14 +226,12 @@ impl LongPollMachine {
     }
 
     /// Commit at most one batch. On error the queued events stay untouched.
-    pub fn flush<E, F>(
-        &mut self,
-        now_ms: u64,
-        out: &mut PollOut,
-        commit: F,
-    ) -> Result<(), FlushError<E>>
+    ///
+    /// The commit closure must call [`PollBatch::write_cursor`] inside the same
+    /// transaction that applies the batch events.
+    pub fn flush<E, F>(&mut self, now_ms: u64, out: &mut PollOut, commit: F) -> Result<(), E>
     where
-        F: FnOnce(&mut PollBatch<'_>) -> Result<(), E>,
+        F: FnOnce(&PollBatch<'_>) -> Result<(), E>,
     {
         let Phase::Committing { due_ms, .. } = self.phase else {
             return Ok(());
@@ -255,19 +244,13 @@ impl LongPollMachine {
         } else {
             None
         };
-        let mut batch = PollBatch {
+        let batch = PollBatch {
             events: self.batch.make_contiguous(),
             cursor,
-            wrote: false,
         };
-        commit(&mut batch).map_err(FlushError::Commit)?;
-        if batch.cursor.is_some() && !batch.wrote {
-            return Err(FlushError::Cursor);
-        }
+        commit(&batch)?;
         let finished = self.pending.is_empty();
-        self.cleared.clear();
-        self.batch.drain_batch(&mut self.cleared, now_ms);
-        self.cleared.clear();
+        self.batch.discard_batch(now_ms);
         if finished {
             if let Some(url) = self.pending_url.take() {
                 self.fetch_base_url = url;

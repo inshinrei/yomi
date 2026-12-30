@@ -88,6 +88,17 @@ fn hidden_flush_does_not_write_until_visible() {
     assert!(!ran);
     poll.set_visible(true, 21, &mut out);
     assert!(poll.next_due_ms().is_some());
+    let mut seen = 0;
+    let mut url = None;
+    poll.flush(21, &mut out, |batch| {
+        seen = batch.events().len();
+        url = batch.cursor().map(alloc::string::String::from);
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
+    assert_eq!(url.as_deref(), Some(crate::tests_poll::CURSOR2));
+    assert_eq!(poll.fetch_base_url(), crate::tests_poll::CURSOR2);
 }
 
 #[test]
