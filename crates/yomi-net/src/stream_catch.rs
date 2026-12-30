@@ -31,6 +31,7 @@ impl StreamMachine {
         ) {
             Ingest::Held => {}
             Ingest::Overflow(frame) => self.on_overflow(index, frame, now_ms, out),
+            Ingest::Exhausted => self.evict_for_resync(index, now_ms, out),
         }
         self.issue_slot(index, now_ms, out);
     }
@@ -80,6 +81,10 @@ impl StreamMachine {
                 Ingest::Held => {}
                 Ingest::Overflow(frame) => {
                     self.on_overflow(index, frame, now_ms, out);
+                    return;
+                }
+                Ingest::Exhausted => {
+                    self.evict_for_resync(index, now_ms, out);
                     return;
                 }
             }
@@ -238,7 +243,7 @@ impl StreamMachine {
         });
     }
 
-    fn start_resync(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
+    pub(crate) fn start_resync(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
         let catch_gen = self.catch.next();
         self.slots[index].sync = Sync::Flight {
             catch_gen,
@@ -249,40 +254,6 @@ impl StreamMachine {
             stream: self.slots[index].key,
             catch_gen,
         });
-    }
-
-    fn on_overflow(&mut self, index: usize, frame: StreamFrame, now_ms: u64, out: &mut StreamOut) {
-        if crate::stream_gap::Slot::frame_over_cap(frame.bytes.len()) {
-            self.evict_for_resync(index, now_ms, out);
-            return;
-        }
-        let victim = self.largest_holder().unwrap_or(index);
-        if victim != index {
-            self.evict_for_resync(victim, now_ms, out);
-            match self.slots[index].hold(frame, &mut self.budget) {
-                Ingest::Held => return,
-                Ingest::Overflow(_) => {}
-            }
-        }
-        self.evict_for_resync(index, now_ms, out);
-    }
-
-    fn largest_holder(&self) -> Option<usize> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| !slot.pending.is_empty())
-            .max_by_key(|(_, slot)| (slot.held_frames(), slot.pending_bytes))
-            .map(|(index, _)| index)
-    }
-
-    fn evict_for_resync(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
-        self.slots[index].dropped = true;
-        self.slots[index].clear_pending(&mut self.budget);
-        if self.slots[index].in_resync() {
-            return;
-        }
-        self.start_resync(index, now_ms, out);
     }
 
     fn fail_flight(

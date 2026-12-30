@@ -248,6 +248,14 @@ fn gap_byte_cap_overflow_requests_resync() {
 fn seq_max_overflow_requests_resync() {
     let mut rig = sse();
     rig.open();
+    let other = crate::StreamKey(2);
+    rig.machine
+        .add_stream(other, None, 0, &mut rig.out)
+        .unwrap();
+    rig.machine
+        .on_frame(rig.cancel, other, 1, b"a".to_vec(), 1, &mut rig.out);
+    rig.machine
+        .on_frame(rig.cancel, other, 3, b"c".to_vec(), 1, &mut rig.out);
     rig.machine
         .restore_applied(KEY, u64::MAX, 1, &mut rig.out)
         .unwrap();
@@ -260,7 +268,25 @@ fn seq_max_overflow_requests_resync() {
             .iter()
             .any(|sync| matches!(sync, StreamSync::Resync { stream, .. } if *stream == KEY))
     );
+    assert!(
+        !rig.out
+            .sync
+            .iter()
+            .any(|sync| matches!(sync, StreamSync::Resync { stream, .. } if *stream == other))
+    );
     assert!(rig.out.deliver.is_empty());
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, other, 2, b"b".to_vec(), 3, &mut rig.out);
+    assert_eq!(
+        rig.out
+            .deliver
+            .iter()
+            .filter(|frame| frame.stream == other)
+            .map(|frame| frame.seq)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
 }
 
 fn finish_open_if_any(rig: &mut Rig, now_ms: u64) {

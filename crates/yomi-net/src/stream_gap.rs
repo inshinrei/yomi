@@ -2,7 +2,8 @@ use alloc::vec::Vec;
 
 use yomi_prim::CancelGen;
 
-use crate::stream::{GAP_BYTE_CAP, GAP_FRAME_CAP, StreamFrame, StreamKey};
+use crate::stream::{GAP_BYTE_CAP, GAP_FRAME_CAP, StreamFrame, StreamKey, StreamOut};
+use crate::stream_machine::StreamMachine;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Sync {
@@ -38,6 +39,7 @@ pub(crate) struct Slot {
 pub(crate) enum Ingest {
     Held,
     Overflow(StreamFrame),
+    Exhausted,
 }
 
 pub(crate) struct Budget {
@@ -74,6 +76,9 @@ impl Slot {
         budget: &mut Budget,
         deliver: &mut Vec<StreamFrame>,
     ) -> Ingest {
+        if self.exhausted(frame.seq) {
+            return Ingest::Exhausted;
+        }
         if self.holds_live() {
             return self.hold(frame, budget);
         }
@@ -86,12 +91,11 @@ impl Slot {
         budget: &mut Budget,
         deliver: &mut Vec<StreamFrame>,
     ) -> Ingest {
+        if self.exhausted(frame.seq) {
+            return Ingest::Exhausted;
+        }
         if self.delivered == Some(u64::MAX) {
-            return if frame.seq == u64::MAX {
-                Ingest::Held
-            } else {
-                Ingest::Overflow(frame)
-            };
+            return Ingest::Held;
         }
         if self.is_stale(frame.seq) || self.pending.iter().any(|held| held.seq == frame.seq) {
             return Ingest::Held;
@@ -177,6 +181,10 @@ impl Slot {
         )
     }
 
+    fn exhausted(&self, seq: u64) -> bool {
+        self.delivered == Some(u64::MAX) && seq != u64::MAX
+    }
+
     fn next_seq(&self) -> Option<u64> {
         match self.delivered {
             Some(u64::MAX) | None => None,
@@ -188,7 +196,7 @@ impl Slot {
         self.delivered.is_some_and(|delivered| seq <= delivered)
     }
 
-    pub fn hold(&mut self, frame: StreamFrame, budget: &mut Budget) -> Ingest {
+    fn hold(&mut self, frame: StreamFrame, budget: &mut Budget) -> Ingest {
         if self.is_stale(frame.seq) || self.pending.iter().any(|held| held.seq == frame.seq) {
             return Ingest::Held;
         }
@@ -203,14 +211,6 @@ impl Slot {
         self.pending_bytes += bytes;
         self.pending.push(frame);
         Ingest::Held
-    }
-
-    pub fn frame_over_cap(bytes: usize) -> bool {
-        bytes > GAP_BYTE_CAP
-    }
-
-    pub fn held_frames(&self) -> usize {
-        self.pending.len()
     }
 
     pub fn drain(&mut self, budget: &mut Budget, deliver: &mut Vec<StreamFrame>) {
@@ -242,6 +242,50 @@ impl Slot {
                 index += 1;
             }
         }
+    }
+}
+
+impl StreamMachine {
+    pub(crate) fn on_overflow(
+        &mut self,
+        index: usize,
+        frame: StreamFrame,
+        now_ms: u64,
+        out: &mut StreamOut,
+    ) {
+        if frame.bytes.len() > GAP_BYTE_CAP {
+            self.evict_for_resync(index, now_ms, out);
+            return;
+        }
+        let victim = self.largest_holder().unwrap_or(index);
+        if victim != index {
+            self.evict_for_resync(victim, now_ms, out);
+            if matches!(
+                self.slots[index].hold(frame, &mut self.budget),
+                Ingest::Held
+            ) {
+                return;
+            }
+        }
+        self.evict_for_resync(index, now_ms, out);
+    }
+
+    pub(crate) fn evict_for_resync(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
+        self.slots[index].dropped = true;
+        self.slots[index].clear_pending(&mut self.budget);
+        if self.slots[index].in_resync() {
+            return;
+        }
+        self.start_resync(index, now_ms, out);
+    }
+
+    fn largest_holder(&self) -> Option<usize> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| !slot.pending.is_empty())
+            .max_by_key(|(_, slot)| (slot.pending.len(), slot.pending_bytes))
+            .map(|(index, _)| index)
     }
 }
 
