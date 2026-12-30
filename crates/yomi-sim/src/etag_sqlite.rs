@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use yomi_apple::NativeStore;
 use yomi_net::{
-    EtagPollConfig, EtagPollOut, EtagPoller, FinishKind, HostOutcome, HostResult, NetMachine,
-    NetOut, PollSpec, Target,
+    EtagPollConfig, EtagPoller, FinishKind, HostOutcome, HostResult, NetMachine, NetOut, PollSpec,
+    Target,
 };
 use yomi_prim::DirtyBitset;
 use yomi_storage::{
@@ -82,17 +82,16 @@ fn ready() -> (NetMachine, EtagPoller, NetOut) {
     net.set_online(true, 0, &mut out);
     net.set_api_base(Some("https://api.example".into()), 0, &mut out);
     net.set_session_live(true, 0, &mut out);
-    let mut poller = EtagPoller::new(EtagPollConfig::DEFAULT);
+    let mut poller = EtagPoller::new(EtagPollConfig::DEFAULT, 20);
     poller.set_session_live(true, 0, &mut net, &mut out);
     poller.set_online(true, 0, &mut net, &mut out);
     poller
-        .upsert(
+        .add(
             PollSpec {
                 key: 1,
                 interval_ms: 1_000,
                 pause_when_hidden: true,
                 last_etag: None,
-                next_due_ms: 0,
             },
             Target::Session("/v1/state".into()),
             0,
@@ -102,43 +101,48 @@ fn ready() -> (NetMachine, EtagPoller, NetOut) {
     (net, poller, out)
 }
 
-fn reply(
-    net: &mut NetMachine,
-    poller: &mut EtagPoller,
-    out: &mut NetOut,
-    poll_out: &mut EtagPollOut,
-    status: u16,
-    etag: Option<&str>,
-    now: u64,
-) {
-    let send = out.send.last().unwrap().clone();
-    out.clear();
-    net.on_outcome(
-        HostOutcome {
-            req_id: send.req_id,
-            cancel_gen: send.cancel_gen,
-            result: HostResult::Http {
-                status,
-                body: if status == 304 {
-                    Vec::new()
-                } else {
-                    b"row".to_vec()
-                },
-                etag: etag.map(Into::into),
-            },
-        },
-        now,
-        0,
-        out,
-    );
-    let finish = out.finish.last().unwrap().clone();
-    assert_eq!(finish.kind, FinishKind::Ok);
-    poll_out.clear();
-    poller.on_finish(&finish, now, 0, poll_out);
+struct Drive<'a> {
+    net: NetMachine,
+    poller: EtagPoller,
+    store: CountStore<'a>,
+    dirty: DirtyBitset,
+    out: NetOut,
 }
 
-fn apply_200(store: &mut CountStore<'_>, body: &[u8]) {
-    store.write_tx(|tx| tx.put_entity(1, 1, body)).unwrap();
+impl Drive<'_> {
+    fn reply(&mut self, status: u16, etag: Option<&str>, now: u64) {
+        let send = self.out.send.last().unwrap().clone();
+        self.out.clear();
+        self.net.on_outcome(
+            HostOutcome {
+                req_id: send.req_id,
+                cancel_gen: send.cancel_gen,
+                result: HostResult::Http {
+                    status,
+                    body: if status == 304 {
+                        Vec::new()
+                    } else {
+                        b"row".to_vec()
+                    },
+                    etag: etag.map(Into::into),
+                },
+            },
+            now,
+            0,
+            &mut self.out,
+        );
+        let finish = self.out.finish.last().unwrap().clone();
+        assert_eq!(finish.kind, FinishKind::Ok);
+        let store = &mut self.store;
+        let dirty = &mut self.dirty;
+        self.poller
+            .on_finish(&finish, now, |_, _, body| {
+                store.write_tx(|tx| tx.put_entity(1, 1, body))?;
+                dirty.mark(1);
+                Ok::<(), StorageError>(())
+            })
+            .unwrap();
+    }
 }
 
 #[test]
@@ -146,47 +150,31 @@ fn sqlite_http_304_writes_nothing_and_200_writes_once() {
     let path = scratch("etag");
     let mut native = open_migrated(&path);
     let commits = Rc::new(Cell::new(0));
-    let mut store = CountStore {
+    let store = CountStore {
         store: &mut native,
         commits: Rc::clone(&commits),
     };
-    let (mut net, mut poller, mut out) = ready();
-    let mut poll_out = EtagPollOut::new();
-    let mut dirty = DirtyBitset::<4>::default();
-    reply(
-        &mut net,
-        &mut poller,
-        &mut out,
-        &mut poll_out,
-        200,
-        Some("\"v1\""),
-        1,
-    );
-    assert_eq!(poll_out.apply.len(), 1);
-    apply_200(&mut store, &poll_out.apply[0].body);
-    dirty.mark(1);
-    poller.applied(1, 1).unwrap();
+    let (net, poller, out) = ready();
+    let mut drive = Drive {
+        net,
+        poller,
+        store,
+        dirty: DirtyBitset::<4>::default(),
+        out,
+    };
+    drive.reply(200, Some("\"v1\""), 1);
     assert_eq!(commits.get(), 1);
-    assert_eq!(store.read_tx(|rx| rx.entity_count()).unwrap(), 1);
+    assert_eq!(drive.store.read_tx(|rx| rx.entity_count()).unwrap(), 1);
     let mut marked = DirtyBitset::default();
     marked.mark(1);
-    assert!(dirty.intersects(&marked));
+    assert!(drive.dirty.intersects(&marked));
 
-    dirty.clear_all();
-    let due = poller.next_due_ms().unwrap();
-    out.clear();
-    poller.drive(&mut net, due, &mut out);
-    reply(
-        &mut net,
-        &mut poller,
-        &mut out,
-        &mut poll_out,
-        304,
-        None,
-        due,
-    );
-    assert!(poll_out.apply.is_empty());
+    drive.dirty.clear_all();
+    let due = drive.poller.next_due_ms().unwrap();
+    drive.out.clear();
+    drive.poller.drive(&mut drive.net, due, &mut drive.out);
+    drive.reply(304, None, due);
     assert_eq!(commits.get(), 1);
-    assert_eq!(store.read_tx(|rx| rx.entity_count()).unwrap(), 1);
-    assert!(!dirty.intersects(&marked));
+    assert_eq!(drive.store.read_tx(|rx| rx.entity_count()).unwrap(), 1);
+    assert!(!drive.dirty.intersects(&marked));
 }

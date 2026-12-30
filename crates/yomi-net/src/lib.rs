@@ -16,13 +16,8 @@
 extern crate alloc;
 
 mod config;
-mod etag;
 mod etag_poll;
-mod etag_poll_config;
-mod etag_poll_machine;
 mod interest;
-mod interest_config;
-mod interest_machine;
 mod machine;
 mod poll;
 mod poll_config;
@@ -38,13 +33,10 @@ mod stream_machine;
 mod types;
 
 pub use config::RetryConfig;
-pub use etag::ETAG_MAX_BYTES;
-pub use etag_poll::{EtagPollError, EtagPollOut, PollApply, PollSpec};
-pub use etag_poll_config::EtagPollConfig;
-pub use etag_poll_machine::EtagPoller;
-pub use interest::{InterestBatch, InterestError, InterestOut};
-pub use interest_config::InterestConfig;
-pub use interest_machine::InterestSet;
+pub use etag_poll::{ETAG_MAX_BYTES, EtagPollConfig, EtagPollError, EtagPoller, PollSpec};
+pub use interest::{
+    InterestBatch, InterestConfig, InterestError, InterestOut, InterestSet, InterestTtl,
+};
 pub use machine::NetMachine;
 pub use poll::{PollBatch, PollError, PollOut, PollSplit};
 pub use poll_config::PollConfig;
@@ -115,6 +107,7 @@ const _: () = {
     assert!(size_of::<InterestError>() == 1 && align_of::<InterestError>() == 1);
     assert!(size_of::<EtagPollError>() == 1 && align_of::<EtagPollError>() == 1);
     assert!(size_of::<InterestConfig>() == 16 && align_of::<InterestConfig>() == 4);
+    assert!(size_of::<InterestTtl>() == 8 && align_of::<InterestTtl>() == 4);
     assert!(size_of::<EtagPollConfig>() == 20 && align_of::<EtagPollConfig>() == 4);
 };
 
@@ -140,9 +133,7 @@ const _: () = {
     assert!(size_of::<InterestBatch>() == 48 && align_of::<InterestBatch>() == 8);
     assert!(size_of::<InterestOut>() == 48 && align_of::<InterestOut>() == 8);
     assert!(size_of::<InterestSet>() == 56 && align_of::<InterestSet>() == 8);
-    assert!(size_of::<PollSpec>() == 48 && align_of::<PollSpec>() == 8);
-    assert!(size_of::<PollApply>() == 56 && align_of::<PollApply>() == 8);
-    assert!(size_of::<EtagPollOut>() == 24 && align_of::<EtagPollOut>() == 8);
+    assert!(size_of::<PollSpec>() == 40 && align_of::<PollSpec>() == 8);
     assert!(size_of::<EtagPoller>() == 56 && align_of::<EtagPoller>() == 8);
 };
 
@@ -168,8 +159,6 @@ const _: () = {
     assert!(size_of::<InterestBatch>() == 32 && align_of::<InterestBatch>() == 8);
     assert!(size_of::<InterestOut>() == 24 && align_of::<InterestOut>() == 4);
     assert!(size_of::<InterestSet>() == 40 && align_of::<InterestSet>() == 8);
-    assert!(size_of::<PollSpec>() == 32 && align_of::<PollSpec>() == 8);
-    assert!(size_of::<PollApply>() == 32 && align_of::<PollApply>() == 4);
-    assert!(size_of::<EtagPollOut>() == 12 && align_of::<EtagPollOut>() == 4);
+    assert!(size_of::<PollSpec>() == 24 && align_of::<PollSpec>() == 4);
     assert!(size_of::<EtagPoller>() == 48 && align_of::<EtagPoller>() == 8);
 };

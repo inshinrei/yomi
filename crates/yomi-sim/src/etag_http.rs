@@ -1,8 +1,7 @@
 #![cfg(test)]
 
 use yomi_net::{
-    EtagPollConfig, EtagPollOut, EtagPoller, HostOutcome, HostResult, NetMachine, NetOut, PollSpec,
-    Target,
+    EtagPollConfig, EtagPoller, HostOutcome, HostResult, NetMachine, NetOut, PollSpec, Target,
 };
 use yomi_prim::DirtyBitset;
 
@@ -13,7 +12,6 @@ struct Host {
     net: NetMachine,
     poller: EtagPoller,
     net_out: NetOut,
-    poll_out: EtagPollOut,
     sent: Vec<(ReqId, yomi_net::HttpRequestEffect)>,
     dirty: DirtyBitset,
     writes: u32,
@@ -31,17 +29,16 @@ impl Host {
             &mut net_out,
         );
         net.set_session_live(true, sim.clock(), &mut net_out);
-        let mut poller = EtagPoller::new(EtagPollConfig::DEFAULT);
+        let mut poller = EtagPoller::new(EtagPollConfig::DEFAULT, 20);
         poller.set_session_live(true, sim.clock(), &mut net, &mut net_out);
         poller.set_online(true, sim.clock(), &mut net, &mut net_out);
         poller
-            .upsert(
+            .add(
                 PollSpec {
                     key: 1,
                     interval_ms: 1_000,
                     pause_when_hidden: true,
                     last_etag: None,
-                    next_due_ms: 0,
                 },
                 Target::Session("/v1/state".into()),
                 sim.clock(),
@@ -53,7 +50,6 @@ impl Host {
             net,
             poller,
             net_out,
-            poll_out: EtagPollOut::new(),
             sent: Vec::new(),
             dirty: DirtyBitset::default(),
             writes: 0,
@@ -103,22 +99,18 @@ impl Host {
                 &mut self.net_out,
             );
             if let Some(finish) = self.net_out.finish.last() {
-                self.poll_out.clear();
+                let writes = &mut self.writes;
+                let dirty = &mut self.dirty;
                 self.poller
-                    .on_finish(finish, self.sim.clock(), 0, &mut self.poll_out);
+                    .on_finish(finish, self.sim.clock(), |_, _, _| {
+                        *writes = writes.saturating_add(1);
+                        dirty.mark(1);
+                        Ok::<(), ()>(())
+                    })
+                    .unwrap();
             }
         }
-        self.apply_if_needed();
         self.flush();
-    }
-
-    fn apply_if_needed(&mut self) {
-        if self.poll_out.apply.is_empty() {
-            return;
-        }
-        self.writes = self.writes.saturating_add(1);
-        self.dirty.mark(1);
-        self.poller.applied(1, self.sim.clock()).unwrap();
     }
 }
 

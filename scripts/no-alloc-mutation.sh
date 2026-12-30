@@ -120,19 +120,7 @@ awk -v marker="$etag_marker" '
 mv "$mutated" "$etag_tests"
 mutated=$(mktemp)
 
-set +e
-cargo test --locked -p yomi-bench --lib -- etag_tests::http_304_path_from_host_outcome_to_reschedule_allocates_nothing --exact >"$log" 2>&1
-status=$?
-set -e
-if [[ "$status" -eq 0 ]]; then
-  fail_log "NoAllocGuard did not fail after inserting Box::new(1) on the 304 path"
-fi
-if grep -F "could not compile" "$log" >/dev/null; then
-  fail_log "mutated 304 guard test did not compile"
-fi
-if ! grep -F "etag_tests::http_304_path_from_host_outcome_to_reschedule_allocates_nothing" "$log" >/dev/null; then
-  fail_log "304 guard test did not run"
-fi
+expect_running_failure "etag_tests::http_304_path_from_host_outcome_to_reschedule_allocates_nothing" "304 path"
 if ! grep -F "NoAllocGuard saw an AllocTag::Ours allocation" "$log" >/dev/null; then
   fail_log "mutated 304 guard test failed without the guard panic"
 fi

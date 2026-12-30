@@ -1,13 +1,13 @@
 #![cfg(test)]
 
 use yomi_id::{EntityKey, EntityKind};
-use yomi_net::{InterestConfig, InterestOut, InterestSet};
+use yomi_net::{InterestConfig, InterestOut, InterestSet, InterestTtl};
 
 use crate::{Answer, ClockPort, NetPort, ReqId, Sim};
 
 fn key(local: u64) -> EntityKey {
     EntityKey {
-        kind: EntityKind(1),
+        kind: EntityKind(9),
         local_raw: local,
     }
 }
@@ -23,7 +23,8 @@ impl Host {
     fn ready(seed: u64) -> Self {
         let sim = Sim::new(seed);
         let mut set = InterestSet::new(InterestConfig::DEFAULT);
-        set.declare_kind(1, 1_000).unwrap();
+        set.declare_kind(1, InterestTtl::Renew { ttl_ms: 1_000 })
+            .unwrap();
         let mut out = InterestOut::new();
         set.set_session_live(true, sim.clock(), &mut out);
         set.set_online(true, sim.clock(), &mut out);
@@ -59,7 +60,6 @@ impl Host {
                 batch.cancel_gen,
                 ok,
                 self.sim.clock(),
-                0,
                 &mut self.out,
             );
         }
@@ -82,7 +82,7 @@ fn sim_unsubscribing_viewport_keys_stops_ttl_renewal() {
     host.sim
         .advance(due.saturating_sub(host.sim.clock()))
         .unwrap();
-    host.set.tick(host.sim.clock(), 0, &mut host.out);
+    host.set.tick(host.sim.clock(), &mut host.out);
     host.flush();
     assert_eq!(host.sent.len(), 2);
     assert_eq!(host.sent[1].1.keys, vec![key(1)]);
