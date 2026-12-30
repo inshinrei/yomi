@@ -1,4 +1,4 @@
-use crate::types::{AuthClass, AuthRecover, RecoverKind, RecoverResult};
+use crate::types::{AuthRecover, RecoverKind, RecoverResult};
 
 #[derive(Clone, Copy)]
 struct Live {
@@ -12,12 +12,6 @@ pub(crate) struct Recovery {
     last_ok: bool,
     next_id: u64,
     timeout_ms: u32,
-}
-
-pub(crate) enum RecoverHit {
-    None,
-    Ok,
-    Fail,
 }
 
 impl Recovery {
@@ -47,15 +41,10 @@ impl Recovery {
         self.live.map(|live| live.deadline_ms)
     }
 
-    pub(crate) fn start(&mut self, class: AuthClass, now_ms: u64) -> Option<AuthRecover> {
+    pub(crate) fn start(&mut self, kind: RecoverKind, now_ms: u64) -> Option<AuthRecover> {
         if self.live.is_some() {
             return None;
         }
-        let kind = match class {
-            AuthClass::RefreshCredentials => RecoverKind::Refresh,
-            AuthClass::RestartSession => RecoverKind::Restart,
-            AuthClass::NotAuth | AuthClass::RequiresUser => return None,
-        };
         let recover_id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.live = Some(Live {
@@ -65,21 +54,15 @@ impl Recovery {
         Some(AuthRecover { recover_id, kind })
     }
 
-    pub(crate) fn on_result(&mut self, result: RecoverResult) -> RecoverHit {
-        let Some(live) = self.live else {
-            return RecoverHit::None;
-        };
+    pub(crate) fn on_result(&mut self, result: RecoverResult) -> Option<bool> {
+        let live = self.live?;
         if result.recover_id != live.recover_id {
-            return RecoverHit::None;
+            return None;
         }
         self.live = None;
         self.burst = self.burst.saturating_add(1);
         self.last_ok = result.ok;
-        if result.ok {
-            RecoverHit::Ok
-        } else {
-            RecoverHit::Fail
-        }
+        Some(result.ok)
     }
 
     pub(crate) fn expire(&mut self, now_ms: u64) -> bool {

@@ -4,10 +4,11 @@ use compact_str::CompactString;
 use yomi_prim::{CancelGen, FlightRole, InFlightTable};
 
 use crate::config::RetryConfig;
-use crate::dedupe::{FlightId, flight_id};
-use crate::hold::{Held, HoldState, abort, drop_held, finish, is_session, push_send, ready_target};
+use crate::hold::{
+    FlightId, Held, HoldState, abort, finish, flight_id, is_session, push_send, ready_target,
+};
 use crate::rate::{Rates, clamp_retry_after};
-use crate::recover::{RecoverHit, Recovery};
+use crate::recover::Recovery;
 use crate::retry::{Class, classify, finish_kind, retry_delay_ms};
 use crate::ring::ApiErrorsRing;
 use crate::types::{
@@ -80,7 +81,7 @@ impl NetMachine {
             HoldState::Retry { .. }
             | HoldState::Throttle { .. }
             | HoldState::Waiting
-            | HoldState::Parked => None,
+            | HoldState::Parked { .. } => None,
         });
         held.chain(self.recover.deadline_ms()).min()
     }
@@ -114,22 +115,13 @@ impl NetMachine {
     pub fn reset_session(&mut self, out: &mut NetOut) {
         self.session_live = false;
         self.recover.clear();
-        self.drop_session_flights(out);
         let mut index = 0;
         while index < self.held.len() {
             if !is_session(&self.held[index].call) {
                 index += 1;
                 continue;
             }
-            let held = self.held.remove(index);
-            if flight_id(&held.call).is_some() {
-                if let HoldState::Inflight { cancel_gen, .. } = held.state {
-                    abort(held.call.req_id, cancel_gen, out);
-                }
-            } else {
-                self.waiters = self.waiters.saturating_sub(1);
-                drop_held(held, FinishKind::Cancelled, out);
-            }
+            self.finish_held(index, 0, FinishKind::Cancelled, Vec::new(), out);
         }
     }
 
@@ -194,8 +186,6 @@ impl NetMachine {
             state: HoldState::Waiting,
             recovered: false,
             sent_burst: self.recover.burst(),
-            auth_status: 0,
-            auth_body: Vec::new(),
         });
         self.begin(self.held.len() - 1, 0, now_ms, out);
         Ok(())
@@ -212,8 +202,7 @@ impl NetMachine {
         if flight_id(&self.held[index].call).is_some() {
             return;
         }
-        self.waiters = self.waiters.saturating_sub(1);
-        drop_held(self.held.remove(index), FinishKind::Cancelled, out);
+        self.finish_held(index, 0, FinishKind::Cancelled, Vec::new(), out);
     }
 
     pub fn on_outcome(
@@ -235,9 +224,9 @@ impl NetMachine {
         };
         if is_session(&self.held[index].call)
             && outcome.auth != AuthClass::NotAuth
-            && matches!(outcome.result, HostResult::Http { .. })
+            && let HostResult::Http { status, body, .. } = outcome.result
         {
-            self.on_auth(index, outcome, now_ms, out);
+            self.on_auth(index, status, body, outcome.auth, now_ms, out);
             return;
         }
         self.apply_outcome(index, outcome, now_ms, jitter_u64, out);
@@ -245,18 +234,18 @@ impl NetMachine {
 
     pub fn on_recover(&mut self, result: RecoverResult, now_ms: u64, out: &mut NetOut) {
         match self.recover.on_result(result) {
-            RecoverHit::None => {}
-            RecoverHit::Ok => {
+            None => {}
+            Some(true) => {
                 self.unpark();
                 self.release_ready(now_ms, out);
             }
-            RecoverHit::Fail => self.fail_recovery(out),
+            Some(false) => self.fail_recovery(now_ms, out),
         }
     }
 
     pub fn tick(&mut self, now_ms: u64, jitter_u64: u64, out: &mut NetOut) {
         if self.recover.expire(now_ms) {
-            self.fail_recovery(out);
+            self.fail_recovery(now_ms, out);
         }
         self.expire_inflight(now_ms, jitter_u64, out);
         self.release_ready(now_ms, out);
@@ -274,9 +263,6 @@ impl NetMachine {
     }
 
     pub(crate) fn begin(&mut self, index: usize, attempt: u8, now_ms: u64, out: &mut NetOut) {
-        if matches!(self.held[index].state, HoldState::Parked) {
-            return;
-        }
         if self.gate(&self.held[index].call).is_none() {
             return;
         }
@@ -324,7 +310,7 @@ impl NetMachine {
                 HoldState::Retry { .. }
                 | HoldState::Throttle { .. }
                 | HoldState::Inflight { .. }
-                | HoldState::Parked => continue,
+                | HoldState::Parked { .. } => continue,
             };
             self.begin(index, attempt, now_ms, out);
         }
@@ -420,22 +406,15 @@ impl NetMachine {
 
     fn fail_all(&mut self, kind: FinishKind, out: &mut NetOut) {
         self.recover.clear();
-        self.finish_all_flights(kind, out);
-        for held in self.held.drain(..) {
-            if flight_id(&held.call).is_some() {
-                if let HoldState::Inflight { cancel_gen, .. } = held.state {
-                    abort(held.call.req_id, cancel_gen, out);
-                }
-            } else {
-                drop_held(held, kind, out);
-            }
+        while !self.held.is_empty() {
+            self.finish_held(0, 0, kind, Vec::new(), out);
         }
         self.waiters = 0;
     }
 
     fn taken(&self, req_id: u64) -> bool {
         self.held.iter().any(|held| held.call.req_id == req_id)
-            || self.flights.contains_waiter(&req_id)
+            || self.flights.key_of(&req_id).is_some()
     }
 
     pub(crate) fn owner_index(&self, id: FlightId) -> Option<usize> {

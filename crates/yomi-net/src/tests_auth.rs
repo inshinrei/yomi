@@ -1,28 +1,5 @@
-use alloc::vec::Vec;
-
-use crate::tests_support::{anonymous, ready, session};
-use crate::{
-    AuthClass, FinishKind, HostOutcome, HostResult, NetMachine, NetOut, RecoverKind, RecoverResult,
-};
-
-fn classified(
-    req_id: u64,
-    send: &crate::HttpRequestEffect,
-    status: u16,
-    auth: AuthClass,
-) -> HostOutcome {
-    let mut outcome = HostOutcome::plain(
-        req_id,
-        send.cancel_gen,
-        HostResult::Http {
-            status,
-            body: Vec::new(),
-            etag: None,
-        },
-    );
-    outcome.auth = auth;
-    outcome
-}
+use crate::tests_support::{anonymous, classified, ready, session};
+use crate::{AuthClass, FinishKind, NetMachine, NetOut, RecoverKind, RecoverResult};
 
 #[test]
 fn twenty_expired_calls_start_one_refresh() {
@@ -218,6 +195,9 @@ fn recovery_failure_and_deadline_finish_parked_calls() {
     );
     assert_eq!(out.finish[0].kind, FinishKind::Auth);
     assert_eq!(out.finish[0].status, 401);
+    let error = machine.errors().get(0).expect("ring");
+    assert_eq!(error.at_ms, 2);
+    assert_eq!(error.status, 401);
 
     out.clear();
     machine.submit(session(37), 3, &mut out).unwrap();

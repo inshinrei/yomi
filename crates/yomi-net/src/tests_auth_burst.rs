@@ -1,26 +1,5 @@
-use alloc::vec::Vec;
-
-use crate::tests_support::{ready, session};
+use crate::tests_support::{classified, ready, session};
 use crate::{AuthClass, FinishKind, HostOutcome, HostResult, NetMachine, NetOut, RecoverResult};
-
-fn classified(
-    req_id: u64,
-    send: &crate::HttpRequestEffect,
-    status: u16,
-    auth: AuthClass,
-) -> HostOutcome {
-    let mut outcome = HostOutcome::plain(
-        req_id,
-        send.cancel_gen,
-        HostResult::Http {
-            status,
-            body: Vec::new(),
-            etag: None,
-        },
-    );
-    outcome.auth = auth;
-    outcome
-}
 
 #[test]
 fn late_failure_after_failed_recovery_does_not_start_another() {
@@ -101,14 +80,25 @@ fn auth_failure_inside_http_200_starts_recovery() {
     machine.submit(session(54), 0, &mut out).unwrap();
     let send = out.send[0].clone();
     out.clear();
-    machine.on_outcome(
-        classified(54, &send, 200, AuthClass::RefreshCredentials),
-        1,
-        0,
+    let mut outcome = classified(54, &send, 200, AuthClass::RefreshCredentials);
+    if let HostResult::Http { body, .. } = &mut outcome.result {
+        *body = b"expired".to_vec();
+    }
+    machine.on_outcome(outcome, 1, 0, &mut out);
+    let recover = out.recover.expect("recover");
+    assert!(out.finish.is_empty());
+    out.clear();
+    machine.on_recover(
+        RecoverResult {
+            recover_id: recover.recover_id,
+            ok: false,
+        },
+        2,
         &mut out,
     );
-    assert!(out.recover.is_some());
-    assert!(out.finish.is_empty());
+    assert_eq!(out.finish[0].kind, FinishKind::Auth);
+    assert_eq!(out.finish[0].status, 200);
+    assert_eq!(out.finish[0].body, b"expired");
 }
 
 #[test]

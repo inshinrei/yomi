@@ -72,19 +72,6 @@ where
         self.map.remove(key)
     }
 
-    pub fn clear(&mut self) {
-        self.map.clear();
-    }
-
-    pub fn contains_waiter(&self, waiter: &WaiterId) -> bool
-    where
-        WaiterId: PartialEq,
-    {
-        self.map
-            .values()
-            .any(|waiters| waiters.iter().any(|held| held == waiter))
-    }
-
     pub fn key_of(&self, waiter: &WaiterId) -> Option<K>
     where
         K: Clone,
@@ -96,10 +83,6 @@ where
                 .any(|held| held == waiter)
                 .then(|| key.clone())
         })
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = &K> {
-        self.map.keys()
     }
 
     /// Drop one waiter. The flight stays until the last waiter leaves.
@@ -177,10 +160,6 @@ mod tests {
         assert!(table.finish(&1).is_none());
         assert_eq!(table.leave(&1, &12), Leave::Missing);
         assert_eq!(table.join_or_start(1, 13), Ok(FlightRole::Leader));
-        table.clear();
-        assert!(table.finish(&1).is_none());
-        assert_eq!(table.join_or_start(1, 14), Ok(FlightRole::Leader));
-        assert!(table.contains_waiter(&14));
-        assert_eq!(table.key_of(&14), Some(1));
+        assert_eq!(table.key_of(&13), Some(1));
     }
 }

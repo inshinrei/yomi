@@ -4,10 +4,26 @@ use compact_str::CompactString;
 use yomi_prim::CancelGen;
 
 use crate::types::{
-    FinishKind, HttpCall, HttpRequestEffect, NetAbort, NetFinish, NetOut, RequestScope, Target,
+    FinishKind, FlightKey, HttpCall, HttpMethod, HttpRequestEffect, NetAbort, NetFinish, NetOut,
+    RequestScope, Target,
 };
 
-#[derive(Clone, Copy)]
+pub(crate) type FlightId = (RequestScope, FlightKey);
+
+pub(crate) fn flight_id(call: &HttpCall) -> Option<FlightId> {
+    match (call.dedupe, call.method) {
+        (Some(key), HttpMethod::Get | HttpMethod::Head) => Some((scope_of(call), key)),
+        _ => None,
+    }
+}
+
+fn scope_of(call: &HttpCall) -> RequestScope {
+    match call.target {
+        Target::Session(_) => RequestScope::Session,
+        Target::Anonymous(_) => RequestScope::Anonymous,
+    }
+}
+
 pub(crate) enum HoldState {
     Waiting,
     Inflight {
@@ -20,7 +36,10 @@ pub(crate) enum HoldState {
     Throttle {
         due_ms: u64,
     },
-    Parked,
+    Parked {
+        status: u16,
+        body: Vec<u8>,
+    },
 }
 
 pub(crate) struct Held {
@@ -29,8 +48,6 @@ pub(crate) struct Held {
     pub state: HoldState,
     pub recovered: bool,
     pub sent_burst: u32,
-    pub auth_status: u16,
-    pub auth_body: Vec<u8>,
 }
 
 pub(crate) fn finish(
@@ -54,18 +71,11 @@ pub(crate) fn abort(req_id: u64, cancel_gen: CancelGen, out: &mut NetOut) {
     out.abort.push(NetAbort { req_id, cancel_gen });
 }
 
-pub(crate) fn drop_held(held: Held, kind: FinishKind, out: &mut NetOut) {
-    if let HoldState::Inflight { cancel_gen, .. } = held.state {
-        abort(held.call.req_id, cancel_gen, out);
-    }
-    finish(held.call.req_id, 0, kind, Vec::new(), None, out);
-}
-
 pub(crate) fn fanout(
     waiters: &[u64],
     status: u16,
     kind: FinishKind,
-    mut body: Vec<u8>,
+    body: Vec<u8>,
     etag: Option<CompactString>,
     out: &mut NetOut,
 ) {
@@ -75,7 +85,7 @@ pub(crate) fn fanout(
     for req_id in rest {
         finish(*req_id, status, kind, body.clone(), etag.clone(), out);
     }
-    finish(*last, status, kind, core::mem::take(&mut body), etag, out);
+    finish(*last, status, kind, body, etag, out);
 }
 
 pub(crate) enum ReadyTarget<'a> {

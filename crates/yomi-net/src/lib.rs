@@ -18,7 +18,6 @@
 extern crate alloc;
 
 mod config;
-mod dedupe;
 mod etag_poll;
 mod flow;
 mod hold;

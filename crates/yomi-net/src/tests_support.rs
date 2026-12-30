@@ -1,8 +1,8 @@
 use alloc::vec::Vec;
 
 use crate::{
-    HostOutcome, HostResult, HttpCall, HttpMethod, NetMachine, NetOut, RequestBody, RetryLimit,
-    Target,
+    AuthClass, HostOutcome, HostResult, HttpCall, HttpMethod, HttpRequestEffect, NetMachine,
+    NetOut, RequestBody, RetryLimit, Target,
 };
 
 pub fn session(req_id: u64) -> HttpCall {
@@ -54,4 +54,15 @@ pub fn http(req_id: u64, cancel_gen: yomi_prim::CancelGen, status: u16) -> HostO
             etag: None,
         },
     )
+}
+
+pub fn classified(
+    req_id: u64,
+    send: &HttpRequestEffect,
+    status: u16,
+    auth: AuthClass,
+) -> HostOutcome {
+    let mut outcome = http(req_id, send.cancel_gen, status);
+    outcome.auth = auth;
+    outcome
 }

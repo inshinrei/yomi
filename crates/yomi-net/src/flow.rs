@@ -3,12 +3,11 @@ use alloc::vec::Vec;
 use compact_str::CompactString;
 use yomi_prim::Leave;
 
-use crate::dedupe::{FlightId, flight_id};
-use crate::hold::{HoldState, abort, fanout, finish};
+use crate::hold::{FlightId, HoldState, abort, fanout, finish, flight_id};
 use crate::machine::NetMachine;
 use crate::retry::classify;
 use crate::types::{
-    ApiErrorKind, AuthClass, FinishKind, HostOutcome, HostResult, NetOut, RequestScope,
+    ApiErrorKind, AuthClass, FinishKind, HostOutcome, HostResult, NetOut, RecoverKind,
 };
 
 impl NetMachine {
@@ -60,20 +59,37 @@ impl NetMachine {
         finish(req_id, status, kind, body, etag, out);
     }
 
+    pub(crate) fn finish_held(
+        &mut self,
+        index: usize,
+        status: u16,
+        kind: FinishKind,
+        body: Vec<u8>,
+        out: &mut NetOut,
+    ) {
+        if let HoldState::Inflight { cancel_gen, .. } = self.held[index].state {
+            abort(self.held[index].call.req_id, cancel_gen, out);
+        }
+        self.complete(index, status, kind, body, None, out);
+    }
+
     pub(crate) fn on_auth(
         &mut self,
         index: usize,
-        outcome: HostOutcome,
+        status: u16,
+        body: Vec<u8>,
+        auth: AuthClass,
         now_ms: u64,
         out: &mut NetOut,
     ) {
-        let HostResult::Http { status, body, .. } = outcome.result else {
-            return;
+        let kind = match auth {
+            AuthClass::RefreshCredentials => RecoverKind::Refresh,
+            AuthClass::RestartSession => RecoverKind::Restart,
+            AuthClass::RequiresUser | AuthClass::NotAuth => {
+                self.finish_auth(index, status, body, now_ms, out);
+                return;
+            }
         };
-        if outcome.auth == AuthClass::RequiresUser {
-            self.finish_auth(index, status, body, now_ms, out);
-            return;
-        }
         if self.held[index].recovered {
             self.finish_auth(index, status, body, now_ms, out);
             return;
@@ -88,15 +104,13 @@ impl NetMachine {
             }
             return;
         }
-        if let Some(recover) = self.recover.start(outcome.auth, now_ms) {
+        if let Some(recover) = self.recover.start(kind, now_ms) {
             out.recover = Some(recover);
         }
-        self.held[index].auth_status = status;
-        self.held[index].auth_body = body;
-        self.held[index].state = HoldState::Parked;
+        self.held[index].state = HoldState::Parked { status, body };
     }
 
-    pub(crate) fn fail_recovery(&mut self, out: &mut NetOut) {
+    pub(crate) fn fail_recovery(&mut self, now_ms: u64, out: &mut NetOut) {
         let mut index = 0;
         while index < self.held.len() {
             if !crate::hold::is_session(&self.held[index].call) {
@@ -107,16 +121,27 @@ impl NetMachine {
                 index += 1;
                 continue;
             }
-            let status = self.held[index].auth_status;
-            let body = core::mem::take(&mut self.held[index].auth_body);
-            self.record_error(self.held[index].call.req_id, status, ApiErrorKind::Http, 0);
+            let (status, body) =
+                if let HoldState::Parked { status, body } = &mut self.held[index].state {
+                    let status = *status;
+                    let body = core::mem::take(body);
+                    self.record_error(
+                        self.held[index].call.req_id,
+                        status,
+                        ApiErrorKind::Http,
+                        now_ms,
+                    );
+                    (status, body)
+                } else {
+                    (0, Vec::new())
+                };
             self.complete(index, status, FinishKind::Auth, body, None, out);
         }
     }
 
     pub(crate) fn unpark(&mut self) {
         for held in &mut self.held {
-            if matches!(held.state, HoldState::Parked) {
+            if matches!(held.state, HoldState::Parked { .. }) {
                 held.recovered = true;
                 held.state = HoldState::Waiting;
             }
@@ -133,37 +158,10 @@ impl NetMachine {
                 self.waiters = self.waiters.saturating_sub(1);
                 finish(req_id, 0, FinishKind::Cancelled, Vec::new(), None, out);
                 if let Some(index) = self.owner_index(id) {
-                    let held = self.held.remove(index);
-                    if let HoldState::Inflight { cancel_gen, .. } = held.state {
-                        abort(held.call.req_id, cancel_gen, out);
-                    }
+                    self.finish_held(index, 0, FinishKind::Cancelled, Vec::new(), out);
                 }
             }
             Leave::Missing => {}
-        }
-    }
-
-    pub(crate) fn drop_session_flights(&mut self, out: &mut NetOut) {
-        let ids: Vec<FlightId> = self
-            .flights
-            .keys()
-            .copied()
-            .filter(|(scope, _)| *scope == RequestScope::Session)
-            .collect();
-        for id in ids {
-            let waiters = self.flights.finish(&id).unwrap_or_default();
-            self.waiters = self
-                .waiters
-                .saturating_sub(u16::try_from(waiters.len()).unwrap_or(u16::MAX));
-            fanout(&waiters, 0, FinishKind::Cancelled, Vec::new(), None, out);
-        }
-    }
-
-    pub(crate) fn finish_all_flights(&mut self, kind: FinishKind, out: &mut NetOut) {
-        let ids: Vec<FlightId> = self.flights.keys().copied().collect();
-        for id in ids {
-            let waiters = self.flights.finish(&id).unwrap_or_default();
-            fanout(&waiters, 0, kind, Vec::new(), None, out);
         }
     }
 
