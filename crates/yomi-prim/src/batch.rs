@@ -60,6 +60,21 @@ impl<T> BatchingQueue<T> {
         Ok(flush)
     }
 
+    /// Earliest time [`Self::should_flush`] is true. Empty queues report none.
+    pub fn flush_deadline_ms(&self) -> Option<u64> {
+        let opened = self.opened_at?;
+        if self.should_flush(opened) {
+            Some(opened)
+        } else {
+            Some(opened.saturating_add(self.window_ms))
+        }
+    }
+
+    /// Contiguous view of the current batch. Does not drain.
+    pub fn make_contiguous(&mut self) -> &[T] {
+        self.items.make_contiguous()
+    }
+
     pub fn should_flush(&self, now_ms: u64) -> bool {
         if self.items.is_empty() {
             return false;
@@ -84,6 +99,15 @@ impl<T> BatchingQueue<T> {
     pub fn drain_batch(&mut self, out: &mut Vec<T>, now_ms: u64) {
         self.record(now_ms);
         self.take(out);
+    }
+
+    /// Drops the current batch. A window that has elapsed at `now_ms` counts as flushed.
+    pub fn discard_batch(&mut self, now_ms: u64) {
+        self.record(now_ms);
+        self.items.clear();
+        self.bytes = 0;
+        self.opened_at = None;
+        self.flush_noted = false;
     }
 
     /// Appends the queued items to `out` and leaves `out`'s existing items in place. The caller clears and bounds `out`. A window that has elapsed at `now_ms` counts as flushed.
@@ -120,6 +144,22 @@ mod tests {
     use super::BatchingQueue;
     use crate::policy::{Counter, Full};
     use alloc::vec::Vec;
+
+    #[test]
+    fn flush_deadline_tracks_the_open_window() {
+        let mut queue = BatchingQueue::new(4, 100, 16);
+        assert_eq!(queue.flush_deadline_ms(), None);
+        assert_eq!(queue.push(b'a', 1, 7), Ok(false));
+        assert_eq!(queue.flush_deadline_ms(), Some(23));
+        assert_eq!(queue.make_contiguous(), b"a");
+        let mut out = Vec::new();
+        queue.drain_batch(&mut out, 7);
+        assert_eq!(queue.flush_deadline_ms(), None);
+        assert_eq!(queue.count(Counter::BatchFlushed), 0);
+        assert_eq!(queue.push(b'b', 1, 8), Ok(false));
+        queue.drain_batch(&mut out, 24);
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
+    }
 
     #[test]
     fn window_rejects_until_drain() {
@@ -173,6 +213,13 @@ mod tests {
         early.drain_batch(&mut out, 15);
         assert_eq!(out, [b'c']);
         assert_eq!(early.count(Counter::BatchFlushed), 0);
+
+        let mut dropped = BatchingQueue::new(4, 100, 16);
+        assert_eq!(dropped.push(b'd', 10, 0), Ok(false));
+        dropped.discard_batch(16);
+        assert_eq!(dropped.flush_deadline_ms(), None);
+        assert_eq!(dropped.count(Counter::BatchFlushed), 1);
+        assert_eq!(dropped.push(b'e', 10, 16), Ok(false));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::plan::Migration;
 /// highest row cannot reuse its id. Markers live in `ack_marker`.
 pub use crate::schema_ack::ACK_MARKER_SQL_V6;
 
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 pub const ID_TEXT_MAX_BYTES: usize = 1_048_576;
 /// Ack-marker bytes kept after `complete_ack`. Longer markers are `Constraint`.
 pub const ACK_MARKER_MAX_BYTES: usize = 64;
@@ -126,7 +126,7 @@ UPDATE id_high_water SET high = max(high, coalesce((SELECT max(waiting_local) FR
 CREATE INDEX id_map_parent ON id_map (parent_kind, parent_local) WHERE shape = 3;
 ";
 
-pub static ID_MIGRATIONS: [Migration; 6] = [
+pub static ID_MIGRATIONS: [Migration; 7] = [
     Migration {
         version: 1,
         sql: ID_MAP_SQL,
@@ -150,6 +150,10 @@ pub static ID_MIGRATIONS: [Migration; 6] = [
     Migration {
         version: 6,
         sql: ACK_MARKER_SQL_V6,
+    },
+    Migration {
+        version: 7,
+        sql: crate::schema_poll::POLL_CURSOR_SQL_V7,
     },
 ];
 

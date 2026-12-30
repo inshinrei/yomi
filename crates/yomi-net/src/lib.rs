@@ -14,12 +14,19 @@ extern crate alloc;
 
 mod config;
 mod machine;
+mod poll;
+mod poll_config;
+mod poll_machine;
+mod poll_url;
 mod retry;
 mod ring;
 mod types;
 
 pub use config::RetryConfig;
 pub use machine::NetMachine;
+pub use poll::{PollBatch, PollError, PollOut, PollSplit};
+pub use poll_config::PollConfig;
+pub use poll_machine::LongPollMachine;
 pub use ring::{API_ERRORS_CAP, ApiErrorsRing};
 pub use types::{
     ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod,
@@ -31,6 +38,12 @@ pub use types::{
 mod tests_gate;
 #[cfg(test)]
 mod tests_policy;
+#[cfg(test)]
+mod tests_poll;
+#[cfg(test)]
+mod tests_poll_cursor;
+#[cfg(test)]
+mod tests_poll_pause;
 #[cfg(test)]
 mod tests_retry;
 #[cfg(test)]
@@ -52,6 +65,8 @@ const _: () = {
     assert!(size_of::<ApiErrorsRing>() == 1208 && align_of::<ApiErrorsRing>() == 8);
     assert!(size_of::<RequestBody>() == 32 && align_of::<RequestBody>() == 8);
     assert!(size_of::<NetAbort>() == 16 && align_of::<NetAbort>() == 8);
+    assert!(size_of::<PollConfig>() == 28 && align_of::<PollConfig>() == 4);
+    assert!(size_of::<PollError>() == 1 && align_of::<PollError>() == 1);
 };
 
 #[cfg(target_pointer_width = "64")]
@@ -65,6 +80,10 @@ const _: () = {
     assert!(size_of::<NetFinish>() == 40 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 72 && align_of::<NetOut>() == 8);
     assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
+    assert!(size_of::<PollSplit>() == 56 && align_of::<PollSplit>() == 8);
+    assert!(size_of::<PollOut>() == 48 && align_of::<PollOut>() == 8);
+    assert!(size_of::<LongPollMachine>() == 368 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<PollBatch<'_>>() == 32 && align_of::<PollBatch<'_>>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -78,4 +97,8 @@ const _: () = {
     assert!(size_of::<NetFinish>() == 24 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 36 && align_of::<NetOut>() == 4);
     assert!(size_of::<NetMachine>() == 1264 && align_of::<NetMachine>() == 8);
+    assert!(size_of::<PollSplit>() == 32 && align_of::<PollSplit>() == 4);
+    assert!(size_of::<PollOut>() == 24 && align_of::<PollOut>() == 4);
+    assert!(size_of::<LongPollMachine>() == 240 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<PollBatch<'_>>() == 16 && align_of::<PollBatch<'_>>() == 4);
 };

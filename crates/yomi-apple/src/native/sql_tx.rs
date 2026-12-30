@@ -76,4 +76,12 @@ impl StorageTx for Writer<'_> {
     ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
         self.outbox_ops()?.lease_ack(seq_id, lease_gen)
     }
+
+    fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError> {
+        super::sql_poll::put_poll_url(self.conn, url)
+    }
+
+    fn clear_poll_url(&mut self) -> Result<(), StorageError> {
+        super::sql_poll::clear_poll_url(self.conn)
+    }
 }

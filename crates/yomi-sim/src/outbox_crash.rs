@@ -257,6 +257,14 @@ impl StorageTx for MemTxStore {
     ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
         Err(StorageError::Constraint)
     }
+
+    fn put_poll_url(&mut self, _url: &str) -> Result<(), StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn clear_poll_url(&mut self) -> Result<(), StorageError> {
+        Err(StorageError::Constraint)
+    }
 }
 
 fn fold(mut hash: u64, bytes: &[u8]) -> u64 {

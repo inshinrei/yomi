@@ -98,6 +98,10 @@ impl StoreRead for MemOutbox {
             .find(|marker| marker.0 == kind && marker.1 == local)
             .map(|marker| marker.2.clone()))
     }
+
+    fn poll_url(&self) -> Result<Option<String>, StorageError> {
+        Ok(self.poll_url.clone())
+    }
 }
 
 impl StoragePort for MemOutbox {
