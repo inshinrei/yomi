@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::tests_support::{anonymous, ready, session};
 use crate::{FinishKind, NetError, NetMachine, NetOut, RetryConfig};
 
@@ -46,12 +48,42 @@ fn recovery_flight_parks_session_calls_only() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
-    machine.set_recovery_in_flight(true, 0, &mut out);
     machine.submit(session(4), 0, &mut out).unwrap();
+    let send = out.send[0].clone();
+    out.clear();
+    machine.on_outcome(
+        crate::HostOutcome {
+            req_id: 4,
+            cancel_gen: send.cancel_gen,
+            session_gen: send.session_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::RefreshCredentials,
+            result: crate::HostResult::Http {
+                status: 401,
+                body: Vec::new(),
+                etag: None,
+            },
+        },
+        0,
+        0,
+        &mut out,
+    );
+    assert!(out.recover.is_some());
+    machine.submit(session(40), 0, &mut out).unwrap();
     machine.submit(anonymous(5), 0, &mut out).unwrap();
     assert_eq!(out.send.len(), 1);
     assert_eq!(out.send[0].url.as_str(), "https://cdn.example/asset");
-    machine.set_recovery_in_flight(false, 1, &mut out);
+    let recover = out.recover.expect("recover");
+    out.clear();
+    machine.on_recover(
+        crate::RecoverResult {
+            recover_id: recover.recover_id,
+            session_gen: recover.session_gen,
+            ok: true,
+        },
+        1,
+        &mut out,
+    );
     assert_eq!(out.send.len(), 2);
 }
 

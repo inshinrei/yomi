@@ -12,17 +12,24 @@
 //! [`StreamMachine`] takes already-parsed `(stream, seq, bytes)` frames.
 //! [`InterestSet`] emits `(kind, keys)` batches for the codec edge.
 //! [`EtagPoller`] submits adaptive polls through [`NetMachine`]. A 304 skips decode.
+//! [`NetMachine`] dedupes opt-in GET/HEAD flights, rate-limits declared endpoints,
+//! and single-flights classified auth recovery without signing out.
 
 extern crate alloc;
 
 mod config;
+mod dedupe;
 mod etag_poll;
+mod flow;
+mod hold;
 mod interest;
 mod machine;
 mod poll;
 mod poll_config;
 mod poll_machine;
 mod poll_url;
+mod rate;
+mod recover;
 mod retry;
 mod ring;
 mod stream;
@@ -32,7 +39,7 @@ mod stream_gap;
 mod stream_machine;
 mod types;
 
-pub use config::RetryConfig;
+pub use config::{LimitConfig, RetryConfig};
 pub use etag_poll::{
     ETAG_MAX_BYTES, EtagPollConfig, EtagPollError, EtagPoller, PollSpec, REQ_ID_WINDOW,
 };
@@ -51,11 +58,16 @@ pub use stream::{
 pub use stream_config::StreamConfig;
 pub use stream_machine::StreamMachine;
 pub use types::{
-    ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod,
-    HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestBody, RequestScope,
-    RetryLimit, Target,
+    ApiError, ApiErrorKind, ApiHealth, AuthClass, AuthRecover, EndpointId, FinishKind, FlightKey,
+    HostOutcome, HostResult, HttpCall, HttpMethod, HttpRequestEffect, NetAbort, NetError,
+    NetFinish, NetOut, RecoverKind, RecoverResult, RequestBody, RequestScope, RetryLimit,
+    SessionGen, Target,
 };
 
+#[cfg(test)]
+mod tests_auth;
+#[cfg(test)]
+mod tests_dedupe;
 #[cfg(test)]
 mod tests_etag;
 #[cfg(test)]
@@ -70,6 +82,8 @@ mod tests_poll;
 mod tests_poll_cursor;
 #[cfg(test)]
 mod tests_poll_pause;
+#[cfg(test)]
+mod tests_rate;
 #[cfg(test)]
 mod tests_retry;
 #[cfg(test)]
@@ -111,19 +125,27 @@ const _: () = {
     assert!(size_of::<InterestConfig>() == 16 && align_of::<InterestConfig>() == 4);
     assert!(size_of::<InterestTtl>() == 8 && align_of::<InterestTtl>() == 4);
     assert!(size_of::<EtagPollConfig>() == 12 && align_of::<EtagPollConfig>() == 4);
+    assert!(size_of::<FlightKey>() == 8 && align_of::<FlightKey>() == 8);
+    assert!(size_of::<EndpointId>() == 2 && align_of::<EndpointId>() == 2);
+    assert!(size_of::<SessionGen>() == 4 && align_of::<SessionGen>() == 4);
+    assert!(size_of::<AuthClass>() == 1 && align_of::<AuthClass>() == 1);
+    assert!(size_of::<RecoverKind>() == 1 && align_of::<RecoverKind>() == 1);
+    assert!(size_of::<AuthRecover>() == 16 && align_of::<AuthRecover>() == 8);
+    assert!(size_of::<RecoverResult>() == 16 && align_of::<RecoverResult>() == 8);
+    assert!(size_of::<LimitConfig>() == 12 && align_of::<LimitConfig>() == 4);
 };
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<Target>() == 32 && align_of::<Target>() == 8);
-    assert!(size_of::<HttpCall>() == 384 && align_of::<HttpCall>() == 8);
+    assert!(size_of::<HttpCall>() == 408 && align_of::<HttpCall>() == 8);
     assert!(size_of::<HttpRequestEffect>() == 384 && align_of::<HttpRequestEffect>() == 8);
-    assert!(size_of::<HostOutcome>() == 72 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<HostOutcome>() == 88 && align_of::<HostOutcome>() == 8);
     assert!(size_of::<HostResult>() == 56 && align_of::<HostResult>() == 8);
     assert!(size_of::<NetFinish>() == 64 && align_of::<NetFinish>() == 8);
-    assert!(size_of::<NetOut>() == 72 && align_of::<NetOut>() == 8);
-    assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
+    assert!(size_of::<NetOut>() == 88 && align_of::<NetOut>() == 8);
+    assert!(size_of::<NetMachine>() == 1416 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 56 && align_of::<PollSplit>() == 8);
     assert!(size_of::<PollOut>() == 48 && align_of::<PollOut>() == 8);
     assert!(size_of::<LongPollMachine>() == 368 && align_of::<LongPollMachine>() == 8);
@@ -143,13 +165,13 @@ const _: () = {
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<Target>() == 16 && align_of::<Target>() == 4);
-    assert!(size_of::<HttpCall>() == 216 && align_of::<HttpCall>() == 8);
-    assert!(size_of::<HttpRequestEffect>() == 216 && align_of::<HttpRequestEffect>() == 8);
-    assert!(size_of::<HostOutcome>() == 40 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<HttpCall>() == 240 && align_of::<HttpCall>() == 8);
+    assert!(size_of::<HttpRequestEffect>() == 224 && align_of::<HttpRequestEffect>() == 8);
+    assert!(size_of::<HostOutcome>() == 56 && align_of::<HostOutcome>() == 8);
     assert!(size_of::<HostResult>() == 28 && align_of::<HostResult>() == 4);
     assert!(size_of::<NetFinish>() == 40 && align_of::<NetFinish>() == 8);
-    assert!(size_of::<NetOut>() == 36 && align_of::<NetOut>() == 4);
-    assert!(size_of::<NetMachine>() == 1264 && align_of::<NetMachine>() == 8);
+    assert!(size_of::<NetOut>() == 56 && align_of::<NetOut>() == 8);
+    assert!(size_of::<NetMachine>() == 1360 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 32 && align_of::<PollSplit>() == 4);
     assert!(size_of::<PollOut>() == 24 && align_of::<PollOut>() == 4);
     assert!(size_of::<LongPollMachine>() == 240 && align_of::<LongPollMachine>() == 8);

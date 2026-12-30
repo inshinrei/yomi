@@ -34,3 +34,27 @@ impl RetryConfig {
         }
     }
 }
+
+/// Clamped F-025 knobs. Endpoint capacity and refill are declared per id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitConfig {
+    pub max_endpoints: u8,
+    pub retry_after_max_ms: u32,
+    pub recover_timeout_ms: u32,
+}
+
+impl LimitConfig {
+    pub const DEFAULT: Self = Self {
+        max_endpoints: 32,
+        retry_after_max_ms: 60_000,
+        recover_timeout_ms: 30_000,
+    };
+
+    pub(crate) fn clamped(self) -> Self {
+        Self {
+            max_endpoints: self.max_endpoints.clamp(1, 64),
+            retry_after_max_ms: self.retry_after_max_ms.clamp(1, 300_000),
+            recover_timeout_ms: self.recover_timeout_ms.clamp(1, 120_000),
+        }
+    }
+}

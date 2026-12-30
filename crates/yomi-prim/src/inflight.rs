@@ -10,6 +10,14 @@ pub enum FlightRole {
     Follower,
 }
 
+/// Result of removing one waiter from a live flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    Missing,
+    Kept,
+    Last,
+}
+
 pub struct InFlightTable<K, WaiterId> {
     map: HashMap<K, SmallVec<[WaiterId; 4]>, PrimBuildHasher>,
     max_keys: usize,
@@ -63,11 +71,31 @@ where
     pub fn finish(&mut self, key: &K) -> Option<SmallVec<[WaiterId; 4]>> {
         self.map.remove(key)
     }
+
+    /// Drop one waiter. The flight stays until the last waiter leaves.
+    pub fn leave(&mut self, key: &K, waiter: &WaiterId) -> Leave
+    where
+        WaiterId: PartialEq,
+    {
+        let Some(waiters) = self.map.get_mut(key) else {
+            return Leave::Missing;
+        };
+        let Some(index) = waiters.iter().position(|held| held == waiter) else {
+            return Leave::Missing;
+        };
+        waiters.remove(index);
+        if waiters.is_empty() {
+            self.map.remove(key);
+            Leave::Last
+        } else {
+            Leave::Kept
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FlightRole, InFlightTable};
+    use super::{FlightRole, InFlightTable, Leave};
     use crate::policy::{Counter, Full};
 
     #[test]
@@ -104,5 +132,20 @@ mod tests {
         );
         let done = table.finish(&1).unwrap();
         assert_eq!(done.len(), InFlightTable::<u32, u32>::MAX_WAITERS);
+    }
+
+    #[test]
+    fn leave_keeps_the_flight_until_the_last_waiter() {
+        let mut table = InFlightTable::with_capacity(1);
+        assert_eq!(table.join_or_start(1, 10), Ok(FlightRole::Leader));
+        assert_eq!(table.join_or_start(1, 11), Ok(FlightRole::Follower));
+        assert_eq!(table.leave(&1, &10), Leave::Kept);
+        assert_eq!(table.leave(&1, &10), Leave::Missing);
+        assert_eq!(table.join_or_start(1, 12), Ok(FlightRole::Follower));
+        assert_eq!(table.leave(&1, &11), Leave::Kept);
+        assert_eq!(table.leave(&1, &12), Leave::Last);
+        assert!(table.finish(&1).is_none());
+        assert_eq!(table.leave(&1, &12), Leave::Missing);
+        assert_eq!(table.join_or_start(1, 13), Ok(FlightRole::Leader));
     }
 }

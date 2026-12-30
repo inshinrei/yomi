@@ -14,6 +14,8 @@ pub fn session(req_id: u64) -> HttpCall {
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
         retry: RetryLimit::MethodDefault,
+        dedupe: None,
+        endpoint: None,
     }
 }
 
@@ -26,6 +28,8 @@ pub fn anonymous(req_id: u64) -> HttpCall {
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
         retry: RetryLimit::MethodDefault,
+        dedupe: None,
+        endpoint: None,
     }
 }
 
@@ -44,6 +48,9 @@ pub fn http(req_id: u64, cancel_gen: yomi_prim::CancelGen, status: u16) -> HostO
     HostOutcome {
         req_id,
         cancel_gen,
+        session_gen: crate::SessionGen(0),
+        retry_after_ms: None,
+        auth: crate::AuthClass::NotAuth,
         result: HostResult::Http {
             status,
             body: Vec::new(),
