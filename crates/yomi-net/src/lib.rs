@@ -33,7 +33,9 @@ mod stream_machine;
 mod types;
 
 pub use config::RetryConfig;
-pub use etag_poll::{ETAG_MAX_BYTES, EtagPollConfig, EtagPollError, EtagPoller, PollSpec};
+pub use etag_poll::{
+    ETAG_MAX_BYTES, EtagPollConfig, EtagPollError, EtagPoller, PollSpec, REQ_ID_WINDOW,
+};
 pub use interest::{
     InterestBatch, InterestConfig, InterestError, InterestOut, InterestSet, InterestTtl,
 };
@@ -134,7 +136,7 @@ const _: () = {
     assert!(size_of::<InterestOut>() == 48 && align_of::<InterestOut>() == 8);
     assert!(size_of::<InterestSet>() == 56 && align_of::<InterestSet>() == 8);
     assert!(size_of::<PollSpec>() == 40 && align_of::<PollSpec>() == 8);
-    assert!(size_of::<EtagPoller>() == 48 && align_of::<EtagPoller>() == 8);
+    assert!(size_of::<EtagPoller>() == 56 && align_of::<EtagPoller>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -160,5 +162,5 @@ const _: () = {
     assert!(size_of::<InterestOut>() == 24 && align_of::<InterestOut>() == 4);
     assert!(size_of::<InterestSet>() == 40 && align_of::<InterestSet>() == 8);
     assert!(size_of::<PollSpec>() == 24 && align_of::<PollSpec>() == 4);
-    assert!(size_of::<EtagPoller>() == 40 && align_of::<EtagPoller>() == 8);
+    assert!(size_of::<EtagPoller>() == 48 && align_of::<EtagPoller>() == 8);
 };

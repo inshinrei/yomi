@@ -73,19 +73,21 @@ struct Slot {
     spec: PollSpec,
     target: Target,
     phase: Phase,
-    req_id: u64,
     stretch: u8,
     fail_ms: u32,
 }
+
+/// Attempt ids occupy `[req_id_base, req_id_base + 2^32)`.
+pub const REQ_ID_WINDOW: u64 = 1 << 32;
 
 /// Adaptive ETag polls submitted through [`NetMachine`].
 ///
 /// One request is in flight per spec. `If-None-Match` is sent only when an
 /// ETag is held. A 304 never calls the apply closure.
 ///
-/// Each live spec owns one `req_id` in `[req_id_base, req_id_base + max_specs)`.
-/// Callers that share a [`NetMachine`] must keep other request ids outside that
-/// range.
+/// Each attempt takes a fresh `req_id` in `[req_id_base, req_id_base + 2^32)`.
+/// The counter is never reset. Callers that share a [`NetMachine`] must keep
+/// other request ids outside that range.
 pub struct EtagPoller {
     config: EtagPollConfig,
     slots: Vec<Slot>,
@@ -94,6 +96,7 @@ pub struct EtagPoller {
     paused: bool,
     session_live: bool,
     req_id_base: u64,
+    next_req_id: u64,
 }
 
 impl EtagPoller {
@@ -106,6 +109,7 @@ impl EtagPoller {
             paused: false,
             session_live: false,
             req_id_base,
+            next_req_id: req_id_base,
         }
     }
 
@@ -130,14 +134,10 @@ impl EtagPoller {
         {
             return Err(EtagPollError::Target);
         }
-        let Some(req_id) = self.alloc_req_id() else {
-            return Err(EtagPollError::Full);
-        };
         self.slots.push(Slot {
             spec,
             target,
             phase: Phase::Wait { due_ms: now_ms },
-            req_id,
             stretch: 0,
             fail_ms: 0,
         });
@@ -309,7 +309,10 @@ impl EtagPoller {
         if !due {
             return;
         }
-        let req_id = self.slots[index].req_id;
+        let Some(req_id) = self.alloc_req_id() else {
+            self.fail(index, now_ms);
+            return;
+        };
         let mut headers = SmallVec::new();
         if let Some(etag) = self.slots[index].spec.last_etag.as_ref() {
             headers.push((CompactString::from("If-None-Match"), etag.clone()));
@@ -324,14 +327,6 @@ impl EtagPoller {
             retry: RetryLimit::MethodDefault,
         };
         if net.submit(call, now_ms, net_out).is_err() {
-            self.fail(index, now_ms);
-            return;
-        }
-        if net_out
-            .finish
-            .iter()
-            .any(|finish| finish.req_id == req_id && finish.kind == FinishKind::Offline)
-        {
             self.fail(index, now_ms);
             return;
         }
@@ -365,22 +360,21 @@ impl EtagPoller {
     }
 
     fn cancel_live(&mut self, index: usize, net: &mut NetMachine, net_out: &mut NetOut) {
-        if !matches!(self.slots[index].phase, Phase::Live { .. }) {
+        let Phase::Live { req_id } = self.slots[index].phase else {
             return;
-        }
-        let req_id = self.slots[index].req_id;
+        };
         net.cancel(req_id, net_out);
-        net_out
-            .finish
-            .retain(|finish| !(finish.req_id == req_id && finish.kind == FinishKind::Cancelled));
         self.slots[index].phase = Phase::Wait { due_ms: 0 };
     }
 
-    fn alloc_req_id(&self) -> Option<u64> {
-        let end = self
-            .req_id_base
-            .saturating_add(u64::from(self.config.max_specs));
-        (self.req_id_base..end).find(|id| self.slots.iter().all(|slot| slot.req_id != *id))
+    fn alloc_req_id(&mut self) -> Option<u64> {
+        let end = self.req_id_base.saturating_add(REQ_ID_WINDOW);
+        if self.next_req_id >= end {
+            return None;
+        }
+        let req_id = self.next_req_id;
+        self.next_req_id = self.next_req_id.saturating_add(1);
+        Some(req_id)
     }
 
     fn slot_blocked(&self, slot: &Slot) -> bool {

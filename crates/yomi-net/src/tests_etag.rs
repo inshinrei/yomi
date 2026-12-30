@@ -210,21 +210,104 @@ fn unconditional_304_is_success_on_net_machine_and_failure_for_the_poller() {
     assert_eq!(rig.poller.next_due_ms(), Some(1_001));
 }
 
+fn take_ok(rig: &mut Rig, now: u64) -> crate::NetFinish {
+    let send = rig.net_out.send.last().unwrap().clone();
+    rig.net_out.clear();
+    rig.net.on_outcome(
+        HostOutcome {
+            req_id: send.req_id,
+            cancel_gen: send.cancel_gen,
+            result: HostResult::Http {
+                status: 200,
+                body: b"stale".to_vec(),
+                etag: Some("\"stale\"".into()),
+            },
+        },
+        now,
+        0,
+        &mut rig.net_out,
+    );
+    rig.net_out.finish.last().unwrap().clone()
+}
+
+fn ignore_stale(rig: &mut Rig, stale: &crate::NetFinish, key: u32, now: u64) {
+    assert_ne!(rig.net_out.send.last().unwrap().req_id, stale.req_id);
+    let claimed = rig.poller.on_finish(stale, now, |_, _, _| {
+        rig.applied = rig.applied.saturating_add(1);
+        Ok::<(), ()>(())
+    });
+    assert_eq!(claimed, Ok(false));
+    assert_eq!(rig.applied, 0);
+    assert_eq!(rig.poller.spec(key).unwrap().last_etag, None);
+}
+
 #[test]
-fn reused_req_id_ignores_a_stale_cancel_finish() {
+fn remove_add_ignores_an_undelivered_finish() {
     let mut rig = Rig::ready();
     rig.add(1, 0);
-    let req_id = rig.net_out.send[0].req_id;
+    let stale = take_ok(&mut rig, 1);
     rig.poller.remove(1, &mut rig.net, &mut rig.net_out);
-    assert!(
-        rig.net_out
-            .finish
-            .iter()
-            .all(|finish| finish.kind != FinishKind::Cancelled)
-    );
+    rig.add(2, 1);
+    ignore_stale(&mut rig, &stale, 2, 1);
+}
+
+#[test]
+fn reset_add_ignores_an_undelivered_finish() {
+    let mut rig = Rig::ready();
+    rig.add(1, 0);
+    let stale = take_ok(&mut rig, 1);
+    rig.poller.reset_session(&mut rig.net, &mut rig.net_out);
+    rig.poller
+        .set_session_live(true, 1, &mut rig.net, &mut rig.net_out);
     rig.add(1, 1);
-    assert_eq!(rig.net_out.send.last().unwrap().req_id, req_id);
-    assert_eq!(rig.poller.next_due_ms(), None);
+    ignore_stale(&mut rig, &stale, 1, 1);
+}
+
+#[test]
+fn pause_resume_ignores_an_undelivered_finish() {
+    let mut rig = Rig::ready();
+    rig.add(1, 0);
+    let stale = take_ok(&mut rig, 1);
+    rig.poller
+        .set_paused(true, 1, &mut rig.net, &mut rig.net_out);
+    rig.poller
+        .set_paused(false, 2, &mut rig.net, &mut rig.net_out);
+    rig.poller.drive(&mut rig.net, 2, &mut rig.net_out);
+    ignore_stale(&mut rig, &stale, 1, 2);
+}
+
+#[test]
+fn two_hundred_without_etag_clears_the_held_etag() {
+    let mut rig = Rig::ready();
+    rig.add(1, 0);
+    rig.reply(200, Some("\"v1\""), 1);
+    rig.net_out.clear();
+    rig.poller.drive(&mut rig.net, 1_001, &mut rig.net_out);
+    rig.reply(200, None, 1_002);
+    assert_eq!(rig.poller.spec(1).unwrap().last_etag, None);
+    rig.net_out.clear();
+    rig.poller.drive(&mut rig.net, 2_002, &mut rig.net_out);
+    assert!(
+        rig.net_out.send[0]
+            .headers
+            .iter()
+            .all(|(name, _)| name != "If-None-Match")
+    );
+}
+
+#[test]
+fn two_hundred_after_stretch_resets_the_wait() {
+    let mut rig = Rig::ready();
+    rig.add(1, 0);
+    rig.reply(200, Some("\"v1\""), 1);
+    rig.net_out.clear();
+    rig.poller.drive(&mut rig.net, 1_001, &mut rig.net_out);
+    rig.reply(304, None, 1_002);
+    assert_eq!(rig.poller.next_due_ms(), Some(1_002 + 2_000));
+    rig.net_out.clear();
+    rig.poller.drive(&mut rig.net, 3_002, &mut rig.net_out);
+    rig.reply(200, Some("\"v2\""), 3_003);
+    assert_eq!(rig.poller.next_due_ms(), Some(3_003 + 1_000));
 }
 
 #[test]
@@ -408,9 +491,6 @@ fn unmatched_finish_is_not_claimed() {
         body: Vec::new(),
         etag: None,
     };
-    assert!(
-        !poller
-            .on_finish(&finish, 0, |_, _, _| Ok::<(), ()>(()))
-            .unwrap()
-    );
+    let claimed = poller.on_finish(&finish, 0, |_, _, _| Ok::<(), ()>(()));
+    assert_eq!(claimed, Ok(false));
 }
