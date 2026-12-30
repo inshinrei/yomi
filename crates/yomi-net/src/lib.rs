@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![no_std]
 
-//! Pure HTTP `NetPort` machine.
+//! Pure HTTP, long-poll, and WebSocket/SSE `NetPort` machines.
 //!
 //! `yomi-core` emits `Effect::Net` with opaque request bytes. The L2 caller
 //! encodes those bytes through the codec edge, then [`NetMachine::submit`]s an
@@ -9,6 +9,7 @@
 //! for the L4 host, which attaches credentials at send time. A terminal
 //! [`NetFinish`] body is decoded through `EdgeSession::decode` before core sees
 //! `Event::NetResult`. Core never receives the raw wire body from this crate.
+//! [`StreamMachine`] takes already-parsed `(stream, seq, bytes)` frames.
 
 extern crate alloc;
 
@@ -20,6 +21,11 @@ mod poll_machine;
 mod poll_url;
 mod retry;
 mod ring;
+mod stream;
+mod stream_catch;
+mod stream_config;
+mod stream_gap;
+mod stream_machine;
 mod types;
 
 pub use config::RetryConfig;
@@ -28,6 +34,12 @@ pub use poll::{PollBatch, PollError, PollOut, PollSplit};
 pub use poll_config::PollConfig;
 pub use poll_machine::LongPollMachine;
 pub use ring::{API_ERRORS_CAP, ApiErrorsRing};
+pub use stream::{
+    GAP_FRAME_CAP, StreamCmd, StreamError, StreamFrame, StreamKey, StreamKind, StreamOut,
+    StreamSync,
+};
+pub use stream_config::StreamConfig;
+pub use stream_machine::StreamMachine;
 pub use types::{
     ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod,
     HttpRequestEffect, NetAbort, NetError, NetFinish, NetOut, RequestBody, RequestScope,
@@ -49,6 +61,12 @@ mod tests_retry;
 #[cfg(test)]
 mod tests_ring;
 #[cfg(test)]
+mod tests_stream;
+#[cfg(test)]
+mod tests_stream_gap;
+#[cfg(test)]
+mod tests_stream_pause;
+#[cfg(test)]
 mod tests_support;
 
 const _: () = {
@@ -67,6 +85,11 @@ const _: () = {
     assert!(size_of::<NetAbort>() == 16 && align_of::<NetAbort>() == 8);
     assert!(size_of::<PollConfig>() == 28 && align_of::<PollConfig>() == 4);
     assert!(size_of::<PollError>() == 1 && align_of::<PollError>() == 1);
+    assert!(size_of::<StreamKey>() == 4 && align_of::<StreamKey>() == 4);
+    assert!(size_of::<StreamKind>() == 1 && align_of::<StreamKind>() == 1);
+    assert!(size_of::<StreamError>() == 1 && align_of::<StreamError>() == 1);
+    assert!(size_of::<StreamConfig>() == 44 && align_of::<StreamConfig>() == 4);
+    assert!(size_of::<StreamSync>() == 32 && align_of::<StreamSync>() == 8);
 };
 
 #[cfg(target_pointer_width = "64")]
@@ -84,6 +107,10 @@ const _: () = {
     assert!(size_of::<PollOut>() == 48 && align_of::<PollOut>() == 8);
     assert!(size_of::<LongPollMachine>() == 368 && align_of::<LongPollMachine>() == 8);
     assert!(size_of::<PollBatch<'_>>() == 32 && align_of::<PollBatch<'_>>() == 8);
+    assert!(size_of::<StreamCmd>() == 40 && align_of::<StreamCmd>() == 8);
+    assert!(size_of::<StreamFrame>() == 40 && align_of::<StreamFrame>() == 8);
+    assert!(size_of::<StreamOut>() == 72 && align_of::<StreamOut>() == 8);
+    assert!(size_of::<StreamMachine>() == 128 && align_of::<StreamMachine>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -101,4 +128,8 @@ const _: () = {
     assert!(size_of::<PollOut>() == 24 && align_of::<PollOut>() == 4);
     assert!(size_of::<LongPollMachine>() == 240 && align_of::<LongPollMachine>() == 8);
     assert!(size_of::<PollBatch<'_>>() == 16 && align_of::<PollBatch<'_>>() == 4);
+    assert!(size_of::<StreamCmd>() == 24 && align_of::<StreamCmd>() == 4);
+    assert!(size_of::<StreamFrame>() == 24 && align_of::<StreamFrame>() == 8);
+    assert!(size_of::<StreamOut>() == 36 && align_of::<StreamOut>() == 4);
+    assert!(size_of::<StreamMachine>() == 104 && align_of::<StreamMachine>() == 8);
 };
