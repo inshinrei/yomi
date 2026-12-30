@@ -32,6 +32,7 @@ pub(crate) struct Slot {
     pub sync: Sync,
     pub sync_backoff_ms: u32,
     pub need_open: bool,
+    pub dropped: bool,
 }
 
 pub(crate) enum Ingest {
@@ -54,6 +55,7 @@ impl Slot {
             sync: Sync::Idle,
             sync_backoff_ms: 0,
             need_open: start.is_some(),
+            dropped: false,
         }
     }
 
@@ -63,6 +65,7 @@ impl Slot {
         self.sync = Sync::Idle;
         self.sync_backoff_ms = 0;
         self.need_open = true;
+        self.dropped = false;
     }
 
     pub fn ingest_live(
@@ -136,7 +139,8 @@ impl Slot {
         self.drop_through(checkpoint, budget);
         self.sync = Sync::Idle;
         self.sync_backoff_ms = 0;
-        self.need_open = false;
+        self.need_open = self.dropped;
+        self.dropped = false;
         self.drain(budget, deliver);
     }
 

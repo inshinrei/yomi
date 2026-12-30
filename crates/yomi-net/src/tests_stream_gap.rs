@@ -210,6 +210,15 @@ fn gap_overflow_drops_buffer_and_requests_resync() {
     assert_eq!(stream, KEY);
     rig.out.clear();
     rig.machine.on_resync(catch_gen, KEY, 20, 301, &mut rig.out);
+    let StreamSync::CatchUp {
+        catch_gen: open, ..
+    } = last_catch_up(&rig.out)
+    else {
+        panic!("catch-up");
+    };
+    rig.machine
+        .on_catch_up(open, KEY, Vec::new(), 301, &mut rig.out);
+    rig.out.clear();
     rig.frame(21, 302);
     assert_eq!(delivered(&rig.out), [21]);
 }

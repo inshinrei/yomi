@@ -85,9 +85,6 @@ impl StreamMachine {
             }
         }
         self.slots[index].drain(&mut self.budget, &mut out.deliver);
-        if open {
-            self.slots[index].need_open = false;
-        }
         if !open && self.slots[index].delivered == before && self.slots[index].gap_range().is_some()
         {
             self.park_sync(index, now_ms, FlightKind::CatchUp { open: false });
@@ -187,14 +184,14 @@ impl StreamMachine {
         if self.slots[index].in_resync() {
             return;
         }
-        if let Some((from_seq, to_seq)) = self.slots[index].gap_range() {
-            self.start_catch_up(index, now_ms, out, from_seq, Some(to_seq), false);
-            return;
-        }
         if self.slots[index].need_open
             && let Some(from_seq) = self.slots[index].open_from()
         {
             self.start_catch_up(index, now_ms, out, from_seq, None, true);
+            return;
+        }
+        if let Some((from_seq, to_seq)) = self.slots[index].gap_range() {
+            self.start_catch_up(index, now_ms, out, from_seq, Some(to_seq), false);
         }
     }
 
@@ -256,6 +253,7 @@ impl StreamMachine {
     }
 
     fn on_overflow(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
+        self.slots[index].dropped = true;
         if self.slots[index].in_resync() {
             return;
         }
