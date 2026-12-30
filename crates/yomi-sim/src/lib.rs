@@ -60,3 +60,6 @@ mod poll_http;
 
 #[cfg(test)]
 mod poll_sqlite;
+
+#[cfg(test)]
+mod stream_ws;
