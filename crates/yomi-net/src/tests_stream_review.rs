@@ -325,6 +325,144 @@ fn accept_then_immediate_close_keeps_increasing_backoff() {
 }
 
 #[test]
+fn sync_deadlines_are_ignored_while_backing_off_or_connecting() {
+    let mut rig = Rig::new(StreamKind::Sse);
+    rig.open();
+    rig.out.clear();
+    for seq in 1..=10 {
+        rig.frame(seq, seq);
+    }
+    rig.frame(12, 12);
+    assert!(!rig.out.sync.is_empty());
+    rig.machine.on_closed(rig.cancel, 12, &mut rig.out);
+    assert_eq!(rig.machine.next_due_ms(), Some(1_012));
+    rig.out.clear();
+    rig.machine.tick(1_012, &mut rig.out);
+    assert!(matches!(rig.out.cmd[0], StreamCmd::Connect { .. }));
+    assert_eq!(rig.machine.next_due_ms(), Some(11_012));
+}
+
+#[test]
+fn open_ended_catch_up_parks_when_a_reply_makes_no_progress() {
+    let mut stale = Rig::new(StreamKind::Sse);
+    stale.open();
+    for seq in 1..=10 {
+        stale.frame(seq, seq);
+    }
+    stale.machine.set_online(false, 11, &mut stale.out);
+    stale.machine.set_online(true, 12, &mut stale.out);
+    stale.cancel = connect_gen(&stale.out);
+    stale.out.clear();
+    stale.machine.on_connected(stale.cancel, 12, &mut stale.out);
+    let StreamSync::CatchUp {
+        catch_gen: stale_gen,
+        ..
+    } = last_catch_up(&stale.out)
+    else {
+        panic!("catch-up");
+    };
+    stale.out.clear();
+    stale
+        .machine
+        .on_catch_up(stale_gen, KEY, vec![(1, b"1".to_vec())], 13, &mut stale.out);
+    assert!(stale.out.deliver.is_empty());
+    assert!(stale.out.sync.is_empty());
+    assert_eq!(stale.machine.next_due_ms(), Some(1_013));
+
+    let mut ahead = Rig::new(StreamKind::Sse);
+    ahead.open();
+    for seq in 1..=10 {
+        ahead.frame(seq, seq);
+    }
+    ahead.machine.set_online(false, 11, &mut ahead.out);
+    ahead.machine.set_online(true, 12, &mut ahead.out);
+    ahead.cancel = connect_gen(&ahead.out);
+    ahead.out.clear();
+    ahead.machine.on_connected(ahead.cancel, 12, &mut ahead.out);
+    let StreamSync::CatchUp {
+        catch_gen: ahead_gen,
+        ..
+    } = last_catch_up(&ahead.out)
+    else {
+        panic!("catch-up");
+    };
+    ahead.out.clear();
+    ahead.machine.on_catch_up(
+        ahead_gen,
+        KEY,
+        vec![(99, b"99".to_vec())],
+        13,
+        &mut ahead.out,
+    );
+    assert!(ahead.out.deliver.is_empty());
+    assert!(ahead.out.sync.is_empty());
+    assert_eq!(ahead.machine.next_due_ms(), Some(1_013));
+}
+
+#[test]
+fn shared_overflow_resyncs_the_largest_holder_and_keeps_the_new_frame() {
+    let mut rig = Rig::new(StreamKind::Sse);
+    rig.open();
+    let other = crate::StreamKey(2);
+    rig.machine
+        .add_stream(other, None, 0, &mut rig.out)
+        .unwrap();
+    rig.out.clear();
+    rig.frame(1, 1);
+    rig.machine
+        .on_frame(rig.cancel, other, 1, b"a".to_vec(), 1, &mut rig.out);
+    rig.out.clear();
+    for seq in 3..=(GAP_FRAME_CAP as u64 + 2) {
+        rig.frame(seq, seq);
+    }
+    rig.machine
+        .on_frame(rig.cancel, other, 3, b"b".to_vec(), 300, &mut rig.out);
+    assert!(rig.out.sync.iter().any(|sync| matches!(
+        sync,
+        StreamSync::Resync { stream, .. } if *stream == KEY
+    )));
+    assert!(!rig.out.sync.iter().any(|sync| matches!(
+        sync,
+        StreamSync::Resync { stream, .. } if *stream == other
+    )));
+    let StreamSync::Resync { catch_gen, .. } = last_resync(&rig.out) else {
+        panic!("resync");
+    };
+    rig.out.clear();
+    rig.machine.on_resync(catch_gen, KEY, 1, 301, &mut rig.out);
+    let StreamSync::CatchUp {
+        catch_gen: open, ..
+    } = last_catch_up(&rig.out)
+    else {
+        panic!("catch-up");
+    };
+    rig.machine
+        .on_catch_up(open, KEY, vec![(2, b"2".to_vec())], 302, &mut rig.out);
+    rig.machine.on_catch_up(
+        match last_catch_up(&rig.out) {
+            StreamSync::CatchUp { catch_gen, .. } => catch_gen,
+            StreamSync::Resync { .. } => panic!("catch-up"),
+        },
+        KEY,
+        Vec::new(),
+        303,
+        &mut rig.out,
+    );
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, other, 2, b"c".to_vec(), 304, &mut rig.out);
+    assert_eq!(
+        rig.out
+            .deliver
+            .iter()
+            .filter(|frame| frame.stream == other)
+            .map(|frame| frame.seq)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+}
+
+#[test]
 fn restore_unknown_stream_is_an_error() {
     let mut rig = Rig::new(StreamKind::Sse);
     rig.open();

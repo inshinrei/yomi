@@ -37,7 +37,7 @@ pub(crate) struct Slot {
 
 pub(crate) enum Ingest {
     Held,
-    Overflow,
+    Overflow(StreamFrame),
 }
 
 pub(crate) struct Budget {
@@ -90,7 +90,7 @@ impl Slot {
             return if frame.seq == u64::MAX {
                 Ingest::Held
             } else {
-                Ingest::Overflow
+                Ingest::Overflow(frame)
             };
         }
         if self.is_stale(frame.seq) || self.pending.iter().any(|held| held.seq == frame.seq) {
@@ -188,7 +188,7 @@ impl Slot {
         self.delivered.is_some_and(|delivered| seq <= delivered)
     }
 
-    fn hold(&mut self, frame: StreamFrame, budget: &mut Budget) -> Ingest {
+    pub fn hold(&mut self, frame: StreamFrame, budget: &mut Budget) -> Ingest {
         if self.is_stale(frame.seq) || self.pending.iter().any(|held| held.seq == frame.seq) {
             return Ingest::Held;
         }
@@ -196,13 +196,21 @@ impl Slot {
         if budget.frames.saturating_add(1) > GAP_FRAME_CAP
             || budget.bytes.saturating_add(bytes) > GAP_BYTE_CAP
         {
-            return Ingest::Overflow;
+            return Ingest::Overflow(frame);
         }
         budget.frames += 1;
         budget.bytes += bytes;
         self.pending_bytes += bytes;
         self.pending.push(frame);
         Ingest::Held
+    }
+
+    pub fn frame_over_cap(bytes: usize) -> bool {
+        bytes > GAP_BYTE_CAP
+    }
+
+    pub fn held_frames(&self) -> usize {
+        self.pending.len()
     }
 
     pub fn drain(&mut self, budget: &mut Budget, deliver: &mut Vec<StreamFrame>) {

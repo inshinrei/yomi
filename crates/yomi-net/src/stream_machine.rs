@@ -264,6 +264,9 @@ impl StreamMachine {
             Phase::Backoff { due_ms } => Some(due_ms),
             Phase::Paused => None,
         };
+        if !matches!(self.phase, Phase::Open { .. }) {
+            return conn;
+        }
         let sync = self.slots.iter().filter_map(|slot| match slot.sync {
             Sync::Flight { deadline_ms, .. } => Some(deadline_ms),
             Sync::Wait { due_ms, .. } => Some(due_ms),
