@@ -19,7 +19,7 @@ pub use cancel::CancelGen;
 pub use coalesce::CoalescingQueue;
 pub use dirty::DirtyBitset;
 pub use fair::{FairScheduler, Lane};
-pub use inflight::{FlightRole, InFlightTable};
+pub use inflight::{FlightRole, InFlightTable, Leave};
 pub use policy::{Counter, Full, OverflowPolicy};
 pub use slotmap::SlotMap;
 pub use smallvec::SmallVec;
@@ -36,6 +36,7 @@ const _: () = {
     assert!(align_of::<TokenBucket>() == 8);
     assert!(size_of::<Lane>() == 1 && align_of::<Lane>() == 1);
     assert!(size_of::<FlightRole>() == 1 && align_of::<FlightRole>() == 1);
+    assert!(size_of::<Leave>() == 1 && align_of::<Leave>() == 1);
     assert!(size_of::<OverflowPolicy>() == 1 && align_of::<OverflowPolicy>() == 1);
     assert!(size_of::<Counter>() == 1 && align_of::<Counter>() == 1);
     assert!(size_of::<Full<u64>>() == 8 && align_of::<Full<u64>>() == 8);

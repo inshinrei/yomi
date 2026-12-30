@@ -256,7 +256,8 @@ impl EtagPoller {
             | FinishKind::Http
             | FinishKind::Transport
             | FinishKind::Timeout
-            | FinishKind::Offline => self.fail(index, now_ms),
+            | FinishKind::Offline
+            | FinishKind::Auth => self.fail(index, now_ms),
         }
         Ok(true)
     }
@@ -325,6 +326,8 @@ impl EtagPoller {
             body: RequestBody::Bytes(Vec::new()),
             timeout_ms: self.config.timeout_ms,
             retry: RetryLimit::MethodDefault,
+            dedupe: None,
+            endpoint: None,
         };
         if net.submit(call, now_ms, net_out).is_err() {
             self.fail(index, now_ms);

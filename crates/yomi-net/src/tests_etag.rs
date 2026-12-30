@@ -15,6 +15,22 @@ fn spec(key: u32) -> PollSpec {
     }
 }
 
+fn outcome(send: &crate::HttpRequestEffect, status: u16, etag: Option<&str>) -> HostOutcome {
+    HostOutcome::plain(
+        send.req_id,
+        send.cancel_gen,
+        HostResult::Http {
+            status,
+            body: if status == 304 {
+                Vec::new()
+            } else {
+                b"{}".to_vec()
+            },
+            etag: etag.map(Into::into),
+        },
+    )
+}
+
 struct Rig {
     net: NetMachine,
     poller: EtagPoller,
@@ -48,24 +64,8 @@ impl Rig {
     fn reply(&mut self, status: u16, etag: Option<&str>, now: u64) -> bool {
         let send = self.net_out.send.last().expect("send").clone();
         self.net_out.clear();
-        self.net.on_outcome(
-            HostOutcome {
-                req_id: send.req_id,
-                cancel_gen: send.cancel_gen,
-                result: HostResult::Http {
-                    status,
-                    body: if status == 304 {
-                        Vec::new()
-                    } else {
-                        b"{}".to_vec()
-                    },
-                    etag: etag.map(Into::into),
-                },
-            },
-            now,
-            0,
-            &mut self.net_out,
-        );
+        self.net
+            .on_outcome(outcome(&send, status, etag), now, 0, &mut self.net_out);
         let finish = self.net_out.finish.last().expect("finish").clone();
         self.poller
             .on_finish(&finish, now, |_, _, _| {
@@ -122,15 +122,7 @@ fn failed_apply_keeps_the_previous_etag() {
     let send = rig.net_out.send.last().unwrap().clone();
     rig.net_out.clear();
     rig.net.on_outcome(
-        HostOutcome {
-            req_id: send.req_id,
-            cancel_gen: send.cancel_gen,
-            result: HostResult::Http {
-                status: 200,
-                body: b"{}".to_vec(),
-                etag: Some("\"v2\"".into()),
-            },
-        },
+        outcome(&send, 200, Some("\"v2\"")),
         1_002,
         0,
         &mut rig.net_out,
@@ -187,15 +179,15 @@ fn unconditional_304_is_success_on_net_machine_and_failure_for_the_poller() {
     let cancel_gen = out.send[0].cancel_gen;
     out.clear();
     machine.on_outcome(
-        HostOutcome {
-            req_id: 3,
+        HostOutcome::plain(
+            3,
             cancel_gen,
-            result: HostResult::Http {
+            HostResult::Http {
                 status: 304,
                 body: Vec::new(),
                 etag: None,
             },
-        },
+        ),
         1,
         0,
         &mut out,
@@ -213,20 +205,11 @@ fn unconditional_304_is_success_on_net_machine_and_failure_for_the_poller() {
 fn take_ok(rig: &mut Rig, now: u64) -> crate::NetFinish {
     let send = rig.net_out.send.last().unwrap().clone();
     rig.net_out.clear();
-    rig.net.on_outcome(
-        HostOutcome {
-            req_id: send.req_id,
-            cancel_gen: send.cancel_gen,
-            result: HostResult::Http {
-                status: 200,
-                body: b"stale".to_vec(),
-                etag: Some("\"stale\"".into()),
-            },
-        },
-        now,
-        0,
-        &mut rig.net_out,
-    );
+    let mut stale = outcome(&send, 200, Some("\"stale\""));
+    if let HostResult::Http { body, .. } = &mut stale.result {
+        *body = b"stale".to_vec();
+    }
+    rig.net.on_outcome(stale, now, 0, &mut rig.net_out);
     rig.net_out.finish.last().unwrap().clone()
 }
 
@@ -415,20 +398,8 @@ fn remove_suspend_offline_and_failure_backoff() {
 
     let send = rig.net_out.send.last().unwrap().clone();
     rig.net_out.clear();
-    rig.net.on_outcome(
-        HostOutcome {
-            req_id: send.req_id,
-            cancel_gen: send.cancel_gen,
-            result: HostResult::Http {
-                status: 503,
-                body: Vec::new(),
-                etag: None,
-            },
-        },
-        4,
-        0,
-        &mut rig.net_out,
-    );
+    rig.net
+        .on_outcome(outcome(&send, 503, None), 4, 0, &mut rig.net_out);
     // GET retries inside NetMachine; exhaust by feeding failures until finish.
     for _ in 0..4 {
         if !rig.net_out.finish.is_empty() {
@@ -438,20 +409,8 @@ fn remove_suspend_offline_and_failure_backoff() {
         rig.net.tick(due, 0, &mut rig.net_out);
         let send = rig.net_out.send.last().unwrap().clone();
         rig.net_out.send.clear();
-        rig.net.on_outcome(
-            HostOutcome {
-                req_id: send.req_id,
-                cancel_gen: send.cancel_gen,
-                result: HostResult::Http {
-                    status: 503,
-                    body: Vec::new(),
-                    etag: None,
-                },
-            },
-            due,
-            0,
-            &mut rig.net_out,
-        );
+        rig.net
+            .on_outcome(outcome(&send, 503, None), due, 0, &mut rig.net_out);
     }
     let finish = rig.net_out.finish.last().unwrap().clone();
     assert!(

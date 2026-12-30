@@ -7,22 +7,27 @@ cd "$root"
 file="crates/yomi-bench/src/alloc/mod.rs"
 tests="crates/yomi-bench/src/alloc/tests.rs"
 etag_tests="crates/yomi-bench/src/etag_tests.rs"
+flight_tests="crates/yomi-bench/src/flight_tests.rs"
 marker="mutation_site();"
 etag_marker="etag_304_mutation_site();"
+flight_marker="flight_join_mutation_site();"
 backup=$(mktemp)
 tests_backup=$(mktemp)
 etag_backup=$(mktemp)
+flight_backup=$(mktemp)
 mutated=$(mktemp)
 log=$(mktemp)
 cp "$file" "$backup"
 cp "$tests" "$tests_backup"
 cp "$etag_tests" "$etag_backup"
+cp "$flight_tests" "$flight_backup"
 
 restore() {
   cp "$backup" "$file"
   cp "$tests_backup" "$tests"
   cp "$etag_backup" "$etag_tests"
-  rm -f "$backup" "$tests_backup" "$etag_backup" "$mutated" "$log"
+  cp "$flight_backup" "$flight_tests"
+  rm -f "$backup" "$tests_backup" "$etag_backup" "$flight_backup" "$mutated" "$log"
 }
 trap restore EXIT
 
@@ -67,6 +72,7 @@ reset() {
   cp "$backup" "$file"
   cp "$tests_backup" "$tests"
   cp "$etag_backup" "$etag_tests"
+  cp "$flight_backup" "$flight_tests"
 }
 
 awk -v marker="$marker" '
@@ -126,6 +132,31 @@ if ! grep -F "NoAllocGuard saw an AllocTag::Ours allocation" "$log" >/dev/null; 
 fi
 
 reset
+flight_matches=$(grep -c -F "$flight_marker" "$flight_tests" || true)
+if [[ "$flight_matches" -ne 1 ]]; then
+  echo "expected 1 flight_join_mutation_site() call, found $flight_matches" >&2
+  exit 1
+fi
+awk -v marker="$flight_marker" '
+  index($0, marker) {
+    found = 1
+    print
+    match($0, /^[[:space:]]*/)
+    print substr($0, 1, RLENGTH) "let _injected = Box::new(1u32);"
+    next
+  }
+  { print }
+  END { if (!found) exit 2 }
+' "$flight_tests" > "$mutated"
+mv "$mutated" "$flight_tests"
+mutated=$(mktemp)
+
+expect_running_failure "flight_tests::follower_join_up_to_four_waiters_allocates_nothing" "flight join"
+if ! grep -F "NoAllocGuard saw an AllocTag::Ours allocation" "$log" >/dev/null; then
+  fail_log "mutated flight join guard test failed without the guard panic"
+fi
+
+reset
 awk '{ gsub(/fetch_sub\(size as u64, Ordering::Relaxed\)/, "fetch_add(0, Ordering::Relaxed)"); print }' "$file" > "$mutated"
 mv "$mutated" "$file"
 mutated=$(mktemp)
@@ -158,4 +189,5 @@ expect_running_failure "alloc::tests::grown_vec_returns_its_live_bytes" "realloc
 
 echo "no-alloc mutation: guard failed as expected"
 echo "no-alloc mutation: 304 path failed as expected"
+echo "no-alloc mutation: flight join failed as expected"
 echo "no-alloc mutation: live bytes, host prefix, and realloc failed as expected"

@@ -92,6 +92,8 @@ impl Host {
                 HostOutcome {
                     req_id: effect.req_id,
                     cancel_gen: effect.cancel_gen,
+                    retry_after_ms: None,
+                    auth: yomi_net::AuthClass::NotAuth,
                     result,
                 },
                 self.sim.clock(),

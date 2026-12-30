@@ -29,6 +29,8 @@ fn post_and_patch_do_not_retry_timeout_or_503_by_default() {
         HostOutcome {
             req_id: 70,
             cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
         },
         1,
@@ -65,6 +67,8 @@ fn extra_tries_zero_finishes_get_on_timeout_and_503() {
         HostOutcome {
             req_id: 80,
             cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
         },
         1,

@@ -103,6 +103,8 @@ fn transport_timeout_and_invalid_status_are_retryable() {
         HostOutcome {
             req_id: 30,
             cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Transport,
         },
         0,
@@ -121,6 +123,8 @@ fn transport_timeout_and_invalid_status_are_retryable() {
         HostOutcome {
             req_id: 30,
             cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
         },
         due,

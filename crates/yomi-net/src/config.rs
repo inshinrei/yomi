@@ -34,3 +34,6 @@ impl RetryConfig {
         }
     }
 }
+
+pub(crate) const ENDPOINT_CAP: u8 = 32;
+pub(crate) const RETRY_AFTER_MAX_MS: u32 = 60_000;

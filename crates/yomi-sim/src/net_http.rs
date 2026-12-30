@@ -43,6 +43,8 @@ impl Host {
                     body: RequestBody::Bytes(body),
                     timeout_ms: 0,
                     retry,
+                    dedupe: None,
+                    endpoint: None,
                 },
                 self.sim.clock(),
                 &mut self.out,
@@ -96,6 +98,8 @@ impl Host {
         let outcome = HostOutcome {
             req_id: effect.req_id,
             cancel_gen: effect.cancel_gen,
+            retry_after_ms: None,
+            auth: yomi_net::AuthClass::NotAuth,
             result,
         };
         let jitter = self.sim.draw().unwrap();

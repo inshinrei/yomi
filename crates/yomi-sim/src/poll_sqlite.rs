@@ -109,6 +109,8 @@ fn deliver(machine: &mut LongPollMachine, out: &mut PollOut, split: PollSplit, n
         yomi_net::HostOutcome {
             req_id: send.req_id,
             cancel_gen: send.cancel_gen,
+            retry_after_ms: None,
+            auth: yomi_net::AuthClass::NotAuth,
             result: yomi_net::HostResult::Http {
                 status: 200,
                 body: Vec::new(),

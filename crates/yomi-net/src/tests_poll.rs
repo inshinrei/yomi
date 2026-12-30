@@ -22,6 +22,8 @@ pub(crate) fn ok(out: &PollOut, body: Vec<u8>) -> HostOutcome {
     HostOutcome {
         req_id: send.req_id,
         cancel_gen: send.cancel_gen,
+        retry_after_ms: None,
+        auth: crate::AuthClass::NotAuth,
         result: HostResult::Http {
             status: 200,
             body,
@@ -181,6 +183,8 @@ fn first_timeout_retries_immediately_and_second_parks() {
         HostOutcome {
             req_id: first.req_id,
             cancel_gen: first.cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
         },
         10,
@@ -195,6 +199,8 @@ fn first_timeout_retries_immediately_and_second_parks() {
         HostOutcome {
             req_id: second.req_id,
             cancel_gen: second.cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
         },
         20,
@@ -247,6 +253,8 @@ fn non_2xx_and_transport_back_off_from_1s_to_30s() {
             HostOutcome {
                 req_id: send.req_id,
                 cancel_gen: send.cancel_gen,
+                retry_after_ms: None,
+                auth: crate::AuthClass::NotAuth,
                 result,
             },
             now,
@@ -340,6 +348,8 @@ fn stale_cancel_gen_is_dropped() {
         HostOutcome {
             req_id: first.req_id,
             cancel_gen: first.cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
         },
         10,
@@ -352,6 +362,8 @@ fn stale_cancel_gen_is_dropped() {
         HostOutcome {
             req_id: first.req_id,
             cancel_gen: first.cancel_gen,
+            retry_after_ms: None,
+            auth: crate::AuthClass::NotAuth,
             result: HostResult::Http {
                 status: 200,
                 body: Vec::new(),

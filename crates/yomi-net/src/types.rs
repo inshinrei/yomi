@@ -36,7 +36,7 @@ pub enum RetryLimit {
 }
 
 /// Whether the host should attach session credentials.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum RequestScope {
     Session = 0,
@@ -57,6 +57,49 @@ pub enum RequestBody {
     BlobSlice { blob: BlobId, offset: u64, len: u32 },
 }
 
+/// Caller-supplied single-flight key. An explicit key is honored for any method.
+/// The caller vouches that the call is an idempotent read. Calls without a key
+/// stay undeduplicated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FlightKey(pub u64);
+
+/// App-declared endpoint id for one token bucket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EndpointId(pub u16);
+
+/// Codec-classified auth failure. `yomi-net` never inspects app codes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AuthClass {
+    #[default]
+    NotAuth = 0,
+    RefreshCredentials = 1,
+    RestartSession = 2,
+    RequiresUser = 3,
+}
+
+/// One recovery the host must run. Refresh and restart stay distinct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RecoverKind {
+    Refresh = 0,
+    Restart = 1,
+}
+
+/// Single-flight recovery request emitted to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthRecover {
+    pub recover_id: u64,
+    pub kind: RecoverKind,
+}
+
+/// Host result for one recovery. A stale `recover_id` is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoverResult {
+    pub recover_id: u64,
+    pub ok: bool,
+}
+
 /// One submitted call. The L4 host attaches credentials when it executes the effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpCall {
@@ -67,6 +110,10 @@ pub struct HttpCall {
     pub body: RequestBody,
     pub timeout_ms: u32,
     pub retry: RetryLimit,
+    /// When set, concurrent calls with the same scope and key share one flight.
+    /// The caller vouches that this call is an idempotent read.
+    pub dedupe: Option<FlightKey>,
+    pub endpoint: Option<EndpointId>,
 }
 
 /// Pure descriptor the L4 host executes with `fetch` or `URLSession`.
@@ -95,11 +142,27 @@ pub enum HostResult {
 }
 
 /// Host result for one attempt. A stale `cancel_gen` is dropped.
+/// `retry_after_ms` is the host-parsed `Retry-After` delay. `auth` is the codec class.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostOutcome {
     pub req_id: u64,
     pub cancel_gen: CancelGen,
+    pub retry_after_ms: Option<u32>,
+    pub auth: AuthClass,
     pub result: HostResult,
+}
+
+impl HostOutcome {
+    /// Outcome with no `Retry-After` and no auth classification.
+    pub fn plain(req_id: u64, cancel_gen: CancelGen, result: HostResult) -> Self {
+        Self {
+            req_id,
+            cancel_gen,
+            retry_after_ms: None,
+            auth: AuthClass::NotAuth,
+            result,
+        }
+    }
 }
 
 /// Why a call finished. Exhausted retries keep the last cause.
@@ -112,6 +175,7 @@ pub enum FinishKind {
     Timeout = 3,
     Offline = 4,
     Cancelled = 5,
+    Auth = 6,
 }
 
 /// Terminal result for one `req_id`. `body` is wire bytes for the codec edge.
@@ -138,6 +202,7 @@ pub struct NetOut {
     pub send: Vec<HttpRequestEffect>,
     pub abort: Vec<NetAbort>,
     pub finish: Vec<NetFinish>,
+    pub recover: Option<AuthRecover>,
 }
 
 impl NetOut {
@@ -149,6 +214,7 @@ impl NetOut {
         self.send.clear();
         self.abort.clear();
         self.finish.clear();
+        self.recover = None;
     }
 }
 
@@ -180,4 +246,6 @@ pub struct ApiError {
 pub enum NetError {
     Full,
     Duplicate,
+    UnknownEndpoint,
+    Rate,
 }

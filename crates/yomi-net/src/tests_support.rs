@@ -1,8 +1,8 @@
 use alloc::vec::Vec;
 
 use crate::{
-    HostOutcome, HostResult, HttpCall, HttpMethod, NetMachine, NetOut, RequestBody, RetryLimit,
-    Target,
+    AuthClass, HostOutcome, HostResult, HttpCall, HttpMethod, HttpRequestEffect, NetMachine,
+    NetOut, RequestBody, RetryLimit, Target,
 };
 
 pub fn session(req_id: u64) -> HttpCall {
@@ -14,6 +14,8 @@ pub fn session(req_id: u64) -> HttpCall {
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
         retry: RetryLimit::MethodDefault,
+        dedupe: None,
+        endpoint: None,
     }
 }
 
@@ -26,6 +28,8 @@ pub fn anonymous(req_id: u64) -> HttpCall {
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
         retry: RetryLimit::MethodDefault,
+        dedupe: None,
+        endpoint: None,
     }
 }
 
@@ -41,13 +45,24 @@ pub fn send_gen(out: &NetOut) -> yomi_prim::CancelGen {
 }
 
 pub fn http(req_id: u64, cancel_gen: yomi_prim::CancelGen, status: u16) -> HostOutcome {
-    HostOutcome {
+    HostOutcome::plain(
         req_id,
         cancel_gen,
-        result: HostResult::Http {
+        HostResult::Http {
             status,
             body: Vec::new(),
             etag: None,
         },
-    }
+    )
+}
+
+pub fn classified(
+    req_id: u64,
+    send: &HttpRequestEffect,
+    status: u16,
+    auth: AuthClass,
+) -> HostOutcome {
+    let mut outcome = http(req_id, send.cancel_gen, status);
+    outcome.auth = auth;
+    outcome
 }
