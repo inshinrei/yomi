@@ -166,3 +166,96 @@ fn transport_auth_class_is_ignored() {
     assert!(out.recover.is_none());
     assert_eq!(out.finish[0].kind, FinishKind::Transport);
 }
+
+#[test]
+fn paused_auth_failure_holds_recovery_until_resume() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    let mut out = NetOut::new();
+    machine.submit(session(60), 0, &mut out).unwrap();
+    let send = out.send[0].clone();
+    machine.set_paused(true, 1, &mut out);
+    out.clear();
+    machine.on_outcome(
+        classified(60, &send, 401, AuthClass::RefreshCredentials),
+        2,
+        0,
+        &mut out,
+    );
+    assert!(out.recover.is_none());
+    assert!(machine.next_due_ms().is_none());
+    machine.submit(session(61), 3, &mut out).unwrap();
+    assert!(out.send.is_empty());
+    machine.set_paused(false, 10, &mut out);
+    let recover = out.recover.expect("recover");
+    assert_eq!(recover.kind, crate::RecoverKind::Refresh);
+    assert_eq!(machine.next_due_ms(), Some(10 + 30_000));
+    assert!(out.send.is_empty());
+}
+
+#[test]
+fn session_pause_holds_recovery_until_live() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    let mut out = NetOut::new();
+    machine.submit(session(62), 0, &mut out).unwrap();
+    let send = out.send[0].clone();
+    machine.set_session_live(false, 1, &mut out);
+    out.clear();
+    machine.on_outcome(
+        classified(62, &send, 401, AuthClass::RefreshCredentials),
+        2,
+        0,
+        &mut out,
+    );
+    assert!(out.recover.is_none());
+    assert!(machine.next_due_ms().is_none());
+    machine.submit(session(63), 3, &mut out).unwrap();
+    assert!(out.send.is_empty());
+    machine.set_session_live(true, 20, &mut out);
+    assert!(out.recover.is_some());
+    assert_eq!(machine.next_due_ms(), Some(20 + 30_000));
+    assert!(out.send.is_empty());
+}
+
+#[test]
+fn reset_and_offline_drop_pending_recovery() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    let mut out = NetOut::new();
+    machine.submit(session(64), 0, &mut out).unwrap();
+    let send = out.send[0].clone();
+    machine.set_paused(true, 1, &mut out);
+    out.clear();
+    machine.on_outcome(
+        classified(64, &send, 401, AuthClass::RefreshCredentials),
+        2,
+        0,
+        &mut out,
+    );
+    machine.reset_session(&mut out);
+    machine.set_paused(false, 3, &mut out);
+    ready(&mut machine);
+    out.clear();
+    machine.submit(session(65), 4, &mut out).unwrap();
+    assert_eq!(out.send.len(), 1);
+    assert!(out.recover.is_none());
+
+    let send = out.send[0].clone();
+    machine.set_paused(true, 5, &mut out);
+    out.clear();
+    machine.on_outcome(
+        classified(65, &send, 401, AuthClass::RefreshCredentials),
+        6,
+        0,
+        &mut out,
+    );
+    machine.set_online(false, 7, &mut out);
+    machine.set_online(true, 8, &mut out);
+    machine.set_paused(false, 9, &mut out);
+    ready(&mut machine);
+    out.clear();
+    machine.submit(session(66), 10, &mut out).unwrap();
+    assert_eq!(out.send.len(), 1);
+    assert!(out.recover.is_none());
+}

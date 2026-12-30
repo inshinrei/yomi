@@ -134,3 +134,95 @@ fn retry_takes_another_token() {
     machine.tick(later, 0, &mut out);
     assert_eq!(out.send.len(), 1);
 }
+
+#[test]
+fn submit_releases_an_earlier_due_throttle_first() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    machine.declare_endpoint(EndpointId(1), 1, 1, 0).unwrap();
+    let mut out = NetOut::new();
+    machine.submit(limited(9), 0, &mut out).unwrap();
+    let cancel_gen = out.send[0].cancel_gen;
+    out.clear();
+    machine.on_outcome(http(9, cancel_gen, 200), 0, 0, &mut out);
+    machine.submit(limited(10), 0, &mut out).unwrap();
+    assert!(out.send.is_empty());
+    out.clear();
+    machine.submit(limited(11), 1_000, &mut out).unwrap();
+    assert_eq!(out.send.len(), 1);
+    assert_eq!(out.send[0].req_id, 10);
+}
+
+#[test]
+fn late_auth_resend_releases_an_earlier_due_throttle_first() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    machine.declare_endpoint(EndpointId(1), 2, 1, 0).unwrap();
+    let mut out = NetOut::new();
+    let mut first = crate::tests_support::session(12);
+    first.endpoint = Some(EndpointId(1));
+    let mut late = crate::tests_support::session(13);
+    late.endpoint = Some(EndpointId(1));
+    machine.submit(first, 0, &mut out).unwrap();
+    machine.submit(late, 0, &mut out).unwrap();
+    let first_send = out.send[0].clone();
+    let late_send = out.send[1].clone();
+    out.clear();
+    machine.on_outcome(
+        crate::tests_support::classified(
+            12,
+            &first_send,
+            401,
+            crate::AuthClass::RefreshCredentials,
+        ),
+        0,
+        0,
+        &mut out,
+    );
+    let recover = out.recover.expect("recover");
+    let mut throttled = crate::tests_support::session(14);
+    throttled.endpoint = Some(EndpointId(1));
+    machine.submit(throttled, 0, &mut out).unwrap();
+    assert!(out.send.is_empty());
+    out.clear();
+    machine.on_recover(
+        crate::RecoverResult {
+            recover_id: recover.recover_id,
+            ok: true,
+        },
+        1,
+        &mut out,
+    );
+    out.clear();
+    machine.on_outcome(
+        crate::tests_support::classified(13, &late_send, 401, crate::AuthClass::RefreshCredentials),
+        1_000,
+        0,
+        &mut out,
+    );
+    assert_eq!(out.send.len(), 1);
+    assert_eq!(out.send[0].req_id, 12);
+    assert!(out.send.iter().all(|send| send.req_id != 13));
+}
+
+#[test]
+fn gated_throttle_does_not_block_the_same_endpoint() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    machine.declare_endpoint(EndpointId(1), 1, 1, 0).unwrap();
+    let mut out = NetOut::new();
+    let mut session_call = crate::tests_support::session(15);
+    session_call.endpoint = Some(EndpointId(1));
+    machine.submit(session_call, 0, &mut out).unwrap();
+    let cancel_gen = out.send[0].cancel_gen;
+    out.clear();
+    machine.on_outcome(http(15, cancel_gen, 200), 0, 0, &mut out);
+    let mut waiting = crate::tests_support::session(16);
+    waiting.endpoint = Some(EndpointId(1));
+    machine.submit(waiting, 0, &mut out).unwrap();
+    machine.set_session_live(false, 0, &mut out);
+    out.clear();
+    machine.submit(limited(17), 1_000, &mut out).unwrap();
+    assert_eq!(out.send.len(), 1);
+    assert_eq!(out.send[0].req_id, 17);
+}

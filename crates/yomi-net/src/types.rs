@@ -57,7 +57,9 @@ pub enum RequestBody {
     BlobSlice { blob: BlobId, offset: u64, len: u32 },
 }
 
-/// Caller-supplied single-flight key. Honored only for GET and HEAD.
+/// Caller-supplied single-flight key. An explicit key is honored for any method.
+/// The caller vouches that the call is an idempotent read. Calls without a key
+/// stay undeduplicated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FlightKey(pub u64);
 
@@ -108,6 +110,8 @@ pub struct HttpCall {
     pub body: RequestBody,
     pub timeout_ms: u32,
     pub retry: RetryLimit,
+    /// When set, concurrent calls with the same scope and key share one flight.
+    /// The caller vouches that this call is an idempotent read.
     pub dedupe: Option<FlightKey>,
     pub endpoint: Option<EndpointId>,
 }

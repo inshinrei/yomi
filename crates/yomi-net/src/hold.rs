@@ -4,17 +4,14 @@ use compact_str::CompactString;
 use yomi_prim::CancelGen;
 
 use crate::types::{
-    FinishKind, FlightKey, HttpCall, HttpMethod, HttpRequestEffect, NetAbort, NetFinish, NetOut,
-    RequestScope, Target,
+    FinishKind, FlightKey, HttpCall, HttpRequestEffect, NetAbort, NetFinish, NetOut, RequestScope,
+    Target,
 };
 
 pub(crate) type FlightId = (RequestScope, FlightKey);
 
 pub(crate) fn flight_id(call: &HttpCall) -> Option<FlightId> {
-    match (call.dedupe, call.method) {
-        (Some(key), HttpMethod::Get | HttpMethod::Head) => Some((scope_of(call), key)),
-        _ => None,
-    }
+    call.dedupe.map(|key| (scope_of(call), key))
 }
 
 fn scope_of(call: &HttpCall) -> RequestScope {

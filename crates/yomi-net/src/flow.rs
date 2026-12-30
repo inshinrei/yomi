@@ -104,7 +104,10 @@ impl NetMachine {
             }
             return;
         }
-        if let Some(recover) = self.recover.start(kind, now_ms) {
+        if let Some(recover) = self
+            .recover
+            .request(kind, now_ms, self.recover_sends_allowed())
+        {
             out.recover = Some(recover);
         }
         self.held[index].state = HoldState::Parked { status, body };

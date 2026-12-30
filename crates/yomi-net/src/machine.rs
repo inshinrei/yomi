@@ -191,6 +191,16 @@ impl NetMachine {
         Ok(())
     }
 
+    pub(crate) fn recover_sends_allowed(&self) -> bool {
+        self.online && !self.paused && self.session_live
+    }
+
+    fn arm_pending_recover(&mut self, now_ms: u64, out: &mut NetOut) {
+        if let Some(recover) = self.recover.arm(now_ms, self.recover_sends_allowed()) {
+            out.recover = Some(recover);
+        }
+    }
+
     pub fn cancel(&mut self, req_id: u64, out: &mut NetOut) {
         if let Some(id) = self.flights.key_of(&req_id) {
             self.cancel_waiter(id, req_id, out);
@@ -256,13 +266,23 @@ impl NetMachine {
             self.online,
             self.paused,
             self.session_live,
-            self.recover.in_flight(),
+            self.recover.holding(),
             self.api_base.as_deref(),
             call,
         )
     }
 
     pub(crate) fn begin(&mut self, index: usize, attempt: u8, now_ms: u64, out: &mut NetOut) {
+        if self.gate(&self.held[index].call).is_none() {
+            return;
+        }
+        if let Some(endpoint) = self.held[index].call.endpoint {
+            self.release_due_throttles(endpoint, index, now_ms, out);
+        }
+        self.begin_send(index, attempt, now_ms, out);
+    }
+
+    fn begin_send(&mut self, index: usize, attempt: u8, now_ms: u64, out: &mut NetOut) {
         if self.gate(&self.held[index].call).is_none() {
             return;
         }
@@ -294,7 +314,32 @@ impl NetMachine {
         };
     }
 
+    fn release_due_throttles(
+        &mut self,
+        endpoint: EndpointId,
+        skip: usize,
+        now_ms: u64,
+        out: &mut NetOut,
+    ) {
+        for index in 0..self.held.len() {
+            if index == skip {
+                continue;
+            }
+            if self.held[index].call.endpoint != Some(endpoint) {
+                continue;
+            }
+            let HoldState::Throttle { due_ms } = self.held[index].state else {
+                continue;
+            };
+            if due_ms > now_ms || self.gate(&self.held[index].call).is_none() {
+                continue;
+            }
+            self.begin_send(index, self.held[index].attempt, now_ms, out);
+        }
+    }
+
     fn release_ready(&mut self, now_ms: u64, out: &mut NetOut) {
+        self.arm_pending_recover(now_ms, out);
         for index in 0..self.held.len() {
             let attempt = match self.held[index].state {
                 HoldState::Waiting => self.held[index].attempt,

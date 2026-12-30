@@ -12,7 +12,7 @@
 //! [`StreamMachine`] takes already-parsed `(stream, seq, bytes)` frames.
 //! [`InterestSet`] emits `(kind, keys)` batches for the codec edge.
 //! [`EtagPoller`] submits adaptive polls through [`NetMachine`]. A 304 skips decode.
-//! [`NetMachine`] dedupes opt-in GET/HEAD flights, rate-limits declared endpoints,
+//! [`NetMachine`] dedupes opt-in flights, rate-limits declared endpoints,
 //! and single-flights classified auth recovery without signing out.
 
 extern crate alloc;

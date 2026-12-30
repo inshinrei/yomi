@@ -36,7 +36,7 @@ fn followers_share_one_send_and_one_finish_each() {
 }
 
 #[test]
-fn post_key_does_not_dedupe() {
+fn post_key_sends_once() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
     let mut out = NetOut::new();
@@ -46,7 +46,9 @@ fn post_key_does_not_dedupe() {
     second.method = HttpMethod::Post;
     machine.submit(first, 0, &mut out).unwrap();
     machine.submit(second, 0, &mut out).unwrap();
-    assert_eq!(out.send.len(), 2);
+    assert_eq!(out.send.len(), 1);
+    assert_eq!(out.send[0].req_id, 4);
+    assert_eq!(out.send[0].method, HttpMethod::Post);
 }
 
 #[test]
