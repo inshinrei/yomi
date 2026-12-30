@@ -93,3 +93,35 @@ fn failed_flush_moves_the_commit_deadline_forward() {
     assert_eq!(err, Err(()));
     assert_eq!(poll.next_due_ms(), Some(retry + 2_000));
 }
+
+#[test]
+fn failed_first_batch_then_success_keeps_the_next_window() {
+    let mut poll = machine();
+    let mut out = PollOut::new();
+    ready(&mut poll, &mut out);
+    poll.on_outcome(
+        crate::tests_poll::ok(&out, alloc::vec::Vec::new()),
+        1,
+        &mut out,
+        |_| Ok(split(Some(CURSOR2), 501, 0)),
+    );
+    assert_eq!(poll.next_due_ms(), Some(1));
+    let err = poll.flush(1, &mut out, |_| Err(()));
+    assert_eq!(err, Err(()));
+    assert_eq!(poll.next_due_ms(), Some(1_001));
+    let (count, url) = commit_ok(&mut poll, &mut out, 1_001);
+    assert_eq!(count, 500);
+    assert!(url.is_none());
+    assert_eq!(poll.next_due_ms(), Some(1_017));
+}
+
+#[test]
+fn credential_name_cap_rejects_an_oversized_list() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    assert_eq!(
+        LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT, &names).err(),
+        Some(crate::PollError::Url)
+    );
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    assert!(LongPollMachine::new(POLL_REQ, PollConfig::DEFAULT, &names).is_ok());
+}

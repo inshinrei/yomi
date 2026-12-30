@@ -82,7 +82,7 @@ const _: () = {
     assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 56 && align_of::<PollSplit>() == 8);
     assert!(size_of::<PollOut>() == 48 && align_of::<PollOut>() == 8);
-    assert!(size_of::<LongPollMachine>() == 376 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<LongPollMachine>() == 368 && align_of::<LongPollMachine>() == 8);
     assert!(size_of::<PollBatch<'_>>() == 32 && align_of::<PollBatch<'_>>() == 8);
 };
 
@@ -99,6 +99,6 @@ const _: () = {
     assert!(size_of::<NetMachine>() == 1264 && align_of::<NetMachine>() == 8);
     assert!(size_of::<PollSplit>() == 32 && align_of::<PollSplit>() == 4);
     assert!(size_of::<PollOut>() == 24 && align_of::<PollOut>() == 4);
-    assert!(size_of::<LongPollMachine>() == 248 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<LongPollMachine>() == 240 && align_of::<LongPollMachine>() == 8);
     assert!(size_of::<PollBatch<'_>>() == 16 && align_of::<PollBatch<'_>>() == 4);
 };

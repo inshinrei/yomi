@@ -23,7 +23,6 @@ enum Phase {
     Committing {
         due_ms: u64,
         commit_at_ms: u64,
-        retry_at_ms: Option<u64>,
     },
     Waiting {
         due_ms: u64,
@@ -194,10 +193,14 @@ impl LongPollMachine {
         if self.suspend_blocked() || !self.flush_ready(now_ms) {
             return Ok(());
         }
-        let cursor = self.commit_cursor().map(CompactString::from);
+        let cursor = if self.pending.is_empty() {
+            self.pending_url.as_deref()
+        } else {
+            None
+        };
         let batch = PollBatch {
             events: self.batch.make_contiguous(),
-            cursor: cursor.as_deref(),
+            cursor,
         };
         if let Err(err) = commit(&batch) {
             self.note_commit_backoff(now_ms);
@@ -214,6 +217,9 @@ impl LongPollMachine {
             self.phase = Phase::Waiting { due_ms };
             self.drive(now_ms, out);
         } else {
+            if let Phase::Committing { commit_at_ms, .. } = &mut self.phase {
+                *commit_at_ms = now_ms;
+            }
             self.fill_batch(now_ms);
         }
         Ok(())
@@ -267,11 +273,15 @@ impl LongPollMachine {
         self.consecutive_timeouts = 0;
         self.backoff_ms = 0;
         self.fetch_timeout_ms = split.fetch_timeout_ms;
-        self.pending_url = next_url.filter(|url| url.as_str() != self.fetch_base_url);
+        self.pending_url = match next_url {
+            Some(url) if url.as_str() != self.fetch_base_url => Some(url),
+            _ if !self.url_stored => Some(self.fetch_base_url.clone()),
+            _ => None,
+        };
         self.pending = split.events.into();
         let delay = self.config.clamp_delay_ms(split.next_delay_ms);
         let due_ms = now_ms.saturating_add(u64::from(delay));
-        if self.pending.is_empty() && self.commit_cursor().is_none() {
+        if self.pending.is_empty() && self.pending_url.is_none() {
             self.phase = Phase::Waiting { due_ms };
             self.drive(now_ms, out);
             return;
@@ -279,7 +289,6 @@ impl LongPollMachine {
         self.phase = Phase::Committing {
             due_ms,
             commit_at_ms: now_ms,
-            retry_at_ms: None,
         };
         self.fill_batch(now_ms);
     }
@@ -297,40 +306,22 @@ impl LongPollMachine {
         }
     }
 
-    fn commit_cursor(&self) -> Option<&str> {
-        if !self.pending.is_empty() {
-            None
-        } else if let Some(url) = self.pending_url.as_deref() {
-            Some(url)
-        } else if !self.url_stored && !self.fetch_base_url.is_empty() {
-            Some(self.fetch_base_url.as_str())
-        } else {
-            None
-        }
-    }
-
     fn commit_due_ms(&self) -> Option<u64> {
-        let Phase::Committing {
-            commit_at_ms,
-            retry_at_ms,
-            ..
-        } = self.phase
-        else {
+        let Phase::Committing { commit_at_ms, .. } = self.phase else {
             return None;
         };
-        if let Some(retry_at_ms) = retry_at_ms {
-            return Some(retry_at_ms);
+        match self.batch.flush_deadline_ms() {
+            Some(batch_due) => Some(commit_at_ms.max(batch_due)),
+            None if self.pending_url.is_some() => Some(commit_at_ms),
+            None => None,
         }
-        self.batch
-            .flush_deadline_ms()
-            .or_else(|| self.commit_cursor().is_some().then_some(commit_at_ms))
     }
 
     fn flush_ready(&self, now_ms: u64) -> bool {
         self.commit_due_ms().is_some_and(|due| now_ms >= due)
     }
 
-    fn note_commit_backoff(&mut self, now_ms: u64) {
+    fn step_backoff(&mut self) {
         self.backoff_ms = if self.backoff_ms == 0 {
             self.config.backoff_base_ms
         } else {
@@ -338,15 +329,16 @@ impl LongPollMachine {
                 .saturating_mul(2)
                 .min(self.config.backoff_max_ms)
         };
-        if let Phase::Committing { retry_at_ms, .. } = &mut self.phase {
-            *retry_at_ms = Some(now_ms.saturating_add(u64::from(self.backoff_ms)));
+    }
+
+    fn note_commit_backoff(&mut self, now_ms: u64) {
+        self.step_backoff();
+        if let Phase::Committing { commit_at_ms, .. } = &mut self.phase {
+            *commit_at_ms = now_ms.saturating_add(u64::from(self.backoff_ms));
         }
     }
 
     fn clean_url(&self, url: &str) -> Result<CompactString, PollError> {
-        if !poll_url_ok(url) {
-            return Err(PollError::Url);
-        }
         let stripped = strip_cred_query(url, &self.cred_query);
         if poll_url_ok(&stripped) {
             Ok(stripped)
@@ -437,13 +429,7 @@ impl LongPollMachine {
 
     fn on_backoff(&mut self, now_ms: u64) {
         self.consecutive_timeouts = 0;
-        self.backoff_ms = if self.backoff_ms == 0 {
-            self.config.backoff_base_ms
-        } else {
-            self.backoff_ms
-                .saturating_mul(2)
-                .min(self.config.backoff_max_ms)
-        };
+        self.step_backoff();
         self.phase = Phase::Waiting {
             due_ms: now_ms.saturating_add(u64::from(self.backoff_ms)),
         };
