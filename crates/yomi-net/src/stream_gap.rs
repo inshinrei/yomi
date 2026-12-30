@@ -257,17 +257,27 @@ impl StreamMachine {
             self.evict_for_resync(index, now_ms, out);
             return;
         }
-        let victim = self.largest_holder().unwrap_or(index);
-        if victim != index {
-            self.evict_for_resync(victim, now_ms, out);
-            if matches!(
-                self.slots[index].hold(frame, &mut self.budget),
-                Ingest::Held
-            ) {
+        let mut frame = frame;
+        loop {
+            let by_bytes = self.budget.bytes.saturating_add(frame.bytes.len()) > GAP_BYTE_CAP;
+            let Some(victim) = self.largest_holder(by_bytes) else {
+                self.evict_for_resync(index, now_ms, out);
+                return;
+            };
+            if victim == index {
+                self.evict_for_resync(index, now_ms, out);
                 return;
             }
+            self.evict_for_resync(victim, now_ms, out);
+            match self.slots[index].hold(frame, &mut self.budget) {
+                Ingest::Held => return,
+                Ingest::Overflow(held) => frame = held,
+                Ingest::Exhausted => {
+                    self.evict_for_resync(index, now_ms, out);
+                    return;
+                }
+            }
         }
-        self.evict_for_resync(index, now_ms, out);
     }
 
     pub(crate) fn evict_for_resync(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
@@ -279,12 +289,18 @@ impl StreamMachine {
         self.start_resync(index, now_ms, out);
     }
 
-    fn largest_holder(&self) -> Option<usize> {
+    fn largest_holder(&self, by_bytes: bool) -> Option<usize> {
         self.slots
             .iter()
             .enumerate()
             .filter(|(_, slot)| !slot.pending.is_empty())
-            .max_by_key(|(_, slot)| (slot.pending.len(), slot.pending_bytes))
+            .max_by_key(|(_, slot)| {
+                if by_bytes {
+                    (slot.pending_bytes, slot.pending.len())
+                } else {
+                    (slot.pending.len(), slot.pending_bytes)
+                }
+            })
             .map(|(index, _)| index)
     }
 }

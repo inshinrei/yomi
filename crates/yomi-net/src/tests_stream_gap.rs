@@ -2,7 +2,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::tests_stream::{KEY, Rig, delivered, last_catch_up, last_resync};
-use crate::{GAP_BYTE_CAP, GAP_FRAME_CAP, StreamKind, StreamSync};
+use crate::{GAP_BYTE_CAP, GAP_FRAME_CAP, StreamKey, StreamKind, StreamSync};
 
 fn sse() -> Rig {
     Rig::new(StreamKind::Sse)
@@ -241,6 +241,131 @@ fn gap_byte_cap_overflow_requests_resync() {
             .sync
             .iter()
             .any(|sync| matches!(sync, StreamSync::Resync { .. }))
+    );
+}
+
+#[test]
+fn byte_overflow_resyncs_the_byte_hog_and_keeps_the_other_frames() {
+    let mut rig = sse();
+    rig.open();
+    let small = StreamKey(2);
+    let incoming = StreamKey(3);
+    rig.machine
+        .add_stream(small, None, 0, &mut rig.out)
+        .unwrap();
+    rig.machine
+        .add_stream(incoming, None, 0, &mut rig.out)
+        .unwrap();
+    rig.out.clear();
+    rig.frame(1, 1);
+    rig.machine
+        .on_frame(rig.cancel, small, 1, b"a".to_vec(), 1, &mut rig.out);
+    rig.machine
+        .on_frame(rig.cancel, incoming, 1, b"a".to_vec(), 1, &mut rig.out);
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, KEY, 3, vec![0; 250 * 1024], 2, &mut rig.out);
+    for seq in 3..=5 {
+        rig.machine
+            .on_frame(rig.cancel, small, seq, b"x".to_vec(), seq, &mut rig.out);
+    }
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, incoming, 3, vec![0; 8 * 1024], 6, &mut rig.out);
+    assert!(rig.out.sync.iter().any(|sync| matches!(
+        sync,
+        StreamSync::Resync { stream, .. } if *stream == KEY
+    )));
+    assert!(!rig.out.sync.iter().any(|sync| matches!(
+        sync,
+        StreamSync::Resync { stream, .. } if *stream == small || *stream == incoming
+    )));
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, small, 2, b"b".to_vec(), 7, &mut rig.out);
+    assert_eq!(
+        rig.out
+            .deliver
+            .iter()
+            .filter(|frame| frame.stream == small)
+            .map(|frame| frame.seq)
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 5]
+    );
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, incoming, 2, b"b".to_vec(), 8, &mut rig.out);
+    assert_eq!(
+        rig.out
+            .deliver
+            .iter()
+            .filter(|frame| frame.stream == incoming)
+            .map(|frame| frame.seq)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+}
+
+#[test]
+fn frame_overflow_resyncs_the_frame_hog_and_keeps_the_other_frames() {
+    let mut rig = sse();
+    rig.open();
+    let small = StreamKey(2);
+    let incoming = StreamKey(3);
+    rig.machine
+        .add_stream(small, None, 0, &mut rig.out)
+        .unwrap();
+    rig.machine
+        .add_stream(incoming, None, 0, &mut rig.out)
+        .unwrap();
+    rig.out.clear();
+    rig.frame(1, 1);
+    rig.machine
+        .on_frame(rig.cancel, small, 1, b"a".to_vec(), 1, &mut rig.out);
+    rig.machine
+        .on_frame(rig.cancel, incoming, 1, b"a".to_vec(), 1, &mut rig.out);
+    rig.out.clear();
+    for seq in 3..=(GAP_FRAME_CAP as u64 - 4) {
+        rig.frame(seq, seq);
+    }
+    for seq in 3..=8 {
+        rig.machine
+            .on_frame(rig.cancel, small, seq, b"x".to_vec(), seq, &mut rig.out);
+    }
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, incoming, 3, b"c".to_vec(), 300, &mut rig.out);
+    assert!(rig.out.sync.iter().any(|sync| matches!(
+        sync,
+        StreamSync::Resync { stream, .. } if *stream == KEY
+    )));
+    assert!(!rig.out.sync.iter().any(|sync| matches!(
+        sync,
+        StreamSync::Resync { stream, .. } if *stream == small || *stream == incoming
+    )));
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, small, 2, b"b".to_vec(), 301, &mut rig.out);
+    assert_eq!(
+        rig.out
+            .deliver
+            .iter()
+            .filter(|frame| frame.stream == small)
+            .map(|frame| frame.seq)
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 5, 6, 7, 8]
+    );
+    rig.out.clear();
+    rig.machine
+        .on_frame(rig.cancel, incoming, 2, b"b".to_vec(), 302, &mut rig.out);
+    assert_eq!(
+        rig.out
+            .deliver
+            .iter()
+            .filter(|frame| frame.stream == incoming)
+            .map(|frame| frame.seq)
+            .collect::<Vec<_>>(),
+        [2, 3]
     );
 }
 
