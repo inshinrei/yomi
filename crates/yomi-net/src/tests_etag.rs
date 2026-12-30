@@ -211,6 +211,43 @@ fn unconditional_304_is_success_on_net_machine_and_failure_for_the_poller() {
 }
 
 #[test]
+fn reused_req_id_ignores_a_stale_cancel_finish() {
+    let mut rig = Rig::ready();
+    rig.add(1, 0);
+    let req_id = rig.net_out.send[0].req_id;
+    rig.poller.remove(1, &mut rig.net, &mut rig.net_out);
+    assert!(
+        rig.net_out
+            .finish
+            .iter()
+            .all(|finish| finish.kind != FinishKind::Cancelled)
+    );
+    rig.add(1, 1);
+    assert_eq!(rig.net_out.send.last().unwrap().req_id, req_id);
+    assert_eq!(rig.poller.next_due_ms(), None);
+}
+
+#[test]
+fn outside_cancel_backs_off_instead_of_resending() {
+    let mut rig = Rig::ready();
+    rig.add(1, 0);
+    let req_id = rig.net_out.send[0].req_id;
+    rig.net_out.clear();
+    rig.net.cancel(req_id, &mut rig.net_out);
+    let finish = rig.net_out.finish.last().unwrap().clone();
+    assert_eq!(finish.kind, FinishKind::Cancelled);
+    assert!(
+        rig.poller
+            .on_finish(&finish, 5, |_, _, _| Ok::<(), ()>(()))
+            .unwrap()
+    );
+    assert_eq!(rig.poller.next_due_ms(), Some(1_005));
+    rig.net_out.clear();
+    rig.poller.drive(&mut rig.net, 5, &mut rig.net_out);
+    assert!(rig.net_out.send.is_empty());
+}
+
+#[test]
 fn invalid_etag_is_rejected_on_add() {
     let mut poller = EtagPoller::new(EtagPollConfig::DEFAULT, 1);
     let mut bad = spec(9);

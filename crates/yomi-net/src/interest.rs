@@ -177,19 +177,10 @@ impl InterestSet {
             return Err(InterestError::Unknown);
         };
         let distinct = distinct_keys(keys);
-        let kept = self.kinds[index]
-            .keys
-            .iter()
-            .filter(|held| distinct.contains(&held.key))
-            .count();
-        let added = distinct
-            .iter()
-            .filter(|key| !self.kinds[index].keys.iter().any(|held| held.key == **key))
-            .count();
         let others = self
             .key_count()
             .saturating_sub(self.kinds[index].keys.len());
-        if others.saturating_add(kept).saturating_add(added) > usize::from(self.config.max_keys) {
+        if others.saturating_add(distinct.len()) > usize::from(self.config.max_keys) {
             return Err(InterestError::Full);
         }
         self.kinds[index]
