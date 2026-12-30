@@ -2,7 +2,9 @@
 
 use yomi_net::{HostOutcome, HostResult, HttpRequestEffect, LongPollMachine, PollOut, PollSplit};
 
+use crate::outbox_mem::MemOutbox;
 use crate::{Answer, ClockPort, Delivery, NetPort, ReqId, Sim};
+use yomi_storage::StoragePort;
 
 const POLL_REQ: u64 = 9;
 const CURSOR1: &str = "https://poll.example/fetch?cursor=1";
@@ -11,6 +13,7 @@ const CURSOR2: &str = "https://poll.example/fetch?cursor=2";
 struct Host {
     sim: Sim,
     machine: LongPollMachine,
+    store: MemOutbox,
     sent: Vec<(ReqId, HttpRequestEffect)>,
     out: PollOut,
 }
@@ -26,6 +29,7 @@ impl Host {
         let mut host = Self {
             sim,
             machine,
+            store: MemOutbox::default(),
             sent: Vec::new(),
             out,
         };
@@ -73,9 +77,10 @@ impl Host {
                 },
                 self.sim.clock(),
                 &mut self.out,
-                |_| {
+                |raw| {
+                    let next = core::str::from_utf8(raw).map_err(|_| yomi_net::PollError::Split)?;
                     Ok(PollSplit {
-                        next_url: Some(CURSOR2.into()),
+                        next_url: Some(next.into()),
                         events: vec![7i64.to_le_bytes().to_vec()],
                         fetch_timeout_ms: 30_000,
                         next_delay_ms: 0,
@@ -94,15 +99,22 @@ impl Host {
         self.flush_sends();
     }
 
-    fn commit(&mut self) {
+    fn commit(&mut self) -> Option<String> {
         let due = self.machine.next_due_ms().unwrap_or(self.sim.clock());
         if due > self.sim.clock() {
             self.sim.advance(due - self.sim.clock()).unwrap();
         }
+        let mut cursor = None;
         self.machine
-            .flush(self.sim.clock(), &mut self.out, |_, _| Ok::<(), ()>(()))
+            .flush(self.sim.clock(), &mut self.out, |batch| {
+                cursor = batch.cursor().map(str::to_string);
+                self.store
+                    .write_tx(|tx| batch.write_cursor(tx))
+                    .map_err(|_| ())
+            })
             .unwrap();
         self.flush_sends();
+        cursor
     }
 }
 
@@ -111,11 +123,16 @@ fn sim_url_rotation_uses_the_next_fetch_base() {
     let mut host = Host::ready(31);
     assert_eq!(host.last_effect().url, CURSOR1);
     host.out.clear();
-    host.deliver_ok(b"split".to_vec());
+    host.deliver_ok(CURSOR2.as_bytes().to_vec());
     host.machine.tick(host.sim.clock(), &mut host.out);
     host.flush_sends();
     assert_eq!(host.sent.len(), 1);
-    host.commit();
+    assert_eq!(host.commit().as_deref(), Some(CURSOR2));
+    assert_eq!(host.machine.fetch_base_url(), CURSOR2);
+    assert_eq!(
+        host.store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
+        Some(CURSOR2)
+    );
     assert_eq!(host.last_effect().url, CURSOR2);
 }
 

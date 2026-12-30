@@ -48,10 +48,12 @@ fn commit_ok(
 ) -> (usize, Option<alloc::string::String>) {
     let mut seen = 0;
     let mut url = None;
+    let mut tx = crate::tests_poll_tx::CursorTx { url: None };
     machine
-        .flush(now_ms, out, |events, cursor| {
-            seen = events.len();
-            url = cursor.map(alloc::string::String::from);
+        .flush(now_ms, out, |batch| {
+            seen = batch.events().len();
+            url = batch.cursor().map(alloc::string::String::from);
+            batch.write_cursor(&mut tx).unwrap();
             Ok::<(), ()>(())
         })
         .unwrap();
@@ -89,6 +91,7 @@ fn url_boundary_rejects_empty_relative_and_over_cap() {
     assert!(!poll_url_ok("ftp://poll.example/a"));
     assert!(!poll_url_ok("https://user:secret@poll.example/a"));
     assert!(!poll_url_ok("https://poll.example/a b"));
+    assert!(!poll_url_ok("https://poll.example/a\\b"));
     let mut long = alloc::string::String::from("https://poll.example/");
     long.push_str(&"a".repeat(2_048));
     assert!(!poll_url_ok(&long));
@@ -120,12 +123,14 @@ fn failed_flush_keeps_events_and_retries() {
     ready(&mut poll, &mut out);
     accept(&mut poll, &mut out, split(Some(CURSOR2), 1, 0), 1);
     let due = poll.next_due_ms().unwrap();
-    let err = poll.flush(due, &mut out, |events, cursor| {
-        assert_eq!(events.len(), 1);
-        assert_eq!(cursor, Some(CURSOR2));
+    let err = poll.flush(due, &mut out, |batch| {
+        assert_eq!(batch.events().len(), 1);
+        assert_eq!(batch.cursor(), Some(CURSOR2));
         Err(())
     });
-    assert_eq!(err, Err(()));
+    assert_eq!(err, Err(crate::FlushError::Commit(())));
+    let skipped = poll.flush(due, &mut out, |_| Ok::<(), ()>(()));
+    assert_eq!(skipped, Err(crate::FlushError::Cursor));
     assert_eq!(poll.fetch_base_url(), CURSOR1);
     out.clear();
     poll.tick(due, &mut out);
@@ -280,14 +285,33 @@ fn empty_response_writes_only_a_changed_cursor() {
     let mut out = PollOut::new();
     ready(&mut poll, &mut out);
     accept(&mut poll, &mut out, split(None, 0, 0), 1);
-    let mut wrote = false;
-    poll.flush(1, &mut out, |events, cursor| {
-        wrote = !events.is_empty() || cursor.is_some();
+    let mut ran = false;
+    poll.flush(1, &mut out, |_| {
+        ran = true;
         Ok::<(), ()>(())
     })
     .unwrap();
-    assert!(!wrote);
+    assert!(!ran);
     assert_eq!(out.send.last().unwrap().url, CURSOR1);
+
+    let mut changed = machine();
+    let mut out = PollOut::new();
+    ready(&mut changed, &mut out);
+    accept(&mut changed, &mut out, split(Some(CURSOR2), 0, 0), 2);
+    let mut tx = crate::tests_poll_tx::CursorTx { url: None };
+    let mut ran = false;
+    changed
+        .flush(2, &mut out, |batch| {
+            ran = true;
+            assert!(batch.events().is_empty());
+            assert_eq!(batch.cursor(), Some(CURSOR2));
+            batch.write_cursor(&mut tx).unwrap();
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    assert!(ran);
+    assert_eq!(tx.url.as_deref(), Some(CURSOR2));
+    assert_eq!(changed.fetch_base_url(), CURSOR2);
 }
 
 #[test]
@@ -295,23 +319,35 @@ fn stale_cancel_gen_is_dropped() {
     let mut poll = machine();
     let mut out = PollOut::new();
     ready(&mut poll, &mut out);
-    let send = out.send[0].clone();
-    poll.set_online(false, 1, &mut out);
+    let first = out.send[0].clone();
     out.clear();
     poll.on_outcome(
         HostOutcome {
-            req_id: send.req_id,
-            cancel_gen: send.cancel_gen,
+            req_id: first.req_id,
+            cancel_gen: first.cancel_gen,
+            result: HostResult::Timeout,
+        },
+        10,
+        &mut out,
+        |_| unreachable!(),
+    );
+    assert_eq!(out.send.len(), 1);
+    let live = out.send[0].cancel_gen;
+    poll.on_outcome(
+        HostOutcome {
+            req_id: first.req_id,
+            cancel_gen: first.cancel_gen,
             result: HostResult::Http {
                 status: 200,
                 body: Vec::new(),
             },
         },
-        2,
+        11,
         &mut out,
         |_| unreachable!(),
     );
-    assert!(out.send.is_empty());
+    assert_eq!(out.send[0].cancel_gen, live);
+    assert_eq!(poll.fetch_base_url(), CURSOR1);
 }
 
 #[test]

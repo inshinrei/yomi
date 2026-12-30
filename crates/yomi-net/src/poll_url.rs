@@ -7,7 +7,7 @@ pub(crate) fn poll_url_ok(url: &str) -> bool {
     }
     if url
         .bytes()
-        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control() || byte == b'\\')
     {
         return false;
     }

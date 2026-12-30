@@ -1,18 +1,17 @@
 #![cfg(all(test, not(target_arch = "wasm32"), not(miri)))]
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use yomi_apple::NativeStore;
 use yomi_id::IntAckCodec;
-use yomi_net::{LongPollMachine, PollConfig, PollOut, PollSplit, write_poll_cursor};
+use yomi_net::{LongPollMachine, PollConfig, PollOut, PollSplit};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{
     DurabilityMode, ID_MIGRATIONS, Migration, SCHEMA_VERSION, StorageError, StoragePort, StorageTx,
     StoreRead,
 };
-
-use super::sqlite_fs::{open_migrated, scratch};
 
 const POLL_REQ: u64 = 9;
 const CURSOR1: &str = "https://poll.example/fetch?cursor=1";
@@ -54,6 +53,30 @@ impl StoragePort for CountStore<'_> {
     fn quiesce(&mut self, deadline_ms: u64) -> Result<(), StorageError> {
         self.store.quiesce(deadline_ms)
     }
+}
+
+fn open_migrated(path: &Path) -> NativeStore {
+    let mut store = NativeStore::open(path, SCHEMA_VERSION).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    store
+}
+
+#[allow(clippy::disallowed_methods)]
+fn scratch(tag: &str) -> PathBuf {
+    let mut path = std::env::temp_dir();
+    path.push(format!("yomi-f022-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(sidecar(&path, "-wal"));
+    let _ = std::fs::remove_file(sidecar(&path, "-shm"));
+    path
+}
+
+fn sidecar(path: &Path, tail: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(tail);
+    PathBuf::from(raw)
 }
 
 fn burst(count: usize, url: &str) -> PollSplit {
@@ -104,18 +127,18 @@ fn commit_edge(
     machine: &mut LongPollMachine,
     now_ms: u64,
     out: &mut PollOut,
-) -> Result<(), StorageError> {
-    machine.flush(now_ms, out, |events, cursor| {
+) -> Result<(), yomi_net::FlushError<StorageError>> {
+    machine.flush(now_ms, out, |batch| {
         yomi_outbox::edge_commit(store, worker, edge, now_ms, |cx| {
-            for event in events {
+            for event in batch.events() {
                 cx.decode::<IntAckCodec>(event)?;
             }
-            write_poll_cursor(cx.tx(), cursor).map_err(yomi_storage::map_err)
+            batch.write_cursor(cx.tx()).map_err(yomi_storage::map_err)
         })
     })
 }
 
-fn bound_count(store: &NativeStore, remote: i64) -> bool {
+fn remote_bound(store: &NativeStore, remote: i64) -> bool {
     store
         .read_tx(|rx| {
             rx.id_by_remote(&yomi_storage::RemoteKey {
@@ -159,8 +182,9 @@ fn sqlite_five_hundred_event_burst_is_one_commit() {
         store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
         Some(CURSOR2)
     );
-    assert!(bound_count(store.store, 1));
-    assert!(bound_count(store.store, 500));
+    for remote in 1..=500 {
+        assert!(remote_bound(store.store, remote), "{remote}");
+    }
 }
 
 #[test]
@@ -204,12 +228,12 @@ fn sqlite_crash_before_commit_keeps_the_previous_url() {
     deliver(&mut machine, &mut out, burst(1, CURSOR2), 1);
     let due = machine.next_due_ms().unwrap();
     machine
-        .flush(due, &mut out, |events, cursor| {
+        .flush(due, &mut out, |batch| {
             native.crash_before_commit(|tx| {
-                for event in events {
+                for event in batch.events() {
                     tx.put_entity(1, 1, event)?;
                 }
-                write_poll_cursor(tx, cursor)
+                batch.write_cursor(tx)
             })
         })
         .unwrap();
@@ -219,6 +243,9 @@ fn sqlite_crash_before_commit_keeps_the_previous_url() {
         Some(CURSOR1)
     );
     assert_eq!(store.read_tx(|rx| rx.entity_count()).unwrap(), 0);
+    let (machine, out) = start_from_store(&store);
+    assert_eq!(machine.fetch_base_url(), CURSOR1);
+    assert_eq!(out.send[0].url, CURSOR1);
 }
 
 #[test]
@@ -234,8 +261,13 @@ fn sqlite_failed_flush_retries_without_losing_events() {
     };
     deliver(&mut machine, &mut out, burst(1, CURSOR2), 1);
     let due = machine.next_due_ms().unwrap();
-    let err = machine.flush(due, &mut out, |_, _| Err(StorageError::Io));
-    assert_eq!(err, Err(StorageError::Io));
+    let err = machine.flush(due, &mut out, |batch| {
+        store.write_tx(|tx| {
+            batch.write_cursor(tx)?;
+            Err(StorageError::Io)
+        })
+    });
+    assert_eq!(err, Err(yomi_net::FlushError::Commit(StorageError::Io)));
     assert_eq!(
         store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
         Some(CURSOR1)
@@ -252,7 +284,7 @@ fn sqlite_failed_flush_retries_without_losing_events() {
     )
     .unwrap();
     assert_eq!(commits.get(), 1);
-    assert!(bound_count(store.store, 1));
+    assert!(remote_bound(store.store, 1));
     assert_eq!(
         store.read_tx(|rx| rx.poll_url()).unwrap().as_deref(),
         Some(CURSOR2)

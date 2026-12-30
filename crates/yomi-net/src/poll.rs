@@ -47,6 +47,38 @@ pub enum PollError {
     Split,
 }
 
+/// Flush failure. A skipped cursor write is a failed flush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlushError<E> {
+    Commit(E),
+    Cursor,
+}
+
+/// One borrowed commit batch. The cursor is written through [`Self::write_cursor`].
+pub struct PollBatch<'a> {
+    events: &'a [Vec<u8>],
+    cursor: Option<&'a str>,
+    wrote: bool,
+}
+
+impl PollBatch<'_> {
+    pub fn events(&self) -> &[Vec<u8>] {
+        self.events
+    }
+
+    pub fn cursor(&self) -> Option<&str> {
+        self.cursor
+    }
+
+    pub fn write_cursor(&mut self, tx: &mut dyn StorageTx) -> Result<(), StorageError> {
+        if let Some(url) = self.cursor {
+            tx.put_poll_url(url)?;
+        }
+        self.wrote = true;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     Idle,
@@ -56,19 +88,12 @@ enum Phase {
     },
     Committing {
         due_ms: u64,
+        commit_at_ms: u64,
     },
     Waiting {
         due_ms: u64,
     },
     Parked,
-}
-
-/// Write the rotated cursor inside the caller's transaction.
-pub fn write_poll_cursor(tx: &mut dyn StorageTx, url: Option<&str>) -> Result<(), StorageError> {
-    match url {
-        Some(url) => tx.put_poll_url(url),
-        None => Ok(()),
-    }
 }
 
 /// One long-poll loop. Only one request is outstanding.
@@ -94,7 +119,7 @@ pub struct LongPollMachine {
     batch: BatchingQueue<Vec<u8>>,
     pending: VecDeque<Vec<u8>>,
     pending_url: Option<CompactString>,
-    commit_at_ms: u64,
+    cleared: Vec<Vec<u8>>,
 }
 
 impl LongPollMachine {
@@ -115,7 +140,7 @@ impl LongPollMachine {
             batch: BatchingQueue::new(BATCH_ITEMS, BATCH_BYTES, BATCH_WINDOW_MS),
             pending: VecDeque::new(),
             pending_url: None,
-            commit_at_ms: 0,
+            cleared: Vec::new(),
         }
     }
 
@@ -131,18 +156,14 @@ impl LongPollMachine {
         self.blocked()
     }
 
-    /// Restore the persisted cursor while idle with nothing pending, then start if ready.
+    /// Restore the persisted cursor while idle, then start if ready.
     pub fn restore_url(
         &mut self,
         url: &str,
         now_ms: u64,
         out: &mut PollOut,
     ) -> Result<(), PollError> {
-        if !matches!(self.phase, Phase::Idle)
-            || !self.pending.is_empty()
-            || !self.batch.is_empty()
-            || self.pending_url.is_some()
-        {
+        if !matches!(self.phase, Phase::Idle) {
             return Err(PollError::Busy);
         }
         if !poll_url_ok(url) {
@@ -186,7 +207,7 @@ impl LongPollMachine {
         self.batch.shutdown_discard();
         self.pending.clear();
         self.pending_url = None;
-        self.commit_at_ms = 0;
+        self.cleared.clear();
         self.fetch_base_url = CompactString::new("");
         self.fetch_timeout_ms = 0;
         self.phase = Phase::Idle;
@@ -209,31 +230,48 @@ impl LongPollMachine {
                 self.accept_body(&body, split, now_ms, out);
             }
             HostResult::Timeout => self.on_timeout(now_ms, out),
-            HostResult::Http { .. } | HostResult::Transport => self.on_backoff(now_ms, out),
+            HostResult::Http { .. } | HostResult::Transport => self.on_backoff(now_ms),
         }
     }
 
     /// Commit at most one batch. On error the queued events stay untouched.
-    pub fn flush<E, F>(&mut self, now_ms: u64, out: &mut PollOut, commit: F) -> Result<(), E>
+    pub fn flush<E, F>(
+        &mut self,
+        now_ms: u64,
+        out: &mut PollOut,
+        commit: F,
+    ) -> Result<(), FlushError<E>>
     where
-        F: FnOnce(&[Vec<u8>], Option<&str>) -> Result<(), E>,
+        F: FnOnce(&mut PollBatch<'_>) -> Result<(), E>,
     {
-        if !matches!(self.phase, Phase::Committing { .. }) || !self.needs_flush(now_ms) {
+        let Phase::Committing { due_ms, .. } = self.phase else {
+            return Ok(());
+        };
+        if self.suspend_blocked() || !self.needs_flush(now_ms) {
             return Ok(());
         }
-        let cursor = self.flush_cursor().map(CompactString::from);
-        let events = self.batch.make_contiguous();
-        commit(events, cursor.as_deref())?;
+        let cursor = if self.pending.is_empty() {
+            self.pending_url.as_deref()
+        } else {
+            None
+        };
+        let mut batch = PollBatch {
+            events: self.batch.make_contiguous(),
+            cursor,
+            wrote: false,
+        };
+        commit(&mut batch).map_err(FlushError::Commit)?;
+        if batch.cursor.is_some() && !batch.wrote {
+            return Err(FlushError::Cursor);
+        }
         let finished = self.pending.is_empty();
-        self.batch.shutdown_discard();
+        self.cleared.clear();
+        self.batch.drain_batch(&mut self.cleared, now_ms);
+        self.cleared.clear();
         if finished {
             if let Some(url) = self.pending_url.take() {
                 self.fetch_base_url = url;
             }
-            let due_ms = match self.phase {
-                Phase::Committing { due_ms } => due_ms,
-                _ => now_ms,
-            };
             self.phase = Phase::Waiting { due_ms };
             self.drive(now_ms, out);
         } else {
@@ -264,8 +302,10 @@ impl LongPollMachine {
         match self.phase {
             Phase::Holding { deadline_ms, .. } => Some(deadline_ms),
             Phase::Waiting { due_ms } if !self.blocked() => Some(due_ms),
-            Phase::Committing { .. } => self.commit_deadline(),
-            Phase::Idle | Phase::Parked | Phase::Waiting { .. } => None,
+            Phase::Committing { commit_at_ms, .. } if !self.suspend_blocked() => {
+                self.commit_deadline(commit_at_ms)
+            }
+            Phase::Idle | Phase::Parked | Phase::Waiting { .. } | Phase::Committing { .. } => None,
         }
     }
 
@@ -274,13 +314,13 @@ impl LongPollMachine {
         F: FnOnce(&[u8]) -> Result<PollSplit, PollError>,
     {
         let Ok(split) = split(body) else {
-            self.on_backoff(now_ms, out);
+            self.on_backoff(now_ms);
             return;
         };
         if let Some(url) = split.next_url.as_deref()
             && !poll_url_rotate_ok(&self.fetch_base_url, url)
         {
-            self.on_backoff(now_ms, out);
+            self.on_backoff(now_ms);
             return;
         }
         self.consecutive_timeouts = 0;
@@ -297,8 +337,10 @@ impl LongPollMachine {
             self.drive(now_ms, out);
             return;
         }
-        self.phase = Phase::Committing { due_ms };
-        self.commit_at_ms = now_ms;
+        self.phase = Phase::Committing {
+            due_ms,
+            commit_at_ms: now_ms,
+        };
         self.fill_batch(now_ms);
     }
 
@@ -315,33 +357,25 @@ impl LongPollMachine {
         }
     }
 
-    fn flush_cursor(&self) -> Option<&str> {
-        if self.pending.is_empty() {
-            self.pending_url.as_deref()
-        } else {
-            None
-        }
-    }
-
     fn needs_flush(&self, now_ms: u64) -> bool {
         self.batch.should_flush(now_ms)
-            || (self.batch.is_empty() && self.pending.is_empty() && self.pending_url.is_some())
+            || (self.batch.flush_deadline_ms().is_none()
+                && self.pending.is_empty()
+                && self.pending_url.is_some())
     }
 
-    fn commit_deadline(&self) -> Option<u64> {
-        if self.batch.is_empty() {
-            return self.pending_url.as_ref().map(|_| self.commit_at_ms);
-        }
-        let opened = self.batch.opened_at_ms()?;
-        if self.batch.should_flush(opened) {
-            Some(opened)
-        } else {
-            Some(opened.saturating_add(self.batch.window_ms()))
-        }
+    fn commit_deadline(&self, commit_at_ms: u64) -> Option<u64> {
+        self.batch
+            .flush_deadline_ms()
+            .or_else(|| self.pending_url.as_ref().map(|_| commit_at_ms))
     }
 
     fn blocked(&self) -> bool {
         !self.online || !self.visible || !self.healthy || !self.session_live
+    }
+
+    fn suspend_blocked(&self) -> bool {
+        !self.visible || !self.session_live
     }
 
     fn apply_gate(&mut self, now_ms: u64, out: &mut PollOut, set: impl FnOnce(&mut Self)) {
@@ -416,7 +450,7 @@ impl LongPollMachine {
         self.drive(now_ms, out);
     }
 
-    fn on_backoff(&mut self, now_ms: u64, out: &mut PollOut) {
+    fn on_backoff(&mut self, now_ms: u64) {
         self.consecutive_timeouts = 0;
         self.backoff_ms = if self.backoff_ms == 0 {
             self.config.backoff_base_ms
@@ -428,6 +462,5 @@ impl LongPollMachine {
         self.phase = Phase::Waiting {
             due_ms: now_ms.saturating_add(u64::from(self.backoff_ms)),
         };
-        self.drive(now_ms, out);
     }
 }

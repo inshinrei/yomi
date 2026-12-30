@@ -61,6 +61,36 @@ fn pause_during_backoff_resumes_immediately() {
 }
 
 #[test]
+fn hidden_flush_does_not_write_until_visible() {
+    let mut poll = machine();
+    let mut out = PollOut::new();
+    ready(&mut poll, &mut out);
+    poll.on_outcome(
+        crate::tests_poll::ok(&out, alloc::vec::Vec::new()),
+        1,
+        &mut out,
+        |_| {
+            Ok(crate::tests_poll::split(
+                Some(crate::tests_poll::CURSOR2),
+                1,
+                0,
+            ))
+        },
+    );
+    poll.set_visible(false, 2, &mut out);
+    assert!(poll.next_due_ms().is_none());
+    let mut ran = false;
+    poll.flush(20, &mut out, |_| {
+        ran = true;
+        Ok::<(), ()>(())
+    })
+    .unwrap();
+    assert!(!ran);
+    poll.set_visible(true, 21, &mut out);
+    assert!(poll.next_due_ms().is_some());
+}
+
+#[test]
 fn parked_loop_resumes_on_reconnect() {
     let mut poll = machine();
     let mut out = PollOut::new();

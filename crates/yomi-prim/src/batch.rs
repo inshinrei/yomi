@@ -60,20 +60,14 @@ impl<T> BatchingQueue<T> {
         Ok(flush)
     }
 
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    pub fn opened_at_ms(&self) -> Option<u64> {
-        self.opened_at
-    }
-
-    pub fn window_ms(&self) -> u64 {
-        self.window_ms
+    /// Earliest time [`Self::should_flush`] is true. Empty queues report none.
+    pub fn flush_deadline_ms(&self) -> Option<u64> {
+        let opened = self.opened_at?;
+        if self.should_flush(opened) {
+            Some(opened)
+        } else {
+            Some(opened.saturating_add(self.window_ms))
+        }
     }
 
     /// Contiguous view of the current batch. Does not drain.
@@ -143,21 +137,19 @@ mod tests {
     use alloc::vec::Vec;
 
     #[test]
-    fn accessors_track_len_and_open_time() {
+    fn flush_deadline_tracks_the_open_window() {
         let mut queue = BatchingQueue::new(4, 100, 16);
-        assert!(queue.is_empty());
-        assert_eq!(queue.len(), 0);
-        assert_eq!(queue.opened_at_ms(), None);
-        assert_eq!(queue.window_ms(), 16);
+        assert_eq!(queue.flush_deadline_ms(), None);
         assert_eq!(queue.push(b'a', 1, 7), Ok(false));
-        assert_eq!(queue.len(), 1);
-        assert!(!queue.is_empty());
-        assert_eq!(queue.opened_at_ms(), Some(7));
+        assert_eq!(queue.flush_deadline_ms(), Some(23));
         assert_eq!(queue.make_contiguous(), b"a");
         let mut out = Vec::new();
         queue.drain_batch(&mut out, 7);
-        assert!(queue.is_empty());
-        assert_eq!(queue.opened_at_ms(), None);
+        assert_eq!(queue.flush_deadline_ms(), None);
+        assert_eq!(queue.count(Counter::BatchFlushed), 0);
+        assert_eq!(queue.push(b'b', 1, 8), Ok(false));
+        queue.drain_batch(&mut out, 24);
+        assert_eq!(queue.count(Counter::BatchFlushed), 1);
     }
 
     #[test]
