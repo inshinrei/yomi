@@ -1,57 +1,74 @@
-use crate::{ApiHealth, LongPollMachine, PollOut};
-
-fn ready(machine: &mut LongPollMachine, out: &mut PollOut) {
-    machine
-        .restore_url("https://poll.example/fetch?cursor=1")
-        .unwrap();
-    machine.set_session_live(true, 0, out);
-    machine.set_online(true, 0, out);
-    machine.start(0, out);
-}
+use crate::tests_poll::{machine, ready};
+use crate::{ApiHealth, PollOut};
 
 #[test]
 fn offline_pause_aborts_and_reconnect_resumes_immediately() {
-    let mut machine = LongPollMachine::default();
+    let mut poll = machine();
     let mut out = PollOut::new();
-    ready(&mut machine, &mut out);
+    ready(&mut poll, &mut out);
     let cancel_gen = out.send[0].cancel_gen;
     out.clear();
-    machine.set_online(false, 1, &mut out);
+    poll.set_online(false, 1, &mut out);
     assert_eq!(out.abort[0].cancel_gen, cancel_gen);
     assert!(out.send.is_empty());
-    assert!(machine.paused());
+    assert!(poll.paused());
     out.clear();
-    machine.set_online(true, 2, &mut out);
+    poll.set_online(true, 2, &mut out);
     assert_eq!(out.send.len(), 1);
-    assert!(!machine.paused());
+    assert!(!poll.paused());
 }
 
 #[test]
 fn hidden_and_unhealthy_are_independent_pause_reasons() {
-    let mut machine = LongPollMachine::default();
+    let mut poll = machine();
     let mut out = PollOut::new();
-    ready(&mut machine, &mut out);
+    ready(&mut poll, &mut out);
     out.clear();
-    machine.set_visible(false, 1, &mut out);
-    machine.set_health(ApiHealth::Unavailable, 1, &mut out);
-    assert!(machine.paused());
+    poll.set_visible(false, 1, &mut out);
+    poll.set_health(ApiHealth::Unavailable, 1, &mut out);
+    assert!(poll.paused());
     out.clear();
-    machine.set_visible(true, 2, &mut out);
+    poll.set_visible(true, 2, &mut out);
     assert!(out.send.is_empty());
-    assert!(machine.paused());
-    machine.set_health(ApiHealth::Available, 3, &mut out);
+    assert!(poll.paused());
+    poll.set_health(ApiHealth::Available, 3, &mut out);
+    assert_eq!(out.send.len(), 1);
+}
+
+#[test]
+fn pause_during_backoff_resumes_immediately() {
+    let mut poll = machine();
+    let mut out = PollOut::new();
+    ready(&mut poll, &mut out);
+    let send = out.send[0].clone();
+    out.clear();
+    poll.on_outcome(
+        crate::HostOutcome {
+            req_id: send.req_id,
+            cancel_gen: send.cancel_gen,
+            result: crate::HostResult::Transport,
+        },
+        0,
+        &mut out,
+        |_| unreachable!(),
+    );
+    assert_eq!(poll.next_due_ms(), Some(1_000));
+    poll.set_online(false, 10, &mut out);
+    assert!(poll.next_due_ms().is_none());
+    out.clear();
+    poll.set_online(true, 20, &mut out);
     assert_eq!(out.send.len(), 1);
 }
 
 #[test]
 fn parked_loop_resumes_on_reconnect() {
-    let mut machine = LongPollMachine::default();
+    let mut poll = machine();
     let mut out = PollOut::new();
-    ready(&mut machine, &mut out);
+    ready(&mut poll, &mut out);
     for now in [10, 20] {
         let send = out.send.last().unwrap().clone();
         out.clear();
-        machine.on_outcome(
+        poll.on_outcome(
             crate::HostOutcome {
                 req_id: send.req_id,
                 cancel_gen: send.cancel_gen,
@@ -59,12 +76,13 @@ fn parked_loop_resumes_on_reconnect() {
             },
             now,
             &mut out,
+            |_| unreachable!(),
         );
     }
-    assert!(machine.parked());
-    machine.set_online(false, 21, &mut out);
+    assert!(poll.parked());
+    poll.set_online(false, 21, &mut out);
     out.clear();
-    machine.set_online(true, 22, &mut out);
-    assert!(!machine.parked());
+    poll.set_online(true, 22, &mut out);
+    assert!(!poll.parked());
     assert_eq!(out.send.len(), 1);
 }

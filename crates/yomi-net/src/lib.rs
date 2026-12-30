@@ -23,9 +23,8 @@ mod types;
 
 pub use config::RetryConfig;
 pub use machine::NetMachine;
-pub use poll::{LongPollMachine, PollError, PollEvent, PollFlush, PollIngest, PollOut, PollSplit};
+pub use poll::{LongPollMachine, PollError, PollOut, PollSplit, write_poll_cursor};
 pub use poll_config::PollConfig;
-pub use poll_url::poll_url_ok;
 pub use ring::{API_ERRORS_CAP, ApiErrorsRing};
 pub use types::{
     ApiError, ApiErrorKind, ApiHealth, FinishKind, HostOutcome, HostResult, HttpCall, HttpMethod,
@@ -62,7 +61,7 @@ const _: () = {
     assert!(size_of::<ApiErrorsRing>() == 1208 && align_of::<ApiErrorsRing>() == 8);
     assert!(size_of::<RequestBody>() == 32 && align_of::<RequestBody>() == 8);
     assert!(size_of::<NetAbort>() == 16 && align_of::<NetAbort>() == 8);
-    assert!(size_of::<PollConfig>() == 40 && align_of::<PollConfig>() == 4);
+    assert!(size_of::<PollConfig>() == 28 && align_of::<PollConfig>() == 4);
     assert!(size_of::<PollError>() == 1 && align_of::<PollError>() == 1);
 };
 
@@ -77,14 +76,9 @@ const _: () = {
     assert!(size_of::<NetFinish>() == 40 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 72 && align_of::<NetOut>() == 8);
     assert!(size_of::<NetMachine>() == 1288 && align_of::<NetMachine>() == 8);
-    assert!(size_of::<PollConfig>() == 40 && align_of::<PollConfig>() == 4);
-    assert!(size_of::<PollEvent>() == 24 && align_of::<PollEvent>() == 8);
     assert!(size_of::<PollSplit>() == 56 && align_of::<PollSplit>() == 8);
     assert!(size_of::<PollOut>() == 48 && align_of::<PollOut>() == 8);
-    assert!(size_of::<PollError>() == 1 && align_of::<PollError>() == 1);
-    assert!(size_of::<PollIngest>() == 32 && align_of::<PollIngest>() == 8);
-    assert!(size_of::<PollFlush>() == 48 && align_of::<PollFlush>() == 8);
-    assert!(size_of::<LongPollMachine>() == 344 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<LongPollMachine>() == 256 && align_of::<LongPollMachine>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -98,12 +92,7 @@ const _: () = {
     assert!(size_of::<NetFinish>() == 24 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 36 && align_of::<NetOut>() == 4);
     assert!(size_of::<NetMachine>() == 1264 && align_of::<NetMachine>() == 8);
-    assert!(size_of::<PollConfig>() == 40 && align_of::<PollConfig>() == 4);
-    assert!(size_of::<PollEvent>() == 12 && align_of::<PollEvent>() == 4);
     assert!(size_of::<PollSplit>() == 32 && align_of::<PollSplit>() == 4);
     assert!(size_of::<PollOut>() == 24 && align_of::<PollOut>() == 4);
-    assert!(size_of::<PollError>() == 1 && align_of::<PollError>() == 1);
-    assert!(size_of::<PollIngest>() == 16 && align_of::<PollIngest>() == 4);
-    assert!(size_of::<PollFlush>() == 24 && align_of::<PollFlush>() == 4);
-    assert!(size_of::<LongPollMachine>() == 240 && align_of::<LongPollMachine>() == 8);
+    assert!(size_of::<LongPollMachine>() == 184 && align_of::<LongPollMachine>() == 8);
 };

@@ -60,6 +60,27 @@ impl<T> BatchingQueue<T> {
         Ok(flush)
     }
 
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn opened_at_ms(&self) -> Option<u64> {
+        self.opened_at
+    }
+
+    pub fn window_ms(&self) -> u64 {
+        self.window_ms
+    }
+
+    /// Contiguous view of the current batch. Does not drain.
+    pub fn make_contiguous(&mut self) -> &[T] {
+        self.items.make_contiguous()
+    }
+
     pub fn should_flush(&self, now_ms: u64) -> bool {
         if self.items.is_empty() {
             return false;
@@ -120,6 +141,24 @@ mod tests {
     use super::BatchingQueue;
     use crate::policy::{Counter, Full};
     use alloc::vec::Vec;
+
+    #[test]
+    fn accessors_track_len_and_open_time() {
+        let mut queue = BatchingQueue::new(4, 100, 16);
+        assert!(queue.is_empty());
+        assert_eq!(queue.len(), 0);
+        assert_eq!(queue.opened_at_ms(), None);
+        assert_eq!(queue.window_ms(), 16);
+        assert_eq!(queue.push(b'a', 1, 7), Ok(false));
+        assert_eq!(queue.len(), 1);
+        assert!(!queue.is_empty());
+        assert_eq!(queue.opened_at_ms(), Some(7));
+        assert_eq!(queue.make_contiguous(), b"a");
+        let mut out = Vec::new();
+        queue.drain_batch(&mut out, 7);
+        assert!(queue.is_empty());
+        assert_eq!(queue.opened_at_ms(), None);
+    }
 
     #[test]
     fn window_rejects_until_drain() {

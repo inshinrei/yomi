@@ -8,10 +8,6 @@ pub struct PollConfig {
     pub backoff_max_ms: u32,
     pub delay_max_ms: u32,
     pub hold_max_ms: u32,
-    pub url_max_bytes: u16,
-    pub batch_items: u16,
-    pub batch_bytes: u32,
-    pub batch_window_ms: u16,
 }
 
 impl PollConfig {
@@ -23,10 +19,6 @@ impl PollConfig {
         backoff_max_ms: 30_000,
         delay_max_ms: 30_000,
         hold_max_ms: 600_000,
-        url_max_bytes: 2_048,
-        batch_items: 500,
-        batch_bytes: 256 * 1024,
-        batch_window_ms: 16,
     };
 
     /// Clamp every field into the documented range.
@@ -46,16 +38,12 @@ impl PollConfig {
             backoff_max_ms,
             delay_max_ms,
             hold_max_ms: self.hold_max_ms.clamp(hold_floor, 600_000),
-            url_max_bytes: self.url_max_bytes.clamp(1, 2_048),
-            batch_items: self.batch_items.clamp(1, 500),
-            batch_bytes: self.batch_bytes.clamp(1, 256 * 1024),
-            batch_window_ms: self.batch_window_ms.clamp(0, 1_000),
         }
     }
 
     /// `max(fetchTimeout >= 1000, pollTimeMs) + 15s`, then the hold cap.
     /// This hold may exceed [`crate::RetryConfig`] 120s per-call clamp.
-    pub fn hold_timeout_ms(self, fetch_timeout_ms: u32) -> u32 {
+    pub(crate) fn hold_timeout_ms(self, fetch_timeout_ms: u32) -> u32 {
         let fetch = if fetch_timeout_ms >= self.min_fetch_timeout_ms {
             fetch_timeout_ms
         } else {
@@ -67,7 +55,11 @@ impl PollConfig {
             .min(self.hold_max_ms)
     }
 
-    pub fn clamp_delay_ms(self, delay_ms: u32) -> u32 {
+    pub(crate) fn clamp_delay_ms(self, delay_ms: u32) -> u32 {
         delay_ms.min(self.delay_max_ms)
     }
 }
+
+pub(crate) const BATCH_ITEMS: usize = 500;
+pub(crate) const BATCH_BYTES: usize = 256 * 1024;
+pub(crate) const BATCH_WINDOW_MS: u64 = 16;
