@@ -157,7 +157,7 @@ impl NetMachine {
             call.timeout_ms.clamp(1, 120_000)
         };
         if !self.online {
-            finish(call.req_id, 0, FinishKind::Offline, Vec::new(), out);
+            finish(call.req_id, 0, FinishKind::Offline, Vec::new(), None, out);
             return Ok(());
         }
         if self.held.len() >= usize::from(self.config.hold_cap) {
@@ -196,7 +196,9 @@ impl NetMachine {
         }) else {
             return;
         };
-        self.apply_class(index, classify(outcome.result), now_ms, jitter_u64, out);
+        let conditional = has_if_none_match(&self.held[index].call);
+        let (class, etag) = classify(outcome.result, conditional);
+        self.apply_class(index, class, etag, now_ms, jitter_u64, out);
     }
 
     pub fn tick(&mut self, now_ms: u64, jitter_u64: u64, out: &mut NetOut) {
@@ -277,13 +279,8 @@ impl NetMachine {
             }
             abort(self.held[index].call.req_id, cancel_gen, out);
             let before = self.held.len();
-            self.apply_class(
-                index,
-                classify(HostResult::Timeout),
-                now_ms,
-                jitter_u64,
-                out,
-            );
+            let (class, etag) = classify(HostResult::Timeout, false);
+            self.apply_class(index, class, etag, now_ms, jitter_u64, out);
             if self.held.len() == before {
                 index += 1;
             }
@@ -294,11 +291,13 @@ impl NetMachine {
         &mut self,
         index: usize,
         class: Class,
+        etag: Option<CompactString>,
         now_ms: u64,
         jitter_u64: u64,
         out: &mut NetOut,
     ) {
         let req_id = self.held[index].call.req_id;
+        let etag = etag.filter(|value| crate::etag::etag_ok(value, crate::etag::ETAG_MAX_BYTES));
         match class {
             Class::Retryable { status, kind, body } => {
                 self.record_error(req_id, status, kind, now_ms);
@@ -311,18 +310,18 @@ impl NetMachine {
                     return;
                 }
                 self.held.remove(index);
-                finish(req_id, status, finish_kind(kind), body, out);
+                finish(req_id, status, finish_kind(kind), body, etag, out);
             }
             Class::Success { status, body } => {
                 self.held.remove(index);
                 self.consecutive = 0;
-                finish(req_id, status, FinishKind::Ok, body, out);
+                finish(req_id, status, FinishKind::Ok, body, etag, out);
             }
             Class::Permanent { status, body } => {
                 self.held.remove(index);
                 self.consecutive = 0;
                 self.record_error(req_id, status, ApiErrorKind::Http, now_ms);
-                finish(req_id, status, FinishKind::Http, body, out);
+                finish(req_id, status, FinishKind::Http, body, etag, out);
             }
         }
     }
@@ -360,12 +359,20 @@ impl Default for NetMachine {
     }
 }
 
-fn finish(req_id: u64, status: u16, kind: FinishKind, body: Vec<u8>, out: &mut NetOut) {
+fn finish(
+    req_id: u64,
+    status: u16,
+    kind: FinishKind,
+    body: Vec<u8>,
+    etag: Option<CompactString>,
+    out: &mut NetOut,
+) {
     out.finish.push(NetFinish {
         req_id,
         status,
         kind,
         body,
+        etag,
     });
 }
 
@@ -377,7 +384,13 @@ fn drop_held(held: Held, kind: FinishKind, out: &mut NetOut) {
     if let HoldState::Inflight { cancel_gen, .. } = held.state {
         abort(held.call.req_id, cancel_gen, out);
     }
-    finish(held.call.req_id, 0, kind, Vec::new(), out);
+    finish(held.call.req_id, 0, kind, Vec::new(), None, out);
+}
+
+fn has_if_none_match(call: &HttpCall) -> bool {
+    call.headers
+        .iter()
+        .any(|(name, value)| name.eq_ignore_ascii_case("if-none-match") && !value.is_empty())
 }
 
 enum ReadyTarget<'a> {

@@ -27,34 +27,61 @@ pub(crate) fn finish_kind(kind: ApiErrorKind) -> FinishKind {
     }
 }
 
-pub(crate) fn classify(result: HostResult) -> Class {
+pub(crate) fn classify(
+    result: HostResult,
+    conditional: bool,
+) -> (Class, Option<compact_str::CompactString>) {
     match result {
-        HostResult::Timeout => Class::Retryable {
-            status: 0,
-            kind: ApiErrorKind::Timeout,
-            body: Vec::new(),
-        },
-        HostResult::Transport => Class::Retryable {
-            status: 0,
-            kind: ApiErrorKind::Transport,
-            body: Vec::new(),
-        },
-        HostResult::Http { status, .. } if !(100..=599).contains(&status) => Class::Retryable {
-            status: 0,
-            kind: ApiErrorKind::Transport,
-            body: Vec::new(),
-        },
-        HostResult::Http { status, body } if status == 429 || (500..600).contains(&status) => {
+        HostResult::Timeout => (
             Class::Retryable {
-                status,
-                kind: ApiErrorKind::Http,
-                body,
-            }
+                status: 0,
+                kind: ApiErrorKind::Timeout,
+                body: Vec::new(),
+            },
+            None,
+        ),
+        HostResult::Transport => (
+            Class::Retryable {
+                status: 0,
+                kind: ApiErrorKind::Transport,
+                body: Vec::new(),
+            },
+            None,
+        ),
+        HostResult::Http { status, etag, .. } if !(100..=599).contains(&status) => (
+            Class::Retryable {
+                status: 0,
+                kind: ApiErrorKind::Transport,
+                body: Vec::new(),
+            },
+            etag,
+        ),
+        HostResult::Http { status, body, etag }
+            if status == 429 || (500..600).contains(&status) =>
+        {
+            (
+                Class::Retryable {
+                    status,
+                    kind: ApiErrorKind::Http,
+                    body,
+                },
+                etag,
+            )
         }
-        HostResult::Http { status, body } if (200..400).contains(&status) => {
-            Class::Success { status, body }
+        HostResult::Http {
+            status: 304,
+            body,
+            etag,
+        } if conditional => (Class::Success { status: 304, body }, etag),
+        HostResult::Http {
+            status: 304,
+            body,
+            etag,
+        } => (Class::Permanent { status: 304, body }, etag),
+        HostResult::Http { status, body, etag } if (200..400).contains(&status) => {
+            (Class::Success { status, body }, etag)
         }
-        HostResult::Http { status, body } => Class::Permanent { status, body },
+        HostResult::Http { status, body, etag } => (Class::Permanent { status, body }, etag),
     }
 }
 

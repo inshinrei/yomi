@@ -171,7 +171,7 @@ impl LongPollMachine {
             return;
         }
         match outcome.result {
-            HostResult::Http { status, body } if (200..300).contains(&status) => {
+            HostResult::Http { status, body, .. } if (200..300).contains(&status) => {
                 self.accept_body(&body, split, now_ms, out);
             }
             HostResult::Timeout => self.on_timeout(now_ms, out),

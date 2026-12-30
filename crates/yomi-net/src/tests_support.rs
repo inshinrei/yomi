@@ -47,6 +47,7 @@ pub fn http(req_id: u64, cancel_gen: yomi_prim::CancelGen, status: u16) -> HostO
         result: HostResult::Http {
             status,
             body: Vec::new(),
+            etag: None,
         },
     }
 }

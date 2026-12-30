@@ -85,8 +85,13 @@ impl Host {
             Answer::Retry429(_) => HostResult::Http {
                 status: 429,
                 body: Vec::new(),
+                etag: None,
             },
-            Answer::Body(_) => HostResult::Http { status: 200, body },
+            Answer::Body(_) => HostResult::Http {
+                status: 200,
+                body,
+                etag: None,
+            },
         };
         let outcome = HostOutcome {
             req_id: effect.req_id,

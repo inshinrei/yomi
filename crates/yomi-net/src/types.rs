@@ -82,10 +82,14 @@ pub struct HttpRequestEffect {
     pub scope: RequestScope,
 }
 
-/// Host result kind for one attempt.
+/// Host result kind for one attempt. `etag` is the response `ETag` when present.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostResult {
-    Http { status: u16, body: Vec<u8> },
+    Http {
+        status: u16,
+        body: Vec<u8>,
+        etag: Option<CompactString>,
+    },
     Transport,
     Timeout,
 }
@@ -111,12 +115,14 @@ pub enum FinishKind {
 }
 
 /// Terminal result for one `req_id`. `body` is wire bytes for the codec edge.
+/// `etag` is the response `ETag` after validation; invalid values are dropped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetFinish {
     pub req_id: u64,
     pub status: u16,
     pub kind: FinishKind,
     pub body: Vec<u8>,
+    pub etag: Option<CompactString>,
 }
 
 /// Host must stop this in-flight attempt.

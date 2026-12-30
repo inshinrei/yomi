@@ -112,6 +112,7 @@ fn deliver(machine: &mut LongPollMachine, out: &mut PollOut, split: PollSplit, n
             result: yomi_net::HostResult::Http {
                 status: 200,
                 body: Vec::new(),
+                etag: None,
             },
         },
         now_ms,

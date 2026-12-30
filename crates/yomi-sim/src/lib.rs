@@ -63,3 +63,12 @@ mod poll_sqlite;
 
 #[cfg(test)]
 mod stream_ws;
+
+#[cfg(test)]
+mod interest_http;
+
+#[cfg(test)]
+mod etag_http;
+
+#[cfg(test)]
+mod etag_sqlite;

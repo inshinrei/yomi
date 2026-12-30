@@ -64,10 +64,12 @@ impl Host {
                 Answer::Retry429(_) => HostResult::Http {
                     status: 429,
                     body: Vec::new(),
+                    etag: None,
                 },
                 Answer::Body(_) => HostResult::Http {
                     status: 200,
                     body: body.clone(),
+                    etag: None,
                 },
             };
             self.machine.on_outcome(
