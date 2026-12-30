@@ -76,7 +76,6 @@ impl Host {
                 HostOutcome {
                     req_id: effect.req_id,
                     cancel_gen: effect.cancel_gen,
-                    session_gen: yomi_net::SessionGen(0),
                     retry_after_ms: None,
                     auth: yomi_net::AuthClass::NotAuth,
                     result,

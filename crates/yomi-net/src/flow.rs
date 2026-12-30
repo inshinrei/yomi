@@ -3,13 +3,12 @@ use alloc::vec::Vec;
 use compact_str::CompactString;
 use yomi_prim::Leave;
 
-use crate::dedupe::flight_key;
-use crate::hold::{HoldState, drop_held, fanout, finish};
+use crate::dedupe::{FlightId, flight_id};
+use crate::hold::{HoldState, abort, fanout, finish};
 use crate::machine::NetMachine;
-use crate::recover::recoverable;
 use crate::retry::classify;
 use crate::types::{
-    ApiErrorKind, AuthClass, FinishKind, FlightKey, HostOutcome, HostResult, NetOut,
+    ApiErrorKind, AuthClass, FinishKind, HostOutcome, HostResult, NetOut, RequestScope,
 };
 
 impl NetMachine {
@@ -47,24 +46,16 @@ impl NetMachine {
         out: &mut NetOut,
     ) {
         let req_id = self.held[index].call.req_id;
-        let key = flight_key(&self.held[index].call).or(match self.held[index].state {
-            HoldState::Wire { key, .. } => Some(key),
-            _ => None,
-        });
-        if let Some(key) = key {
-            let waiters = self.flights.finish(key).unwrap_or_default();
+        if let Some(id) = flight_id(&self.held[index].call) {
+            let waiters = self.flights.finish(&id).unwrap_or_default();
+            self.waiters = self
+                .waiters
+                .saturating_sub(u16::try_from(waiters.len()).unwrap_or(u16::MAX));
             self.held.remove(index);
-            let mut rest = 0;
-            while rest < self.held.len() {
-                if matches!(self.held[rest].state, HoldState::Follow { key: held } if held == key) {
-                    self.held.remove(rest);
-                } else {
-                    rest += 1;
-                }
-            }
-            fanout(&waiters, status, kind, &body, etag.as_ref(), out);
+            fanout(&waiters, status, kind, body, etag, out);
             return;
         }
+        self.waiters = self.waiters.saturating_sub(1);
         self.held.remove(index);
         finish(req_id, status, kind, body, etag, out);
     }
@@ -76,125 +67,121 @@ impl NetMachine {
         now_ms: u64,
         out: &mut NetOut,
     ) {
-        let (status, body) = match outcome.result {
-            HostResult::Http { status, body, .. } => (status, body),
-            HostResult::Transport | HostResult::Timeout => (0, Vec::new()),
+        let HostResult::Http { status, body, .. } = outcome.result else {
+            return;
         };
-        if outcome.auth == AuthClass::RequiresUser || !recoverable(outcome.auth) {
-            self.consecutive = 0;
-            self.record_error(
-                self.held[index].call.req_id,
-                status,
-                ApiErrorKind::Http,
-                now_ms,
-            );
-            self.complete(index, status, FinishKind::Http, body, None, out);
+        if outcome.auth == AuthClass::RequiresUser {
+            self.finish_auth(index, status, body, now_ms, out);
             return;
         }
         if self.held[index].recovered {
-            self.complete(index, status, FinishKind::Http, body, None, out);
+            self.finish_auth(index, status, body, now_ms, out);
             return;
         }
-        if self.held[index].sent_epoch < self.recover.epoch() {
-            self.held[index].recovered = true;
-            self.held[index].state = HoldState::Waiting;
-            self.begin(index, self.held[index].attempt, now_ms, out);
+        if self.held[index].sent_burst < self.recover.burst() {
+            if self.recover.last_ok() {
+                self.held[index].recovered = true;
+                self.held[index].state = HoldState::Waiting;
+                self.begin(index, self.held[index].attempt, now_ms, out);
+            } else {
+                self.finish_auth(index, status, body, now_ms, out);
+            }
             return;
         }
-        if let Some(recover) = self.recover.start(outcome.auth, self.session_gen, now_ms) {
+        if let Some(recover) = self.recover.start(outcome.auth, now_ms) {
             out.recover = Some(recover);
         }
+        self.held[index].auth_status = status;
+        self.held[index].auth_body = body;
         self.held[index].state = HoldState::Parked;
     }
 
-    pub(crate) fn fail_parked(&mut self, kind: FinishKind, out: &mut NetOut) {
+    pub(crate) fn fail_recovery(&mut self, out: &mut NetOut) {
         let mut index = 0;
         while index < self.held.len() {
-            if matches!(self.held[index].state, HoldState::Parked) {
-                self.complete(index, 0, kind, Vec::new(), None, out);
-            } else {
+            if !crate::hold::is_session(&self.held[index].call) {
                 index += 1;
+                continue;
             }
+            if matches!(self.held[index].state, HoldState::Inflight { .. }) {
+                index += 1;
+                continue;
+            }
+            let status = self.held[index].auth_status;
+            let body = core::mem::take(&mut self.held[index].auth_body);
+            self.record_error(self.held[index].call.req_id, status, ApiErrorKind::Http, 0);
+            self.complete(index, status, FinishKind::Auth, body, None, out);
         }
     }
 
-    pub(crate) fn unpark(&mut self, recovered: bool) {
+    pub(crate) fn unpark(&mut self) {
         for held in &mut self.held {
             if matches!(held.state, HoldState::Parked) {
-                held.recovered = recovered;
+                held.recovered = true;
                 held.state = HoldState::Waiting;
             }
         }
     }
 
-    pub(crate) fn cancel_flight(&mut self, index: usize, key: FlightKey, out: &mut NetOut) {
-        let req_id = self.held[index].call.req_id;
-        match self.flights.leave(key, req_id) {
-            Leave::Missing => {
-                drop_held(self.held.remove(index), FinishKind::Cancelled, out);
+    pub(crate) fn cancel_waiter(&mut self, id: FlightId, req_id: u64, out: &mut NetOut) {
+        match self.flights.leave(&id, &req_id) {
+            Leave::Kept => {
+                self.waiters = self.waiters.saturating_sub(1);
+                finish(req_id, 0, FinishKind::Cancelled, Vec::new(), None, out);
             }
             Leave::Last => {
-                drop_held(self.held.remove(index), FinishKind::Cancelled, out);
-                self.abort_wire(key, out);
-            }
-            Leave::Kept => {
-                let state = self.held[index].state;
+                self.waiters = self.waiters.saturating_sub(1);
                 finish(req_id, 0, FinishKind::Cancelled, Vec::new(), None, out);
-                match state {
-                    HoldState::Inflight {
-                        cancel_gen,
-                        deadline_ms,
-                    } => {
-                        self.held[index].state = HoldState::Wire {
-                            cancel_gen,
-                            deadline_ms,
-                            key,
-                        };
+                if let Some(index) = self.owner_index(id) {
+                    let held = self.held.remove(index);
+                    if let HoldState::Inflight { cancel_gen, .. } = held.state {
+                        abort(held.call.req_id, cancel_gen, out);
                     }
-                    HoldState::Follow { .. } => {
-                        self.held.remove(index);
-                    }
-                    HoldState::Waiting
-                    | HoldState::Retry { .. }
-                    | HoldState::Throttle { .. }
-                    | HoldState::Parked => {
-                        self.held.remove(index);
-                        self.promote(key);
-                    }
-                    HoldState::Wire { .. } => {}
                 }
             }
+            Leave::Missing => {}
         }
     }
 
-    pub(crate) fn drop_flights(&mut self, kind: FinishKind, out: &mut NetOut) {
-        let mut index = 0;
-        while index < self.held.len() {
-            if matches!(
-                self.held[index].state,
-                HoldState::Follow { .. } | HoldState::Wire { .. }
-            ) {
-                drop_held(self.held.remove(index), kind, out);
-            } else {
-                index += 1;
-            }
-        }
-        self.flights.clear();
-    }
-
-    fn abort_wire(&mut self, key: FlightKey, out: &mut NetOut) {
-        if let Some(index) = self.held.iter().position(
-            |held| matches!(held.state, HoldState::Wire { key: held_key, .. } if held_key == key),
-        ) {
-            drop_held(self.held.remove(index), FinishKind::Cancelled, out);
+    pub(crate) fn drop_session_flights(&mut self, out: &mut NetOut) {
+        let ids: Vec<FlightId> = self
+            .flights
+            .keys()
+            .copied()
+            .filter(|(scope, _)| *scope == RequestScope::Session)
+            .collect();
+        for id in ids {
+            let waiters = self.flights.finish(&id).unwrap_or_default();
+            self.waiters = self
+                .waiters
+                .saturating_sub(u16::try_from(waiters.len()).unwrap_or(u16::MAX));
+            fanout(&waiters, 0, FinishKind::Cancelled, Vec::new(), None, out);
         }
     }
 
-    fn promote(&mut self, key: FlightKey) {
-        if let Some(index) = self.held.iter().position(
-            |held| matches!(held.state, HoldState::Follow { key: held_key } if held_key == key),
-        ) {
-            self.held[index].state = HoldState::Waiting;
+    pub(crate) fn finish_all_flights(&mut self, kind: FinishKind, out: &mut NetOut) {
+        let ids: Vec<FlightId> = self.flights.keys().copied().collect();
+        for id in ids {
+            let waiters = self.flights.finish(&id).unwrap_or_default();
+            fanout(&waiters, 0, kind, Vec::new(), None, out);
         }
+    }
+
+    fn finish_auth(
+        &mut self,
+        index: usize,
+        status: u16,
+        body: Vec<u8>,
+        now_ms: u64,
+        out: &mut NetOut,
+    ) {
+        self.consecutive = 0;
+        self.record_error(
+            self.held[index].call.req_id,
+            status,
+            ApiErrorKind::Http,
+            now_ms,
+        );
+        self.complete(index, status, FinishKind::Auth, body, None, out);
     }
 }

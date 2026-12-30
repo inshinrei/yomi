@@ -5,16 +5,14 @@ use yomi_net::{
     NetMachine, NetOut, RecoverKind, RecoverResult, RequestBody, RetryLimit, Target,
 };
 
-use crate::{ClockPort, Delivery, NetPort, ReqId, Sim};
+use crate::{Answer, ClockPort, Delivery, NetPort, ReqId, Sim};
 
 /// App codec classifier. `yomi-net` never sees these codes.
-fn classify(status: u16, app_code: Option<u32>) -> AuthClass {
-    match (status, app_code) {
-        (_, Some(40_300)) => AuthClass::NotAuth,
-        (_, Some(40_107)) => AuthClass::RefreshCredentials,
-        (_, Some(40_100 | 40_200)) => AuthClass::RestartSession,
-        (401 | 403, None) => AuthClass::NotAuth,
-        _ => AuthClass::NotAuth,
+fn classify(app_code: Option<u32>) -> AuthClass {
+    match app_code {
+        Some(40_107) => AuthClass::RefreshCredentials,
+        Some(40_100 | 40_200) => AuthClass::RestartSession,
+        Some(_) | None => AuthClass::NotAuth,
     }
 }
 
@@ -65,9 +63,6 @@ impl Host {
     }
 
     fn flush(&mut self) {
-        if self.out.recover.is_some() {
-            self.recover_sends = self.recover_sends.saturating_add(1);
-        }
         for effect in self.out.send.drain(..) {
             let req = self.sim.submit(effect.req_id).unwrap();
             self.sent.push((req, effect));
@@ -77,7 +72,11 @@ impl Host {
     fn deliver_http(&mut self, status: u16, app_code: Option<u32>) {
         let delivered = self.sim.drain().unwrap();
         for delivery in delivered {
+            let had = self.out.recover.is_some();
             self.reply(delivery, status, app_code);
+            if !had && self.out.recover.is_some() {
+                self.recover_sends = self.recover_sends.saturating_add(1);
+            }
         }
         self.flush();
     }
@@ -86,19 +85,20 @@ impl Host {
         let Some((_, effect)) = self.sent.iter().find(|(req, _)| *req == delivery.req) else {
             return;
         };
-        let _ = delivery.answer;
-        let outcome = HostOutcome {
-            req_id: effect.req_id,
-            cancel_gen: effect.cancel_gen,
-            session_gen: effect.session_gen,
-            retry_after_ms: None,
-            auth: classify(status, app_code),
-            result: HostResult::Http {
+        let status = match delivery.answer {
+            Answer::Retry429(_) => 429,
+            Answer::Body(_) => status,
+        };
+        let mut outcome = HostOutcome::plain(
+            effect.req_id,
+            effect.cancel_gen,
+            HostResult::Http {
                 status,
                 body: Vec::new(),
                 etag: None,
             },
-        };
+        );
+        outcome.auth = classify(app_code);
         self.machine
             .on_outcome(outcome, self.sim.clock(), 0, &mut self.out);
     }
@@ -123,7 +123,6 @@ fn sim_twenty_expired_calls_trigger_one_refresh() {
     host.machine.on_recover(
         RecoverResult {
             recover_id: recover.recover_id,
-            session_gen: recover.session_gen,
             ok: true,
         },
         host.sim.clock(),
@@ -162,8 +161,14 @@ fn sim_40300_is_a_domain_error_without_logout() {
 }
 
 #[test]
-fn sim_classifier_maps_restart_codes() {
-    assert_eq!(classify(401, Some(40_100)), AuthClass::RestartSession);
-    assert_eq!(classify(401, Some(40_200)), AuthClass::RestartSession);
-    assert_eq!(classify(403, None), AuthClass::NotAuth);
+fn sim_restart_code_starts_one_restart() {
+    let mut host = Host::ready(54);
+    host.submit(1);
+    host.submit(2);
+    host.deliver_http(401, Some(40_100));
+    assert_eq!(host.recover_sends, 1);
+    assert_eq!(
+        host.out.recover.as_ref().map(|recover| recover.kind),
+        Some(RecoverKind::Restart)
+    );
 }

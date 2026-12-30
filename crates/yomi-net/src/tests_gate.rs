@@ -55,7 +55,6 @@ fn recovery_flight_parks_session_calls_only() {
         crate::HostOutcome {
             req_id: 4,
             cancel_gen: send.cancel_gen,
-            session_gen: send.session_gen,
             retry_after_ms: None,
             auth: crate::AuthClass::RefreshCredentials,
             result: crate::HostResult::Http {
@@ -78,7 +77,6 @@ fn recovery_flight_parks_session_calls_only() {
     machine.on_recover(
         crate::RecoverResult {
             recover_id: recover.recover_id,
-            session_gen: recover.session_gen,
             ok: true,
         },
         1,

@@ -1,15 +1,15 @@
-use crate::types::{AuthClass, AuthRecover, RecoverKind, RecoverResult, SessionGen};
+use crate::types::{AuthClass, AuthRecover, RecoverKind, RecoverResult};
 
 #[derive(Clone, Copy)]
 struct Live {
     recover_id: u64,
-    session_gen: SessionGen,
     deadline_ms: u64,
 }
 
 pub(crate) struct Recovery {
     live: Option<Live>,
-    epoch: u32,
+    burst: u32,
+    last_ok: bool,
     next_id: u64,
     timeout_ms: u32,
 }
@@ -24,7 +24,8 @@ impl Recovery {
     pub(crate) fn new(timeout_ms: u32) -> Self {
         Self {
             live: None,
-            epoch: 0,
+            burst: 0,
+            last_ok: false,
             next_id: 1,
             timeout_ms,
         }
@@ -34,20 +35,19 @@ impl Recovery {
         self.live.is_some()
     }
 
-    pub(crate) fn epoch(&self) -> u32 {
-        self.epoch
+    pub(crate) fn burst(&self) -> u32 {
+        self.burst
+    }
+
+    pub(crate) fn last_ok(&self) -> bool {
+        self.last_ok
     }
 
     pub(crate) fn deadline_ms(&self) -> Option<u64> {
         self.live.map(|live| live.deadline_ms)
     }
 
-    pub(crate) fn start(
-        &mut self,
-        class: AuthClass,
-        session_gen: SessionGen,
-        now_ms: u64,
-    ) -> Option<AuthRecover> {
+    pub(crate) fn start(&mut self, class: AuthClass, now_ms: u64) -> Option<AuthRecover> {
         if self.live.is_some() {
             return None;
         }
@@ -60,33 +60,22 @@ impl Recovery {
         self.next_id = self.next_id.saturating_add(1);
         self.live = Some(Live {
             recover_id,
-            session_gen,
             deadline_ms: now_ms.saturating_add(u64::from(self.timeout_ms)),
         });
-        Some(AuthRecover {
-            recover_id,
-            session_gen,
-            kind,
-        })
+        Some(AuthRecover { recover_id, kind })
     }
 
-    pub(crate) fn on_result(
-        &mut self,
-        result: RecoverResult,
-        session_gen: SessionGen,
-    ) -> RecoverHit {
+    pub(crate) fn on_result(&mut self, result: RecoverResult) -> RecoverHit {
         let Some(live) = self.live else {
             return RecoverHit::None;
         };
-        if result.recover_id != live.recover_id
-            || result.session_gen != live.session_gen
-            || session_gen != live.session_gen
-        {
+        if result.recover_id != live.recover_id {
             return RecoverHit::None;
         }
         self.live = None;
+        self.burst = self.burst.saturating_add(1);
+        self.last_ok = result.ok;
         if result.ok {
-            self.epoch = self.epoch.saturating_add(1);
             RecoverHit::Ok
         } else {
             RecoverHit::Fail
@@ -101,17 +90,12 @@ impl Recovery {
             return false;
         }
         self.live = None;
+        self.burst = self.burst.saturating_add(1);
+        self.last_ok = false;
         true
     }
 
     pub(crate) fn clear(&mut self) {
         self.live = None;
     }
-}
-
-pub(crate) fn recoverable(class: AuthClass) -> bool {
-    matches!(
-        class,
-        AuthClass::RefreshCredentials | AuthClass::RestartSession
-    )
 }

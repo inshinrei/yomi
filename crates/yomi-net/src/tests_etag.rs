@@ -16,7 +16,7 @@ fn spec(key: u32) -> PollSpec {
 }
 
 fn outcome(send: &crate::HttpRequestEffect, status: u16, etag: Option<&str>) -> HostOutcome {
-    let mut out = HostOutcome::plain(
+    HostOutcome::plain(
         send.req_id,
         send.cancel_gen,
         HostResult::Http {
@@ -28,9 +28,7 @@ fn outcome(send: &crate::HttpRequestEffect, status: u16, etag: Option<&str>) -> 
             },
             etag: etag.map(Into::into),
         },
-    );
-    out.session_gen = send.session_gen;
-    out
+    )
 }
 
 struct Rig {

@@ -21,6 +21,15 @@ fn zero_capacity_is_rejected() {
 }
 
 #[test]
+fn zero_refill_is_rejected() {
+    let mut machine = NetMachine::default();
+    assert_eq!(
+        machine.declare_endpoint(EndpointId(1), 1, 0, 0),
+        Err(NetError::Rate)
+    );
+}
+
+#[test]
 fn unknown_endpoint_is_rejected() {
     let mut machine = NetMachine::default();
     ready(&mut machine);
@@ -65,7 +74,6 @@ fn retry_after_blocks_the_endpoint_and_the_retry() {
         HostOutcome {
             req_id: 4,
             cancel_gen,
-            session_gen: crate::SessionGen(0),
             retry_after_ms: Some(5_000),
             auth: crate::AuthClass::NotAuth,
             result: HostResult::Http {

@@ -29,7 +29,6 @@ fn post_and_patch_do_not_retry_timeout_or_503_by_default() {
         HostOutcome {
             req_id: 70,
             cancel_gen,
-            session_gen: crate::SessionGen(0),
             retry_after_ms: None,
             auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
@@ -68,7 +67,6 @@ fn extra_tries_zero_finishes_get_on_timeout_and_503() {
         HostOutcome {
             req_id: 80,
             cancel_gen,
-            session_gen: crate::SessionGen(0),
             retry_after_ms: None,
             auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
@@ -265,11 +263,8 @@ fn reset_session_cancels_waiting_inflight_and_retry_session_calls() {
     out.clear();
     machine.submit(session(93), 0, &mut out).unwrap();
     let cancel_gen = send_gen(&out);
-    let session_gen = out.send[0].session_gen;
     out.clear();
-    let mut retry = http(93, cancel_gen, 503);
-    retry.session_gen = session_gen;
-    machine.on_outcome(retry, 0, 0, &mut out);
+    machine.on_outcome(http(93, cancel_gen, 503), 0, 0, &mut out);
     machine.reset_session(&mut out);
     assert!(out.abort.is_empty());
     assert_eq!(out.finish[0].req_id, 93);

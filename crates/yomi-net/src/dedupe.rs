@@ -1,40 +1,17 @@
-use yomi_prim::{FlightRole, Full, InFlightTable, Leave};
+use crate::types::{FlightKey, HttpCall, HttpMethod, RequestScope, Target};
 
-use crate::types::{FlightKey, HttpCall, HttpMethod};
+pub(crate) type FlightId = (RequestScope, FlightKey);
 
-pub(crate) const FLIGHT_CAP: usize = 1_024;
-
-pub(crate) struct Flights {
-    table: InFlightTable<FlightKey, u64>,
-}
-
-impl Flights {
-    pub(crate) fn new() -> Self {
-        Self {
-            table: InFlightTable::with_capacity(FLIGHT_CAP),
-        }
-    }
-
-    pub(crate) fn join(&mut self, key: FlightKey, waiter: u64) -> Result<FlightRole, Full<u64>> {
-        self.table.join_or_start(key, waiter)
-    }
-
-    pub(crate) fn finish(&mut self, key: FlightKey) -> Option<smallvec::SmallVec<[u64; 4]>> {
-        self.table.finish(&key)
-    }
-
-    pub(crate) fn leave(&mut self, key: FlightKey, waiter: u64) -> Leave {
-        self.table.leave(&key, &waiter)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.table = InFlightTable::with_capacity(FLIGHT_CAP);
-    }
-}
-
-pub(crate) fn flight_key(call: &HttpCall) -> Option<FlightKey> {
+pub(crate) fn flight_id(call: &HttpCall) -> Option<FlightId> {
     match (call.dedupe, call.method) {
-        (Some(key), HttpMethod::Get | HttpMethod::Head) => Some(key),
+        (Some(key), HttpMethod::Get | HttpMethod::Head) => Some((scope_of(call), key)),
         _ => None,
+    }
+}
+
+pub(crate) fn scope_of(call: &HttpCall) -> RequestScope {
+    match call.target {
+        Target::Session(_) => RequestScope::Session,
+        Target::Anonymous(_) => RequestScope::Anonymous,
     }
 }

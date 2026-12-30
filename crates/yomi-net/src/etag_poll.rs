@@ -256,7 +256,8 @@ impl EtagPoller {
             | FinishKind::Http
             | FinishKind::Transport
             | FinishKind::Timeout
-            | FinishKind::Offline => self.fail(index, now_ms),
+            | FinishKind::Offline
+            | FinishKind::Auth => self.fail(index, now_ms),
         }
         Ok(true)
     }

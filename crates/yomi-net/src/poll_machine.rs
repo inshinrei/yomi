@@ -400,7 +400,6 @@ impl LongPollMachine {
             timeout_ms,
             cancel_gen,
             scope: RequestScope::Session,
-            session_gen: crate::SessionGen(0),
         });
         self.phase = Phase::Holding {
             cancel_gen,

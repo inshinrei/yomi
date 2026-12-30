@@ -45,16 +45,13 @@ pub fn send_gen(out: &NetOut) -> yomi_prim::CancelGen {
 }
 
 pub fn http(req_id: u64, cancel_gen: yomi_prim::CancelGen, status: u16) -> HostOutcome {
-    HostOutcome {
+    HostOutcome::plain(
         req_id,
         cancel_gen,
-        session_gen: crate::SessionGen(0),
-        retry_after_ms: None,
-        auth: crate::AuthClass::NotAuth,
-        result: HostResult::Http {
+        HostResult::Http {
             status,
             body: Vec::new(),
             etag: None,
         },
-    }
+    )
 }

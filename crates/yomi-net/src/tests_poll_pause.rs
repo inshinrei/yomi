@@ -46,7 +46,6 @@ fn pause_during_backoff_resumes_immediately() {
         crate::HostOutcome {
             req_id: send.req_id,
             cancel_gen: send.cancel_gen,
-            session_gen: crate::SessionGen(0),
             retry_after_ms: None,
             auth: crate::AuthClass::NotAuth,
             result: crate::HostResult::Transport,
@@ -116,7 +115,6 @@ fn parked_loop_resumes_on_reconnect() {
             crate::HostOutcome {
                 req_id: send.req_id,
                 cancel_gen: send.cancel_gen,
-                session_gen: crate::SessionGen(0),
                 retry_after_ms: None,
                 auth: crate::AuthClass::NotAuth,
                 result: crate::HostResult::Timeout,

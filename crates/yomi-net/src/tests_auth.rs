@@ -11,18 +11,17 @@ fn classified(
     status: u16,
     auth: AuthClass,
 ) -> HostOutcome {
-    HostOutcome {
+    let mut outcome = HostOutcome::plain(
         req_id,
-        cancel_gen: send.cancel_gen,
-        session_gen: send.session_gen,
-        retry_after_ms: None,
-        auth,
-        result: HostResult::Http {
+        send.cancel_gen,
+        HostResult::Http {
             status,
             body: Vec::new(),
             etag: None,
         },
-    }
+    );
+    outcome.auth = auth;
+    outcome
 }
 
 #[test]
@@ -59,7 +58,6 @@ fn twenty_expired_calls_start_one_refresh() {
     machine.on_recover(
         RecoverResult {
             recover_id: recover.recover_id,
-            session_gen: recover.session_gen,
             ok: true,
         },
         2,
@@ -139,7 +137,6 @@ fn second_auth_failure_after_recovery_finishes() {
     machine.on_recover(
         RecoverResult {
             recover_id: recover.recover_id,
-            session_gen: recover.session_gen,
             ok: true,
         },
         2,
@@ -154,7 +151,7 @@ fn second_auth_failure_after_recovery_finishes() {
         &mut out,
     );
     assert!(out.recover.is_none());
-    assert_eq!(out.finish[0].kind, FinishKind::Http);
+    assert_eq!(out.finish[0].kind, FinishKind::Auth);
 }
 
 #[test]
@@ -178,7 +175,6 @@ fn late_auth_failure_resends_without_a_second_recovery() {
     machine.on_recover(
         RecoverResult {
             recover_id: recover.recover_id,
-            session_gen: recover.session_gen,
             ok: true,
         },
         2,
@@ -215,13 +211,13 @@ fn recovery_failure_and_deadline_finish_parked_calls() {
     machine.on_recover(
         RecoverResult {
             recover_id: recover.recover_id,
-            session_gen: recover.session_gen,
             ok: false,
         },
         2,
         &mut out,
     );
-    assert_eq!(out.finish[0].kind, FinishKind::Http);
+    assert_eq!(out.finish[0].kind, FinishKind::Auth);
+    assert_eq!(out.finish[0].status, 401);
 
     out.clear();
     machine.submit(session(37), 3, &mut out).unwrap();
@@ -236,7 +232,7 @@ fn recovery_failure_and_deadline_finish_parked_calls() {
     let due = machine.next_due_ms().expect("deadline");
     out.clear();
     machine.tick(due, 0, &mut out);
-    assert_eq!(out.finish[0].kind, FinishKind::Timeout);
+    assert_eq!(out.finish[0].kind, FinishKind::Auth);
 }
 
 #[test]
@@ -253,49 +249,99 @@ fn stale_recovery_result_is_dropped() {
         0,
         &mut out,
     );
-    let recover = out.recover.expect("recover");
+    let stale = out.recover.expect("recover");
     out.clear();
-    machine.reset_session(&mut out);
-    machine.set_session_live(true, 2, &mut out);
     machine.on_recover(
         RecoverResult {
-            recover_id: recover.recover_id,
-            session_gen: recover.session_gen,
+            recover_id: stale.recover_id,
+            ok: false,
+        },
+        2,
+        &mut out,
+    );
+    out.clear();
+    machine.submit(session(39), 3, &mut out).unwrap();
+    let send = out.send[0].clone();
+    out.clear();
+    machine.on_outcome(
+        classified(39, &send, 401, AuthClass::RefreshCredentials),
+        4,
+        0,
+        &mut out,
+    );
+    let live = out.recover.expect("recover");
+    assert_ne!(live.recover_id, stale.recover_id);
+    out.clear();
+    machine.on_recover(
+        RecoverResult {
+            recover_id: stale.recover_id,
             ok: true,
         },
-        3,
+        5,
         &mut out,
     );
     assert!(out.send.is_empty());
-}
-
-#[test]
-fn stale_session_response_is_dropped() {
-    let mut machine = NetMachine::default();
-    ready(&mut machine);
-    let mut out = NetOut::new();
-    machine.submit(session(39), 0, &mut out).unwrap();
+    machine.on_recover(
+        RecoverResult {
+            recover_id: live.recover_id,
+            ok: true,
+        },
+        6,
+        &mut out,
+    );
+    assert_eq!(out.send.len(), 1);
     let send = out.send[0].clone();
-    machine.reset_session(&mut out);
-    ready(&mut machine);
-    out.clear();
-    machine.submit(session(39), 1, &mut out).unwrap();
-    let fresh = out.send[0].clone();
     out.clear();
     machine.on_outcome(
         classified(39, &send, 200, AuthClass::NotAuth),
-        2,
+        6,
         0,
         &mut out,
     );
-    assert!(out.finish.is_empty());
+
+    out.clear();
+    machine.submit(session(40), 7, &mut out).unwrap();
+    let send = out.send[0].clone();
+    out.clear();
     machine.on_outcome(
-        classified(39, &fresh, 200, AuthClass::NotAuth),
-        3,
+        classified(40, &send, 401, AuthClass::RefreshCredentials),
+        8,
         0,
         &mut out,
     );
-    assert_eq!(out.finish[0].kind, FinishKind::Ok);
+    let expired = out.recover.expect("recover");
+    let due = machine.next_due_ms().expect("deadline");
+    out.clear();
+    machine.tick(due, 0, &mut out);
+    machine.submit(session(43), due, &mut out).unwrap();
+    let send = out.send[0].clone();
+    out.clear();
+    machine.on_outcome(
+        classified(43, &send, 401, AuthClass::RefreshCredentials),
+        due + 1,
+        0,
+        &mut out,
+    );
+    let next = out.recover.expect("recover");
+    out.clear();
+    machine.on_recover(
+        RecoverResult {
+            recover_id: expired.recover_id,
+            ok: true,
+        },
+        due + 2,
+        &mut out,
+    );
+    assert!(out.send.is_empty());
+    machine.on_recover(
+        RecoverResult {
+            recover_id: next.recover_id,
+            ok: true,
+        },
+        due + 3,
+        &mut out,
+    );
+    assert_eq!(out.send.len(), 1);
 }
 
 #[test]
@@ -313,7 +359,7 @@ fn requires_user_does_not_recover_or_end_the_session() {
         &mut out,
     );
     assert!(out.recover.is_none());
-    assert_eq!(out.finish[0].kind, FinishKind::Http);
+    assert_eq!(out.finish[0].kind, FinishKind::Auth);
     out.clear();
     machine.submit(session(42), 2, &mut out).unwrap();
     assert_eq!(out.send.len(), 1);

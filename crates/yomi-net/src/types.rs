@@ -36,7 +36,7 @@ pub enum RetryLimit {
 }
 
 /// Whether the host should attach session credentials.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum RequestScope {
     Session = 0,
@@ -65,10 +65,6 @@ pub struct FlightKey(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EndpointId(pub u16);
 
-/// Session generation tagged on session-scoped work and recovery.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionGen(pub u32);
-
 /// Codec-classified auth failure. `yomi-net` never inspects app codes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -92,15 +88,13 @@ pub enum RecoverKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuthRecover {
     pub recover_id: u64,
-    pub session_gen: SessionGen,
     pub kind: RecoverKind,
 }
 
-/// Host result for one recovery. A stale id or generation is dropped.
+/// Host result for one recovery. A stale `recover_id` is dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecoverResult {
     pub recover_id: u64,
-    pub session_gen: SessionGen,
     pub ok: bool,
 }
 
@@ -129,7 +123,6 @@ pub struct HttpRequestEffect {
     pub timeout_ms: u32,
     pub cancel_gen: CancelGen,
     pub scope: RequestScope,
-    pub session_gen: SessionGen,
 }
 
 /// Host result kind for one attempt. `etag` is the response `ETag` when present.
@@ -144,13 +137,12 @@ pub enum HostResult {
     Timeout,
 }
 
-/// Host result for one attempt. A stale `cancel_gen` or session generation is dropped.
+/// Host result for one attempt. A stale `cancel_gen` is dropped.
 /// `retry_after_ms` is the host-parsed `Retry-After` delay. `auth` is the codec class.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostOutcome {
     pub req_id: u64,
     pub cancel_gen: CancelGen,
-    pub session_gen: SessionGen,
     pub retry_after_ms: Option<u32>,
     pub auth: AuthClass,
     pub result: HostResult,
@@ -162,7 +154,6 @@ impl HostOutcome {
         Self {
             req_id,
             cancel_gen,
-            session_gen: SessionGen(0),
             retry_after_ms: None,
             auth: AuthClass::NotAuth,
             result,
@@ -180,6 +171,7 @@ pub enum FinishKind {
     Timeout = 3,
     Offline = 4,
     Cancelled = 5,
+    Auth = 6,
 }
 
 /// Terminal result for one `req_id`. `body` is wire bytes for the codec edge.

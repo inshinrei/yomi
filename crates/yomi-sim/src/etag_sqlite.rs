@@ -117,7 +117,6 @@ impl Drive<'_> {
             HostOutcome {
                 req_id: send.req_id,
                 cancel_gen: send.cancel_gen,
-                session_gen: send.session_gen,
                 retry_after_ms: None,
                 auth: yomi_net::AuthClass::NotAuth,
                 result: HostResult::Http {

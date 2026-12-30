@@ -4,8 +4,7 @@ use compact_str::CompactString;
 use yomi_prim::CancelGen;
 
 use crate::types::{
-    FinishKind, FlightKey, HttpCall, HttpRequestEffect, NetAbort, NetFinish, NetOut, RequestScope,
-    SessionGen, Target,
+    FinishKind, HttpCall, HttpRequestEffect, NetAbort, NetFinish, NetOut, RequestScope, Target,
 };
 
 #[derive(Clone, Copy)]
@@ -21,15 +20,7 @@ pub(crate) enum HoldState {
     Throttle {
         due_ms: u64,
     },
-    Follow {
-        key: FlightKey,
-    },
     Parked,
-    Wire {
-        cancel_gen: CancelGen,
-        deadline_ms: u64,
-        key: FlightKey,
-    },
 }
 
 pub(crate) struct Held {
@@ -37,7 +28,9 @@ pub(crate) struct Held {
     pub attempt: u8,
     pub state: HoldState,
     pub recovered: bool,
-    pub sent_epoch: u32,
+    pub sent_burst: u32,
+    pub auth_status: u16,
+    pub auth_body: Vec<u8>,
 }
 
 pub(crate) fn finish(
@@ -62,32 +55,27 @@ pub(crate) fn abort(req_id: u64, cancel_gen: CancelGen, out: &mut NetOut) {
 }
 
 pub(crate) fn drop_held(held: Held, kind: FinishKind, out: &mut NetOut) {
-    match held.state {
-        HoldState::Inflight { cancel_gen, .. } | HoldState::Wire { cancel_gen, .. } => {
-            abort(held.call.req_id, cancel_gen, out);
-        }
-        HoldState::Waiting
-        | HoldState::Retry { .. }
-        | HoldState::Throttle { .. }
-        | HoldState::Follow { .. }
-        | HoldState::Parked => {}
+    if let HoldState::Inflight { cancel_gen, .. } = held.state {
+        abort(held.call.req_id, cancel_gen, out);
     }
-    if !matches!(held.state, HoldState::Wire { .. }) {
-        finish(held.call.req_id, 0, kind, Vec::new(), None, out);
-    }
+    finish(held.call.req_id, 0, kind, Vec::new(), None, out);
 }
 
 pub(crate) fn fanout(
     waiters: &[u64],
     status: u16,
     kind: FinishKind,
-    body: &[u8],
-    etag: Option<&CompactString>,
+    mut body: Vec<u8>,
+    etag: Option<CompactString>,
     out: &mut NetOut,
 ) {
-    for req_id in waiters {
-        finish(*req_id, status, kind, body.to_vec(), etag.cloned(), out);
+    let Some((last, rest)) = waiters.split_last() else {
+        return;
+    };
+    for req_id in rest {
+        finish(*req_id, status, kind, body.clone(), etag.clone(), out);
     }
+    finish(*last, status, kind, core::mem::take(&mut body), etag, out);
 }
 
 pub(crate) enum ReadyTarget<'a> {
@@ -142,7 +130,6 @@ pub(crate) fn push_send(
     url: CompactString,
     cancel_gen: CancelGen,
     scope: RequestScope,
-    session_gen: SessionGen,
     out: &mut NetOut,
 ) {
     out.send.push(HttpRequestEffect {
@@ -154,7 +141,6 @@ pub(crate) fn push_send(
         timeout_ms: call.timeout_ms,
         cancel_gen,
         scope,
-        session_gen,
     });
 }
 
