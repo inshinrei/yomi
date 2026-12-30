@@ -136,6 +136,25 @@ fn retry_takes_another_token() {
 }
 
 #[test]
+fn tick_releases_the_earlier_due_throttle_first() {
+    let mut machine = NetMachine::default();
+    ready(&mut machine);
+    machine.declare_endpoint(EndpointId(1), 1, 1, 0).unwrap();
+    let mut out = NetOut::new();
+    machine.submit(limited(18), 0, &mut out).unwrap();
+    let cancel_gen = out.send[0].cancel_gen;
+    out.clear();
+    machine.on_outcome(http(18, cancel_gen, 200), 0, 0, &mut out);
+    machine.submit(limited(19), 0, &mut out).unwrap();
+    machine.submit(limited(20), 0, &mut out).unwrap();
+    assert!(out.send.is_empty());
+    out.clear();
+    machine.tick(1_000, 0, &mut out);
+    assert_eq!(out.send.len(), 1);
+    assert_eq!(out.send[0].req_id, 19);
+}
+
+#[test]
 fn submit_releases_an_earlier_due_throttle_first() {
     let mut machine = NetMachine::default();
     ready(&mut machine);

@@ -273,9 +273,6 @@ impl NetMachine {
     }
 
     pub(crate) fn begin(&mut self, index: usize, attempt: u8, now_ms: u64, out: &mut NetOut) {
-        if self.gate(&self.held[index].call).is_none() {
-            return;
-        }
         if let Some(endpoint) = self.held[index].call.endpoint {
             self.release_due_throttles(endpoint, index, now_ms, out);
         }
@@ -331,7 +328,7 @@ impl NetMachine {
             let HoldState::Throttle { due_ms } = self.held[index].state else {
                 continue;
             };
-            if due_ms > now_ms || self.gate(&self.held[index].call).is_none() {
+            if due_ms > now_ms {
                 continue;
             }
             self.begin_send(index, self.held[index].attempt, now_ms, out);
@@ -357,7 +354,7 @@ impl NetMachine {
                 | HoldState::Inflight { .. }
                 | HoldState::Parked { .. } => continue,
             };
-            self.begin(index, attempt, now_ms, out);
+            self.begin_send(index, attempt, now_ms, out);
         }
     }
 
