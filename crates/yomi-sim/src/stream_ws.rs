@@ -1,8 +1,6 @@
 #![cfg(test)]
 
-use yomi_net::{
-    StreamCmd, StreamFrame, StreamKey, StreamKind, StreamMachine, StreamOut, StreamSync,
-};
+use yomi_net::{StreamCmd, StreamKey, StreamKind, StreamMachine, StreamOut, StreamSync};
 
 use crate::{Answer, ClockPort, NetFault, NetPort, ReqId, Sim};
 
@@ -27,6 +25,9 @@ impl Host {
         machine.set_session_live(true, sim.clock(), &mut out);
         machine.set_online(true, sim.clock(), &mut out);
         machine.set_url(URL, sim.clock(), &mut out).unwrap();
+        machine
+            .add_stream(KEY, None, sim.clock(), &mut out)
+            .unwrap();
         let cancel = connect_gen(&out);
         machine.on_connected(cancel, sim.clock(), &mut out);
         Self {
@@ -96,7 +97,6 @@ impl Host {
     fn apply_delivered(&mut self) {
         for frame in self.out.deliver.drain(..) {
             self.applied.push(frame.seq);
-            self.machine.ack_applied(frame.stream, frame.seq);
         }
     }
 
@@ -110,11 +110,7 @@ impl Host {
         self.machine.on_catch_up(
             catch_gen,
             KEY,
-            vec![StreamFrame {
-                stream: KEY,
-                seq,
-                bytes: seq.to_le_bytes().to_vec(),
-            }],
+            vec![(seq, seq.to_le_bytes().to_vec())],
             self.sim.clock(),
             &mut self.out,
         );
@@ -152,7 +148,7 @@ fn sim_dropped_frame_requests_catch_up_before_applying_seq_12() {
         StreamSync::CatchUp {
             stream: KEY,
             from_seq: 11,
-            to_seq: 11,
+            to_seq: Some(11),
             ..
         }
     )));
@@ -170,4 +166,11 @@ fn sim_clock_drives_sse_idle_reconnect() {
     host.out.clear();
     host.machine.tick(host.sim.clock(), &mut host.out);
     assert!(matches!(host.out.cmd[0], StreamCmd::Close { .. }));
+    let retry = host.machine.next_due_ms().expect("backoff");
+    host.sim
+        .advance(retry.saturating_sub(host.sim.clock()))
+        .unwrap();
+    host.out.clear();
+    host.machine.tick(host.sim.clock(), &mut host.out);
+    assert!(matches!(host.out.cmd[0], StreamCmd::Connect { .. }));
 }

@@ -1,5 +1,5 @@
-use crate::tests_stream::{KEY, Rig, connect_gen, delivered};
-use crate::{ApiHealth, StreamCmd, StreamKind};
+use crate::tests_stream::{KEY, Rig, connect_gen, delivered, last_catch_up};
+use crate::{ApiHealth, StreamCmd, StreamKind, StreamSync};
 
 #[test]
 fn offline_pause_closes_and_resume_reconnects_immediately() {
@@ -50,8 +50,8 @@ fn reset_session_drops_buffers_and_outstanding_catch_up() {
     rig.out.clear();
     rig.machine.reset_session(&mut rig.out);
     assert!(matches!(rig.out.cmd[0], StreamCmd::Close { .. }));
-    assert!(rig.machine.applied_seq(KEY).is_none());
     rig.machine.set_session_live(true, 13, &mut rig.out);
+    rig.machine.add_stream(KEY, None, 13, &mut rig.out).unwrap();
     rig.cancel = connect_gen(&rig.out);
     rig.machine.on_connected(rig.cancel, 13, &mut rig.out);
     rig.out.clear();
@@ -60,21 +60,26 @@ fn reset_session_drops_buffers_and_outstanding_catch_up() {
 }
 
 #[test]
-fn reconnect_keeps_delivered_seq_and_catches_a_later_gap() {
+fn reconnect_issues_open_ended_catch_up_from_the_next_seq() {
     let mut rig = Rig::new(StreamKind::WebSocket);
     rig.open();
     rig.out.clear();
     for seq in 1..=10 {
         rig.frame(seq, seq);
-        rig.machine.ack_applied(KEY, seq);
     }
     rig.out.clear();
     rig.machine.set_online(false, 11, &mut rig.out);
     rig.machine.set_online(true, 12, &mut rig.out);
     rig.cancel = connect_gen(&rig.out);
-    rig.machine.on_connected(rig.cancel, 12, &mut rig.out);
     rig.out.clear();
-    rig.frame(12, 13);
-    assert!(rig.out.deliver.is_empty());
-    assert!(!rig.out.sync.is_empty());
+    rig.machine.on_connected(rig.cancel, 12, &mut rig.out);
+    assert!(matches!(
+        last_catch_up(&rig.out),
+        StreamSync::CatchUp {
+            stream: KEY,
+            from_seq: 11,
+            to_seq: None,
+            ..
+        }
+    ));
 }

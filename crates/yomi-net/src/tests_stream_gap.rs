@@ -1,8 +1,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::tests_stream::{KEY, Rig, delivered, last_catch_up};
-use crate::{StreamFrame, StreamKind, StreamSync};
+use crate::tests_stream::{KEY, Rig, delivered, last_catch_up, last_resync};
+use crate::{GAP_BYTE_CAP, GAP_FRAME_CAP, StreamKind, StreamSync};
 
 fn sse() -> Rig {
     Rig::new(StreamKind::Sse)
@@ -13,8 +13,19 @@ fn fill_to_ten(rig: &mut Rig) {
     rig.out.clear();
     for seq in 1..=10 {
         rig.frame(seq, seq);
-        rig.machine.ack_applied(KEY, seq);
     }
+}
+
+fn finish_open(rig: &mut Rig, now_ms: u64) {
+    let StreamSync::CatchUp {
+        catch_gen, to_seq, ..
+    } = last_catch_up(&rig.out)
+    else {
+        panic!("catch-up");
+    };
+    assert!(to_seq.is_none());
+    rig.machine
+        .on_catch_up(catch_gen, KEY, Vec::new(), now_ms, &mut rig.out);
 }
 
 #[test]
@@ -24,18 +35,15 @@ fn gap_emits_catch_up_before_delivering_out_of_order_frame() {
     rig.out.clear();
     rig.frame(12, 12);
     assert!(rig.out.deliver.is_empty());
-    assert_eq!(
+    assert!(matches!(
         last_catch_up(&rig.out),
         StreamSync::CatchUp {
             stream: KEY,
             from_seq: 11,
-            to_seq: 11,
-            catch_gen: match last_catch_up(&rig.out) {
-                StreamSync::CatchUp { catch_gen, .. } => catch_gen,
-                StreamSync::Resync { .. } => panic!("catch-up"),
-            },
+            to_seq: Some(11),
+            ..
         }
-    );
+    ));
 }
 
 #[test]
@@ -51,15 +59,31 @@ fn catch_up_fills_gap_then_drains_buffered_frame() {
     rig.machine.on_catch_up(
         catch_gen,
         KEY,
-        vec![StreamFrame {
-            stream: KEY,
-            seq: 11,
-            bytes: 11u64.to_le_bytes().to_vec(),
-        }],
+        vec![(11, 11u64.to_le_bytes().to_vec())],
         13,
         &mut rig.out,
     );
     assert_eq!(delivered(&rig.out), [11, 12]);
+}
+
+#[test]
+fn unordered_catch_up_reply_is_applied_in_seq_order() {
+    let mut rig = sse();
+    fill_to_ten(&mut rig);
+    rig.out.clear();
+    rig.frame(13, 12);
+    let StreamSync::CatchUp { catch_gen, .. } = last_catch_up(&rig.out) else {
+        panic!("catch-up");
+    };
+    rig.out.clear();
+    rig.machine.on_catch_up(
+        catch_gen,
+        KEY,
+        vec![(12, b"12".to_vec()), (11, b"11".to_vec())],
+        13,
+        &mut rig.out,
+    );
+    assert_eq!(delivered(&rig.out), [11, 12, 13]);
 }
 
 #[test]
@@ -77,29 +101,19 @@ fn partial_catch_up_requests_the_remainder() {
     else {
         panic!("catch-up");
     };
-    assert_eq!((from_seq, to_seq), (11, 13));
+    assert_eq!((from_seq, to_seq), (11, Some(13)));
     rig.out.clear();
-    rig.machine.on_catch_up(
-        catch_gen,
-        KEY,
-        vec![StreamFrame {
-            stream: KEY,
-            seq: 11,
-            bytes: b"11".to_vec(),
-        }],
-        13,
-        &mut rig.out,
-    );
+    rig.machine
+        .on_catch_up(catch_gen, KEY, vec![(11, b"11".to_vec())], 13, &mut rig.out);
     assert_eq!(delivered(&rig.out), [11]);
-    assert_eq!(
-        match last_catch_up(&rig.out) {
-            StreamSync::CatchUp {
-                from_seq, to_seq, ..
-            } => (from_seq, to_seq),
-            StreamSync::Resync { .. } => panic!("catch-up"),
-        },
-        (12, 13)
-    );
+    assert!(matches!(
+        last_catch_up(&rig.out),
+        StreamSync::CatchUp {
+            from_seq: 12,
+            to_seq: Some(13),
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -126,26 +140,13 @@ fn stale_catch_up_reply_is_dropped() {
     rig.machine.on_catch_up(
         catch_gen,
         KEY,
-        vec![StreamFrame {
-            stream: KEY,
-            seq: 11,
-            bytes: b"11".to_vec(),
-        }],
+        vec![(11, b"11".to_vec())],
         due,
         &mut rig.out,
     );
     assert!(rig.out.deliver.is_empty());
-    rig.machine.on_catch_up(
-        live,
-        KEY,
-        vec![StreamFrame {
-            stream: KEY,
-            seq: 11,
-            bytes: b"11".to_vec(),
-        }],
-        due,
-        &mut rig.out,
-    );
+    rig.machine
+        .on_catch_up(live, KEY, vec![(11, b"11".to_vec())], due, &mut rig.out);
     assert_eq!(delivered(&rig.out), [11, 12]);
 }
 
@@ -193,50 +194,39 @@ fn lost_catch_up_reply_expires_and_retries() {
 
 #[test]
 fn gap_overflow_drops_buffer_and_requests_resync() {
-    let mut rig = Rig::with_config(
-        StreamKind::Sse,
-        crate::StreamConfig {
-            gap_frames: 2,
-            ..crate::StreamConfig::DEFAULT
-        },
-    );
-    fill_to_ten(&mut rig);
+    let mut rig = sse();
+    rig.open();
     rig.out.clear();
-    rig.frame(12, 12);
-    rig.frame(13, 13);
-    rig.frame(14, 14);
+    rig.frame(1, 1);
+    rig.out.clear();
+    for seq in 3..=(GAP_FRAME_CAP as u64 + 2) {
+        rig.frame(seq, seq);
+    }
+    rig.frame(GAP_FRAME_CAP as u64 + 3, 300);
     assert!(rig.out.deliver.is_empty());
-    let StreamSync::Resync { catch_gen, stream } = *rig
-        .out
-        .sync
-        .iter()
-        .rev()
-        .find(|sync| matches!(sync, StreamSync::Resync { .. }))
-        .expect("resync")
-    else {
+    let StreamSync::Resync { catch_gen, stream } = last_resync(&rig.out) else {
         panic!("resync");
     };
     assert_eq!(stream, KEY);
     rig.out.clear();
-    rig.machine.on_resync(catch_gen, KEY, 20, 15, &mut rig.out);
-    rig.frame(21, 16);
+    rig.machine.on_resync(catch_gen, KEY, 20, 301, &mut rig.out);
+    rig.frame(21, 302);
     assert_eq!(delivered(&rig.out), [21]);
-    assert_eq!(rig.machine.applied_seq(KEY), Some(20));
 }
 
 #[test]
 fn gap_byte_cap_overflow_requests_resync() {
-    let mut rig = Rig::with_config(
-        StreamKind::Sse,
-        crate::StreamConfig {
-            gap_bytes: 4,
-            ..crate::StreamConfig::DEFAULT
-        },
-    );
+    let mut rig = sse();
     fill_to_ten(&mut rig);
     rig.out.clear();
-    rig.machine
-        .on_frame(rig.cancel, KEY, 12, b"12345".to_vec(), 12, &mut rig.out);
+    rig.machine.on_frame(
+        rig.cancel,
+        KEY,
+        12,
+        vec![0; GAP_BYTE_CAP + 1],
+        12,
+        &mut rig.out,
+    );
     assert!(
         rig.out
             .sync
@@ -252,6 +242,7 @@ fn seq_max_overflow_requests_resync() {
     rig.machine
         .restore_applied(KEY, u64::MAX, 1, &mut rig.out)
         .unwrap();
+    finish_open_if_any(&mut rig, 1);
     rig.out.clear();
     rig.frame(1, 2);
     assert!(
@@ -263,13 +254,25 @@ fn seq_max_overflow_requests_resync() {
     assert!(rig.out.deliver.is_empty());
 }
 
+fn finish_open_if_any(rig: &mut Rig, now_ms: u64) {
+    if rig
+        .out
+        .sync
+        .iter()
+        .any(|sync| matches!(sync, StreamSync::CatchUp { to_seq: None, .. }))
+    {
+        finish_open(rig, now_ms);
+    }
+}
+
 #[test]
-fn restore_then_gap_catch_up_starts_after_applied_seq() {
-    let mut rig = Rig::new(StreamKind::Sse);
+fn restore_then_gap_catch_up_starts_after_restored_seq() {
+    let mut rig = sse();
     rig.open();
     rig.machine
         .restore_applied(KEY, 10, 1, &mut rig.out)
         .unwrap();
+    finish_open(&mut rig, 1);
     rig.out.clear();
     rig.frame(12, 2);
     assert!(rig.out.deliver.is_empty());
@@ -277,14 +280,14 @@ fn restore_then_gap_catch_up_starts_after_applied_seq() {
         last_catch_up(&rig.out),
         StreamSync::CatchUp {
             from_seq: 11,
-            to_seq: 11,
+            to_seq: Some(11),
             ..
         }
     ));
 }
 
 #[test]
-fn empty_catch_up_is_treated_as_failure() {
+fn empty_bounded_catch_up_is_treated_as_failure() {
     let mut rig = sse();
     fill_to_ten(&mut rig);
     rig.out.clear();

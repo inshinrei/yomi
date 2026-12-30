@@ -35,8 +35,8 @@ pub use poll_config::PollConfig;
 pub use poll_machine::LongPollMachine;
 pub use ring::{API_ERRORS_CAP, ApiErrorsRing};
 pub use stream::{
-    GAP_FRAME_CAP, StreamCmd, StreamError, StreamFrame, StreamKey, StreamKind, StreamOut,
-    StreamSync,
+    GAP_BYTE_CAP, GAP_FRAME_CAP, StreamCmd, StreamError, StreamFrame, StreamKey, StreamKind,
+    StreamOut, StreamSync,
 };
 pub use stream_config::StreamConfig;
 pub use stream_machine::StreamMachine;
@@ -67,6 +67,8 @@ mod tests_stream_gap;
 #[cfg(test)]
 mod tests_stream_pause;
 #[cfg(test)]
+mod tests_stream_review;
+#[cfg(test)]
 mod tests_support;
 
 const _: () = {
@@ -88,7 +90,7 @@ const _: () = {
     assert!(size_of::<StreamKey>() == 4 && align_of::<StreamKey>() == 4);
     assert!(size_of::<StreamKind>() == 1 && align_of::<StreamKind>() == 1);
     assert!(size_of::<StreamError>() == 1 && align_of::<StreamError>() == 1);
-    assert!(size_of::<StreamConfig>() == 44 && align_of::<StreamConfig>() == 4);
+    assert!(size_of::<StreamConfig>() == 32 && align_of::<StreamConfig>() == 4);
     assert!(size_of::<StreamSync>() == 32 && align_of::<StreamSync>() == 8);
 };
 
@@ -110,7 +112,7 @@ const _: () = {
     assert!(size_of::<StreamCmd>() == 40 && align_of::<StreamCmd>() == 8);
     assert!(size_of::<StreamFrame>() == 40 && align_of::<StreamFrame>() == 8);
     assert!(size_of::<StreamOut>() == 72 && align_of::<StreamOut>() == 8);
-    assert!(size_of::<StreamMachine>() == 128 && align_of::<StreamMachine>() == 8);
+    assert!(size_of::<StreamMachine>() == 136 && align_of::<StreamMachine>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]

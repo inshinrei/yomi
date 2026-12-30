@@ -33,12 +33,13 @@ pub enum StreamCmd {
 }
 
 /// Catch-up range or full checkpoint resync. Fenced by `catch_gen`.
+/// `to_seq` of `None` is an open-ended range through the current head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamSync {
     CatchUp {
         stream: StreamKey,
         from_seq: u64,
-        to_seq: u64,
+        to_seq: Option<u64>,
         catch_gen: CancelGen,
     },
     Resync {
@@ -47,7 +48,7 @@ pub enum StreamSync {
     },
 }
 
-/// In-order frame for the caller to apply, then ack.
+/// In-order frame for the caller to apply and commit with its seq.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamFrame {
     pub stream: StreamKey,
@@ -79,7 +80,11 @@ impl StreamOut {
 pub enum StreamError {
     Url,
     Full,
+    Duplicate,
+    Unknown,
 }
 
-/// Hard cap on frames held for one stream while a gap is open.
-pub const GAP_FRAME_CAP: u16 = 256;
+/// Shared pending-gap budget for the whole machine.
+pub const GAP_FRAME_CAP: usize = 256;
+/// Shared pending-gap byte budget for the whole machine.
+pub const GAP_BYTE_CAP: usize = 256 * 1024;

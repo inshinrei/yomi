@@ -3,10 +3,10 @@ use alloc::vec::Vec;
 use compact_str::CompactString;
 use yomi_prim::CancelGen;
 
-use crate::poll_url::poll_url_ok;
+use crate::poll_url::stream_url_ok;
 use crate::stream::{StreamCmd, StreamError, StreamKey, StreamKind, StreamOut};
 use crate::stream_config::StreamConfig;
-use crate::stream_gap::{Catch, Slot, step_backoff};
+use crate::stream_gap::{Budget, FlightKind, Slot, Sync, step_backoff};
 use crate::types::ApiHealth;
 
 #[derive(Clone, Copy)]
@@ -20,11 +20,10 @@ pub(crate) enum Phase {
 /// Pure WebSocket/SSE machine. Time enters as caller arguments.
 ///
 /// Delivery contract: in-order frames leave on [`StreamOut::deliver`]. The
-/// caller applies them, then [`Self::ack_applied`]. A live reconnect keeps the
-/// last delivered seq and catch-up fills frames missed while the socket was
-/// down. After a restart the caller [`Self::restore_applied`] from the last
-/// committed seq. Delivered-but-unacked frames can be handed out again; the
-/// caller treats seq as idempotent. This crate stores no cursor table.
+/// caller commits each delivered frame together with its seq and restores that
+/// seq with [`Self::restore_applied`] after a restart. A live reconnect keeps
+/// the last delivered seq and issues an open-ended catch-up. This crate stores
+/// no cursor table.
 pub struct StreamMachine {
     pub(crate) config: StreamConfig,
     pub(crate) kind: StreamKind,
@@ -38,6 +37,7 @@ pub struct StreamMachine {
     pub(crate) catch: CancelGen,
     backoff_ms: u32,
     pub(crate) slots: Vec<Slot>,
+    pub(crate) budget: Budget,
 }
 
 impl StreamMachine {
@@ -55,6 +55,10 @@ impl StreamMachine {
             catch: CancelGen::default(),
             backoff_ms: 0,
             slots: Vec::new(),
+            budget: Budget {
+                frames: 0,
+                bytes: 0,
+            },
         }
     }
 
@@ -64,12 +68,47 @@ impl StreamMachine {
         now_ms: u64,
         out: &mut StreamOut,
     ) -> Result<(), StreamError> {
-        if !poll_url_ok(url) {
+        if !stream_url_ok(self.kind, url) {
             return Err(StreamError::Url);
+        }
+        if self.url.as_str() == url {
+            return Ok(());
+        }
+        let live = matches!(self.phase, Phase::Connecting { .. } | Phase::Open { .. });
+        if live {
+            self.close_live(out);
         }
         self.url = CompactString::from(url);
         self.drive(now_ms, out);
         Ok(())
+    }
+
+    pub fn add_stream(
+        &mut self,
+        stream: StreamKey,
+        start: Option<u64>,
+        now_ms: u64,
+        out: &mut StreamOut,
+    ) -> Result<(), StreamError> {
+        if self.slots.iter().any(|slot| slot.key == stream) {
+            return Err(StreamError::Duplicate);
+        }
+        if self.slots.len() >= usize::from(self.config.max_streams) {
+            return Err(StreamError::Full);
+        }
+        self.slots.push(Slot::new(stream, start));
+        if matches!(self.phase, Phase::Open { .. }) {
+            let index = self.slots.len() - 1;
+            self.issue_slot(index, now_ms, out);
+        }
+        Ok(())
+    }
+
+    pub fn remove_stream(&mut self, stream: StreamKey) {
+        if let Some(index) = self.slot_index(stream) {
+            self.slots[index].clear_pending(&mut self.budget);
+            self.slots.swap_remove(index);
+        }
     }
 
     pub fn restore_applied(
@@ -79,23 +118,14 @@ impl StreamMachine {
         now_ms: u64,
         out: &mut StreamOut,
     ) -> Result<(), StreamError> {
-        let slot = self.slot_mut(stream)?;
-        slot.restore(seq);
-        self.drive(now_ms, out);
-        Ok(())
-    }
-
-    pub fn ack_applied(&mut self, stream: StreamKey, seq: u64) {
-        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.key == stream) {
-            slot.ack(seq);
+        let Some(index) = self.slot_index(stream) else {
+            return Err(StreamError::Unknown);
+        };
+        self.slots[index].restore(seq, &mut self.budget);
+        if matches!(self.phase, Phase::Open { .. }) {
+            self.issue_slot(index, now_ms, out);
         }
-    }
-
-    pub fn applied_seq(&self, stream: StreamKey) -> Option<u64> {
-        self.slots
-            .iter()
-            .find(|slot| slot.key == stream)
-            .map(|slot| slot.applied)
+        Ok(())
     }
 
     pub fn set_online(&mut self, online: bool, now_ms: u64, out: &mut StreamOut) {
@@ -123,11 +153,15 @@ impl StreamMachine {
         self.blocked()
     }
 
-    /// Drop every stream cursor, buffered frame, and outstanding catch-up.
+    /// Drop every stream cursor, buffered frame, and outstanding sync.
     pub fn reset_session(&mut self, out: &mut StreamOut) {
         self.session_live = false;
         self.close_live(out);
         self.slots.clear();
+        self.budget = Budget {
+            frames: 0,
+            bytes: 0,
+        };
         self.backoff_ms = 0;
         self.phase = Phase::Paused;
     }
@@ -136,11 +170,15 @@ impl StreamMachine {
         if !self.live_gen(cancel_gen) || !matches!(self.phase, Phase::Connecting { .. }) {
             return;
         }
-        self.backoff_ms = 0;
         self.phase = Phase::Open {
             due_ms: now_ms.saturating_add(u64::from(self.open_wait_ms())),
             awaiting_pong: false,
         };
+        for slot in &mut self.slots {
+            if slot.delivered.is_some() && !slot.in_resync() {
+                slot.need_open = true;
+            }
+        }
         self.issue_gaps(now_ms, out);
     }
 
@@ -158,6 +196,7 @@ impl StreamMachine {
     /// SSE keepalive. Any received frame also refreshes idle liveness.
     pub fn on_keepalive(&mut self, cancel_gen: CancelGen, now_ms: u64) {
         if self.live_gen(cancel_gen) && matches!(self.kind, StreamKind::Sse) {
+            self.prove_live();
             self.note_rx(now_ms);
         }
     }
@@ -171,6 +210,7 @@ impl StreamMachine {
             && awaiting_pong
             && matches!(self.kind, StreamKind::WebSocket)
         {
+            self.prove_live();
             self.phase = Phase::Open {
                 due_ms: now_ms.saturating_add(u64::from(self.config.heartbeat_interval_ms)),
                 awaiting_pong: false,
@@ -209,11 +249,11 @@ impl StreamMachine {
             }
             _ => {}
         }
-        self.expire_catch(now_ms);
+        self.expire_sync(now_ms);
         self.drive(now_ms, out);
     }
 
-    /// Connect, heartbeat, idle, backoff, or catch-up deadline. Paused emits none.
+    /// Connect, heartbeat, idle, backoff, or sync deadline. Paused emits none.
     pub fn next_due_ms(&self) -> Option<u64> {
         if self.blocked() {
             return None;
@@ -224,24 +264,16 @@ impl StreamMachine {
             Phase::Backoff { due_ms } => Some(due_ms),
             Phase::Paused => None,
         };
-        let catch = self.slots.iter().filter_map(|slot| match slot.catch {
-            Catch::Flight { deadline_ms, .. } => Some(deadline_ms),
-            Catch::Wait { due_ms, .. } => Some(due_ms),
-            Catch::Idle => None,
+        let sync = self.slots.iter().filter_map(|slot| match slot.sync {
+            Sync::Flight { deadline_ms, .. } => Some(deadline_ms),
+            Sync::Wait { due_ms, .. } => Some(due_ms),
+            Sync::Idle => None,
         });
-        conn.into_iter().chain(catch).min()
+        conn.into_iter().chain(sync).min()
     }
 
-    pub(crate) fn slot_mut(&mut self, key: StreamKey) -> Result<&mut Slot, StreamError> {
-        if let Some(index) = self.slots.iter().position(|slot| slot.key == key) {
-            return Ok(&mut self.slots[index]);
-        }
-        if self.slots.len() >= usize::from(self.config.max_streams) {
-            return Err(StreamError::Full);
-        }
-        self.slots.push(Slot::new(key));
-        let last = self.slots.len() - 1;
-        Ok(&mut self.slots[last])
+    pub(crate) fn slot_index(&self, key: StreamKey) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.key == key)
     }
 
     pub(crate) fn blocked(&self) -> bool {
@@ -250,6 +282,10 @@ impl StreamMachine {
 
     pub(crate) fn live_gen(&self, cancel_gen: CancelGen) -> bool {
         cancel_gen.is_current(self.cancel)
+    }
+
+    pub(crate) fn prove_live(&mut self) {
+        self.backoff_ms = 0;
     }
 
     fn open_wait_ms(&self) -> u32 {
@@ -313,7 +349,9 @@ impl StreamMachine {
     fn drop_conn(&mut self) {
         self.cancel.next();
         for slot in &mut self.slots {
-            slot.catch = Catch::Idle;
+            if let Sync::Flight { kind, .. } | Sync::Wait { kind, .. } = slot.sync {
+                slot.sync = Sync::Wait { due_ms: 0, kind };
+            }
         }
     }
 
@@ -325,6 +363,20 @@ impl StreamMachine {
         );
         self.phase = Phase::Backoff {
             due_ms: now_ms.saturating_add(u64::from(self.backoff_ms)),
+        };
+    }
+}
+
+impl StreamMachine {
+    pub(crate) fn park_sync(&mut self, index: usize, now_ms: u64, kind: FlightKind) {
+        self.slots[index].sync_backoff_ms = step_backoff(
+            self.slots[index].sync_backoff_ms,
+            self.config.backoff_base_ms,
+            self.config.backoff_max_ms,
+        );
+        self.slots[index].sync = Sync::Wait {
+            due_ms: now_ms.saturating_add(u64::from(self.slots[index].sync_backoff_ms)),
+            kind,
         };
     }
 }

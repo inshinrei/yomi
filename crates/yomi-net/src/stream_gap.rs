@@ -2,30 +2,36 @@ use alloc::vec::Vec;
 
 use yomi_prim::CancelGen;
 
-use crate::stream::{StreamFrame, StreamKey};
-use crate::stream_config::StreamConfig;
+use crate::stream::{GAP_BYTE_CAP, GAP_FRAME_CAP, StreamFrame, StreamKey};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Catch {
+pub(crate) enum Sync {
     Idle,
     Flight {
         catch_gen: CancelGen,
         deadline_ms: u64,
+        kind: FlightKind,
     },
     Wait {
         due_ms: u64,
+        kind: FlightKind,
     },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FlightKind {
+    CatchUp { open: bool },
+    Resync,
 }
 
 pub(crate) struct Slot {
     pub key: StreamKey,
-    pub applied: u64,
     pub delivered: Option<u64>,
     pub pending: Vec<StreamFrame>,
     pub pending_bytes: usize,
-    pub catch: Catch,
-    pub catch_backoff_ms: u32,
-    pub resync: Option<CancelGen>,
+    pub sync: Sync,
+    pub sync_backoff_ms: u32,
+    pub need_open: bool,
 }
 
 pub(crate) enum Ingest {
@@ -33,47 +39,50 @@ pub(crate) enum Ingest {
     Overflow,
 }
 
+pub(crate) struct Budget {
+    pub frames: usize,
+    pub bytes: usize,
+}
+
 impl Slot {
-    pub fn new(key: StreamKey) -> Self {
+    pub fn new(key: StreamKey, start: Option<u64>) -> Self {
         Self {
             key,
-            applied: 0,
-            delivered: None,
+            delivered: start,
             pending: Vec::new(),
             pending_bytes: 0,
-            catch: Catch::Idle,
-            catch_backoff_ms: 0,
-            resync: None,
+            sync: Sync::Idle,
+            sync_backoff_ms: 0,
+            need_open: start.is_some(),
         }
     }
 
-    pub fn restore(&mut self, seq: u64) {
-        self.applied = seq;
+    pub fn restore(&mut self, seq: u64, budget: &mut Budget) {
         self.delivered = Some(seq);
-        self.clear_pending();
-        self.catch = Catch::Idle;
-        self.resync = None;
-        self.catch_backoff_ms = 0;
+        self.clear_pending(budget);
+        self.sync = Sync::Idle;
+        self.sync_backoff_ms = 0;
+        self.need_open = true;
     }
 
-    pub fn ack(&mut self, seq: u64) {
-        let Some(delivered) = self.delivered else {
-            return;
-        };
-        if seq > self.applied && seq <= delivered {
-            self.applied = seq;
+    pub fn ingest_live(
+        &mut self,
+        frame: StreamFrame,
+        budget: &mut Budget,
+        deliver: &mut Vec<StreamFrame>,
+    ) -> Ingest {
+        if self.holds_live() {
+            return self.hold(frame, budget);
         }
+        self.ingest(frame, budget, deliver)
     }
 
     pub fn ingest(
         &mut self,
         frame: StreamFrame,
-        config: StreamConfig,
+        budget: &mut Budget,
         deliver: &mut Vec<StreamFrame>,
     ) -> Ingest {
-        if self.resync.is_some() {
-            return Ingest::Held;
-        }
         if self.delivered == Some(u64::MAX) {
             return if frame.seq == u64::MAX {
                 Ingest::Held
@@ -88,21 +97,21 @@ impl Slot {
             None => {
                 self.delivered = Some(frame.seq);
                 deliver.push(frame);
-                self.drain(deliver);
+                self.drain(budget, deliver);
                 Ingest::Held
             }
             Some(next) if frame.seq == next => {
                 self.delivered = Some(frame.seq);
                 deliver.push(frame);
-                self.drain(deliver);
+                self.drain(budget, deliver);
                 Ingest::Held
             }
-            Some(_) => self.hold(frame, config),
+            Some(_) => self.hold(frame, budget),
         }
     }
 
     pub fn gap_range(&self) -> Option<(u64, u64)> {
-        if self.resync.is_some() || self.pending.is_empty() {
+        if self.pending.is_empty() {
             return None;
         }
         let next = self.next_seq()?;
@@ -113,18 +122,55 @@ impl Slot {
         Some((next, first - 1))
     }
 
-    pub fn clear_pending(&mut self) {
+    pub fn open_from(&self) -> Option<u64> {
+        self.next_seq()
+    }
+
+    pub fn finish_resync(
+        &mut self,
+        checkpoint: u64,
+        budget: &mut Budget,
+        deliver: &mut Vec<StreamFrame>,
+    ) {
+        self.delivered = Some(checkpoint);
+        self.drop_through(checkpoint, budget);
+        self.sync = Sync::Idle;
+        self.sync_backoff_ms = 0;
+        self.need_open = false;
+        self.drain(budget, deliver);
+    }
+
+    pub fn clear_pending(&mut self, budget: &mut Budget) {
+        budget.frames = budget.frames.saturating_sub(self.pending.len());
+        budget.bytes = budget.bytes.saturating_sub(self.pending_bytes);
         self.pending.clear();
         self.pending_bytes = 0;
     }
 
-    pub fn finish_resync(&mut self, checkpoint: u64) {
-        self.applied = checkpoint;
-        self.delivered = Some(checkpoint);
-        self.clear_pending();
-        self.catch = Catch::Idle;
-        self.resync = None;
-        self.catch_backoff_ms = 0;
+    pub fn holds_live(&self) -> bool {
+        matches!(
+            self.sync,
+            Sync::Flight {
+                kind: FlightKind::CatchUp { open: true } | FlightKind::Resync,
+                ..
+            } | Sync::Wait {
+                kind: FlightKind::CatchUp { open: true } | FlightKind::Resync,
+                ..
+            }
+        )
+    }
+
+    pub fn in_resync(&self) -> bool {
+        matches!(
+            self.sync,
+            Sync::Flight {
+                kind: FlightKind::Resync,
+                ..
+            } | Sync::Wait {
+                kind: FlightKind::Resync,
+                ..
+            }
+        )
     }
 
     fn next_seq(&self) -> Option<u64> {
@@ -138,19 +184,24 @@ impl Slot {
         self.delivered.is_some_and(|delivered| seq <= delivered)
     }
 
-    fn hold(&mut self, frame: StreamFrame, config: StreamConfig) -> Ingest {
+    fn hold(&mut self, frame: StreamFrame, budget: &mut Budget) -> Ingest {
+        if self.is_stale(frame.seq) || self.pending.iter().any(|held| held.seq == frame.seq) {
+            return Ingest::Held;
+        }
         let bytes = frame.bytes.len();
-        let frames = self.pending.len().saturating_add(1);
-        let total = self.pending_bytes.saturating_add(bytes);
-        if frames > usize::from(config.gap_frames) || total > config.gap_bytes as usize {
+        if budget.frames.saturating_add(1) > GAP_FRAME_CAP
+            || budget.bytes.saturating_add(bytes) > GAP_BYTE_CAP
+        {
             return Ingest::Overflow;
         }
-        self.pending_bytes = total;
+        budget.frames += 1;
+        budget.bytes += bytes;
+        self.pending_bytes += bytes;
         self.pending.push(frame);
         Ingest::Held
     }
 
-    fn drain(&mut self, deliver: &mut Vec<StreamFrame>) {
+    pub fn drain(&mut self, budget: &mut Budget, deliver: &mut Vec<StreamFrame>) {
         loop {
             let Some(next) = self.next_seq() else {
                 return;
@@ -159,9 +210,25 @@ impl Slot {
                 return;
             };
             let frame = self.pending.swap_remove(index);
+            budget.frames = budget.frames.saturating_sub(1);
+            budget.bytes = budget.bytes.saturating_sub(frame.bytes.len());
             self.pending_bytes = self.pending_bytes.saturating_sub(frame.bytes.len());
             self.delivered = Some(frame.seq);
             deliver.push(frame);
+        }
+    }
+
+    fn drop_through(&mut self, checkpoint: u64, budget: &mut Budget) {
+        let mut index = 0;
+        while index < self.pending.len() {
+            if self.pending[index].seq <= checkpoint {
+                let frame = self.pending.swap_remove(index);
+                budget.frames = budget.frames.saturating_sub(1);
+                budget.bytes = budget.bytes.saturating_sub(frame.bytes.len());
+                self.pending_bytes = self.pending_bytes.saturating_sub(frame.bytes.len());
+            } else {
+                index += 1;
+            }
         }
     }
 }

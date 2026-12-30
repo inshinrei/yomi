@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use yomi_prim::CancelGen;
 
 use crate::stream::{StreamFrame, StreamKey, StreamOut, StreamSync};
-use crate::stream_gap::{Catch, Ingest, step_backoff};
+use crate::stream_gap::{FlightKind, Ingest, Sync, step_backoff};
 use crate::stream_machine::{Phase, StreamMachine};
 
 impl StreamMachine {
@@ -19,48 +19,82 @@ impl StreamMachine {
         if !self.live_gen(cancel_gen) || !matches!(self.phase, Phase::Open { .. }) {
             return;
         }
+        let Some(index) = self.slot_index(stream) else {
+            return;
+        };
+        self.prove_live();
         self.note_rx(now_ms);
-        self.take_frame(stream, seq, bytes, now_ms, out);
+        match self.slots[index].ingest_live(
+            StreamFrame { stream, seq, bytes },
+            &mut self.budget,
+            &mut out.deliver,
+        ) {
+            Ingest::Held => {}
+            Ingest::Overflow => self.on_overflow(index, now_ms, out),
+        }
+        self.issue_slot(index, now_ms, out);
     }
 
     pub fn on_catch_up(
         &mut self,
         catch_gen: CancelGen,
         stream: StreamKey,
-        frames: Vec<StreamFrame>,
+        mut frames: Vec<(u64, Vec<u8>)>,
         now_ms: u64,
         out: &mut StreamOut,
     ) {
-        let Some(index) = self.slots.iter().position(|slot| slot.key == stream) else {
+        let Some(index) = self.slot_index(stream) else {
             return;
         };
-        if !matches!(
-            self.slots[index].catch,
-            Catch::Flight { catch_gen: live, .. } if catch_gen.is_current(live)
-        ) {
+        let Sync::Flight {
+            catch_gen: live,
+            kind: FlightKind::CatchUp { open },
+            ..
+        } = self.slots[index].sync
+        else {
+            return;
+        };
+        if !catch_gen.is_current(live) {
             return;
         }
-        self.slots[index].catch = Catch::Idle;
+        self.slots[index].sync = Sync::Idle;
         if frames.is_empty() {
-            self.fail_catch(index, now_ms);
+            if open {
+                self.slots[index].sync_backoff_ms = 0;
+                self.slots[index].need_open = false;
+                self.slots[index].drain(&mut self.budget, &mut out.deliver);
+                self.issue_slot(index, now_ms, out);
+            } else {
+                self.park_sync(index, now_ms, FlightKind::CatchUp { open: false });
+            }
             return;
         }
+        frames.sort_by_key(|(seq, _)| *seq);
         let before = self.slots[index].delivered;
-        for frame in frames {
-            if frame.stream != stream {
-                continue;
-            }
-            self.ingest_at(index, frame, out);
-            if self.slots[index].resync.is_some() {
-                return;
+        for (seq, bytes) in frames {
+            match self.slots[index].ingest(
+                StreamFrame { stream, seq, bytes },
+                &mut self.budget,
+                &mut out.deliver,
+            ) {
+                Ingest::Held => {}
+                Ingest::Overflow => {
+                    self.on_overflow(index, now_ms, out);
+                    return;
+                }
             }
         }
-        if self.slots[index].delivered == before && self.slots[index].gap_range().is_some() {
-            self.fail_catch(index, now_ms);
+        self.slots[index].drain(&mut self.budget, &mut out.deliver);
+        if open {
+            self.slots[index].need_open = false;
+        }
+        if !open && self.slots[index].delivered == before && self.slots[index].gap_range().is_some()
+        {
+            self.park_sync(index, now_ms, FlightKind::CatchUp { open: false });
             return;
         }
-        self.slots[index].catch_backoff_ms = 0;
-        self.issue_slot_gap(index, now_ms, out);
+        self.slots[index].sync_backoff_ms = 0;
+        self.issue_slot(index, now_ms, out);
     }
 
     pub fn on_catch_up_failed(
@@ -70,17 +104,7 @@ impl StreamMachine {
         now_ms: u64,
         out: &mut StreamOut,
     ) {
-        let Some(index) = self.slots.iter().position(|slot| slot.key == stream) else {
-            return;
-        };
-        if !matches!(
-            self.slots[index].catch,
-            Catch::Flight { catch_gen: live, .. } if catch_gen.is_current(live)
-        ) {
-            return;
-        }
-        self.fail_catch(index, now_ms);
-        self.drive(now_ms, out);
+        self.fail_flight(catch_gen, stream, now_ms, out, false);
     }
 
     pub fn on_resync(
@@ -91,28 +115,51 @@ impl StreamMachine {
         now_ms: u64,
         out: &mut StreamOut,
     ) {
-        let Some(slot) = self.slots.iter_mut().find(|slot| slot.key == stream) else {
-            return;
-        };
-        if !slot.resync.is_some_and(|live| catch_gen.is_current(live)) {
+        if self.blocked() || !matches!(self.phase, Phase::Open { .. }) {
             return;
         }
-        slot.finish_resync(checkpoint);
-        self.drive(now_ms, out);
+        let Some(index) = self.slot_index(stream) else {
+            return;
+        };
+        if !matches!(
+            self.slots[index].sync,
+            Sync::Flight {
+                catch_gen: live,
+                kind: FlightKind::Resync,
+                ..
+            } if catch_gen.is_current(live)
+        ) {
+            return;
+        }
+        self.slots[index].finish_resync(checkpoint, &mut self.budget, &mut out.deliver);
+        self.issue_slot(index, now_ms, out);
     }
 
-    pub(crate) fn expire_catch(&mut self, now_ms: u64) {
+    pub fn on_resync_failed(
+        &mut self,
+        catch_gen: CancelGen,
+        stream: StreamKey,
+        now_ms: u64,
+        out: &mut StreamOut,
+    ) {
+        self.fail_flight(catch_gen, stream, now_ms, out, true);
+    }
+
+    pub(crate) fn expire_sync(&mut self, now_ms: u64) {
         for slot in &mut self.slots {
-            if let Catch::Flight { deadline_ms, .. } = slot.catch
+            if let Sync::Flight {
+                deadline_ms, kind, ..
+            } = slot.sync
                 && deadline_ms <= now_ms
             {
-                slot.catch_backoff_ms = step_backoff(
-                    slot.catch_backoff_ms,
-                    self.config.catch_backoff_base_ms,
-                    self.config.catch_backoff_max_ms,
+                slot.sync_backoff_ms = step_backoff(
+                    slot.sync_backoff_ms,
+                    self.config.backoff_base_ms,
+                    self.config.backoff_max_ms,
                 );
-                slot.catch = Catch::Wait {
-                    due_ms: now_ms.saturating_add(u64::from(slot.catch_backoff_ms)),
+                slot.sync = Sync::Wait {
+                    due_ms: now_ms.saturating_add(u64::from(slot.sync_backoff_ms)),
+                    kind,
                 };
             }
         }
@@ -120,88 +167,128 @@ impl StreamMachine {
 
     pub(crate) fn issue_gaps(&mut self, now_ms: u64, out: &mut StreamOut) {
         for index in 0..self.slots.len() {
-            self.issue_slot_gap(index, now_ms, out);
+            self.issue_slot(index, now_ms, out);
         }
     }
 
-    fn take_frame(
+    pub(crate) fn issue_slot(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
+        if self.blocked() || !matches!(self.phase, Phase::Open { .. }) {
+            return;
+        }
+        match self.slots[index].sync {
+            Sync::Flight { .. } => return,
+            Sync::Wait { due_ms, .. } if due_ms > now_ms => return,
+            Sync::Wait { kind, .. } => {
+                self.start_flight(index, now_ms, out, kind);
+                return;
+            }
+            Sync::Idle => {}
+        }
+        if self.slots[index].in_resync() {
+            return;
+        }
+        if let Some((from_seq, to_seq)) = self.slots[index].gap_range() {
+            self.start_catch_up(index, now_ms, out, from_seq, Some(to_seq), false);
+            return;
+        }
+        if self.slots[index].need_open
+            && let Some(from_seq) = self.slots[index].open_from()
+        {
+            self.start_catch_up(index, now_ms, out, from_seq, None, true);
+        }
+    }
+
+    fn start_flight(&mut self, index: usize, now_ms: u64, out: &mut StreamOut, kind: FlightKind) {
+        match kind {
+            FlightKind::Resync => self.start_resync(index, now_ms, out),
+            FlightKind::CatchUp { open: true } => {
+                if let Some(from_seq) = self.slots[index].open_from() {
+                    self.start_catch_up(index, now_ms, out, from_seq, None, true);
+                } else {
+                    self.slots[index].sync = Sync::Idle;
+                }
+            }
+            FlightKind::CatchUp { open: false } => {
+                if let Some((from_seq, to_seq)) = self.slots[index].gap_range() {
+                    self.start_catch_up(index, now_ms, out, from_seq, Some(to_seq), false);
+                } else {
+                    self.slots[index].sync = Sync::Idle;
+                    self.issue_slot(index, now_ms, out);
+                }
+            }
+        }
+    }
+
+    fn start_catch_up(
         &mut self,
-        stream: StreamKey,
-        seq: u64,
-        bytes: Vec<u8>,
+        index: usize,
         now_ms: u64,
         out: &mut StreamOut,
+        from_seq: u64,
+        to_seq: Option<u64>,
+        open: bool,
     ) {
-        if self.slot_mut(stream).is_err() {
-            return;
-        }
-        let Some(index) = self.slots.iter().position(|slot| slot.key == stream) else {
-            return;
-        };
-        self.ingest_at(index, StreamFrame { stream, seq, bytes }, out);
-        self.issue_slot_gap(index, now_ms, out);
-    }
-
-    fn ingest_at(&mut self, index: usize, frame: StreamFrame, out: &mut StreamOut) {
-        match self.slots[index].ingest(frame, self.config, &mut out.deliver) {
-            Ingest::Held => {}
-            Ingest::Overflow => self.begin_resync(index, out),
-        }
-    }
-
-    fn begin_resync(&mut self, index: usize, out: &mut StreamOut) {
-        self.slots[index].clear_pending();
-        self.slots[index].catch = Catch::Idle;
         let catch_gen = self.catch.next();
-        self.slots[index].resync = Some(catch_gen);
+        self.slots[index].sync = Sync::Flight {
+            catch_gen,
+            deadline_ms: now_ms.saturating_add(u64::from(self.config.sync_timeout_ms)),
+            kind: FlightKind::CatchUp { open },
+        };
+        out.sync.push(StreamSync::CatchUp {
+            stream: self.slots[index].key,
+            from_seq,
+            to_seq,
+            catch_gen,
+        });
+    }
+
+    fn start_resync(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
+        let catch_gen = self.catch.next();
+        self.slots[index].sync = Sync::Flight {
+            catch_gen,
+            deadline_ms: now_ms.saturating_add(u64::from(self.config.sync_timeout_ms)),
+            kind: FlightKind::Resync,
+        };
         out.sync.push(StreamSync::Resync {
             stream: self.slots[index].key,
             catch_gen,
         });
     }
 
-    fn fail_catch(&mut self, index: usize, now_ms: u64) {
-        if self.slots[index].gap_range().is_none() {
-            self.slots[index].catch = Catch::Idle;
+    fn on_overflow(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
+        if self.slots[index].in_resync() {
             return;
         }
-        self.slots[index].catch_backoff_ms = step_backoff(
-            self.slots[index].catch_backoff_ms,
-            self.config.catch_backoff_base_ms,
-            self.config.catch_backoff_max_ms,
-        );
-        self.slots[index].catch = Catch::Wait {
-            due_ms: now_ms.saturating_add(u64::from(self.slots[index].catch_backoff_ms)),
-        };
+        self.slots[index].clear_pending(&mut self.budget);
+        self.start_resync(index, now_ms, out);
     }
 
-    fn issue_slot_gap(&mut self, index: usize, now_ms: u64, out: &mut StreamOut) {
-        if self.blocked() || !matches!(self.phase, Phase::Open { .. }) {
-            return;
-        }
-        if self.slots[index].resync.is_some() {
-            return;
-        }
-        let Some((from_seq, to_seq)) = self.slots[index].gap_range() else {
-            self.slots[index].catch = Catch::Idle;
+    fn fail_flight(
+        &mut self,
+        catch_gen: CancelGen,
+        stream: StreamKey,
+        now_ms: u64,
+        out: &mut StreamOut,
+        resync: bool,
+    ) {
+        let Some(index) = self.slot_index(stream) else {
             return;
         };
-        match self.slots[index].catch {
-            Catch::Flight { .. } => {}
-            Catch::Wait { due_ms } if due_ms > now_ms => {}
-            Catch::Idle | Catch::Wait { .. } => {
-                let catch_gen = self.catch.next();
-                self.slots[index].catch = Catch::Flight {
-                    catch_gen,
-                    deadline_ms: now_ms.saturating_add(u64::from(self.config.catch_timeout_ms)),
-                };
-                out.sync.push(StreamSync::CatchUp {
-                    stream: self.slots[index].key,
-                    from_seq,
-                    to_seq,
-                    catch_gen,
-                });
-            }
+        let Sync::Flight {
+            catch_gen: live,
+            kind,
+            ..
+        } = self.slots[index].sync
+        else {
+            return;
+        };
+        if !catch_gen.is_current(live) {
+            return;
         }
+        if resync != matches!(kind, FlightKind::Resync) {
+            return;
+        }
+        self.park_sync(index, now_ms, kind);
+        self.issue_slot(index, now_ms, out);
     }
 }
