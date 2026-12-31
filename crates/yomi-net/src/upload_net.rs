@@ -1,8 +1,27 @@
 use compact_str::CompactString;
-
-use crate::upload_queue::{Live, Step};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_storage::UploadRow;
+
+use crate::types::UploadAck;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Create,
+    Query,
+    Chunk,
+}
+
+pub(crate) struct Live {
+    pub(crate) upload_id: u64,
+    pub(crate) parent: EntityKey,
+    pub(crate) step: Step,
+    pub(crate) cancel: bool,
+    pub(crate) req_id: Option<u64>,
+    pub(crate) ack: Option<UploadAck>,
+    pub(crate) stall: u8,
+    pub(crate) due_ms: u64,
+    pub(crate) url: CompactString,
+}
 
 pub(crate) fn target_ready(url: &str, machine: &crate::machine::NetMachine) -> bool {
     match crate::upload_url::upload_target(url, machine.api_base()) {

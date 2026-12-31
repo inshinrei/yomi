@@ -1,45 +1,24 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use compact_str::CompactString;
-use yomi_id::EntityKey;
 use yomi_storage::{StorageError, StorageTx, StoreRead, UPLOAD_JOB_CAP, UploadInsert};
 
 use crate::machine::NetMachine;
 use crate::retry::retry_delay_ms;
-use crate::types::{FinishKind, HostOutcome, NetFinish, NetOut, UploadAck};
+use crate::types::{FinishKind, HostOutcome, NetFinish, NetOut};
 use crate::upload::{
     NO_PROGRESS_LIMIT, UPLOAD_REQ_BASE, UploadConfig, UploadEnd, UploadError, UploadFinish,
     UploadSpec,
 };
 use crate::upload_http::{chunk_call, create_call, query_call};
-use crate::upload_net::{live_from_row, target_ready};
+use crate::upload_net::{Live, Step, live_from_row, target_ready};
 use crate::upload_url::{resolve_location, upload_target};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
-    Create,
-    Query,
-    Chunk,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ack {
     Create,
     Progress,
     Conflict,
-}
-
-pub(crate) struct Live {
-    pub(crate) upload_id: u64,
-    pub(crate) parent: EntityKey,
-    pub(crate) step: Step,
-    pub(crate) cancel: bool,
-    pub(crate) req_id: Option<u64>,
-    pub(crate) ack: Option<UploadAck>,
-    pub(crate) stall: u8,
-    pub(crate) due_ms: u64,
-    pub(crate) url: CompactString,
 }
 
 /// Resumable chunked upload queue. Chunks carry `BlobSlice` only.
@@ -123,8 +102,7 @@ impl UploadQueue {
         now_ms: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
-        self.settle(tx, machine, now_ms, out)?;
-        self.reconcile(tx, machine, now_ms)?;
+        self.prelude(tx, machine, now_ms, out)?;
         let mut index = 0;
         while index < self.live.len() {
             if self.live[index].req_id.is_some()
@@ -139,7 +117,7 @@ impl UploadQueue {
                 index += 1;
             }
         }
-        self.settle(tx, machine, now_ms, out)
+        self.prelude(tx, machine, now_ms, out)
     }
 
     pub fn on_outcome(
@@ -151,10 +129,10 @@ impl UploadQueue {
         jitter_u64: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
-        self.reconcile(tx, machine, now_ms)?;
+        self.prelude(tx, machine, now_ms, out)?;
         self.note_ack(machine, &outcome);
         machine.on_outcome(outcome, now_ms, jitter_u64, out);
-        self.settle(tx, machine, now_ms, out)
+        self.prelude(tx, machine, now_ms, out)
     }
 
     pub fn tick(
@@ -165,8 +143,8 @@ impl UploadQueue {
         jitter_u64: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
+        self.prelude(tx, machine, now_ms, out)?;
         machine.tick(now_ms, jitter_u64, out);
-        self.settle(tx, machine, now_ms, out)?;
         self.drive(tx, machine, now_ms, out)
     }
 
@@ -178,7 +156,7 @@ impl UploadQueue {
         now_ms: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
-        self.reconcile(tx, machine, now_ms)?;
+        self.prelude(tx, machine, now_ms, out)?;
         let Some(index) = self
             .live
             .iter()
@@ -190,7 +168,7 @@ impl UploadQueue {
         match self.live[index].req_id {
             Some(req_id) if machine.tracks(req_id) => {
                 machine.cancel(req_id, out);
-                self.settle(tx, machine, now_ms, out)
+                self.prelude(tx, machine, now_ms, out)
             }
             _ => self.terminal(tx, index, UploadEnd::Cancelled),
         }
@@ -216,6 +194,17 @@ impl UploadQueue {
                 .then_some(live.due_ms)
             })
             .min()
+    }
+
+    fn prelude(
+        &mut self,
+        tx: &mut dyn StorageTx,
+        machine: &NetMachine,
+        now_ms: u64,
+        out: &NetOut,
+    ) -> Result<(), UploadError> {
+        self.settle(tx, machine, now_ms, out)?;
+        self.reconcile(tx, machine, now_ms)
     }
 
     fn reconcile(
@@ -260,7 +249,7 @@ impl UploadQueue {
         live.ack = outcome.upload.clone();
     }
 
-    pub(crate) fn settle(
+    fn settle(
         &mut self,
         tx: &mut dyn StorageTx,
         machine: &NetMachine,
