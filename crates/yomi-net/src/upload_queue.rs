@@ -1,41 +1,49 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use yomi_id::{EntityKey, EntityKind};
-use yomi_prim::CancelGen;
-use yomi_storage::{StorageError, StorageTx, StoreRead, UploadInsert, UploadRow};
+use yomi_id::EntityKey;
+use yomi_storage::{StorageError, StorageTx, StoreRead, UPLOAD_JOB_CAP, UploadInsert};
 
 use crate::machine::NetMachine;
 use crate::retry::retry_delay_ms;
-use crate::types::{FinishKind, HostOutcome, NetFinish, NetOut, UploadAck};
+use crate::types::{FinishKind, HostOutcome, NetFinish, NetOut, Target, UploadAck};
 use crate::upload::{
     NO_PROGRESS_LIMIT, UPLOAD_REQ_BASE, UploadConfig, UploadEnd, UploadError, UploadFinish,
     UploadSpec,
 };
 use crate::upload_http::{chunk_call, create_call, query_call};
+use crate::upload_net::live_from_row;
 use crate::upload_url::{resolve_location, upload_target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
     Create,
     Query,
     Chunk,
 }
 
-struct Live {
-    upload_id: u64,
-    parent: EntityKey,
-    step: Step,
-    inflight: bool,
-    cancel: bool,
-    req_id: Option<u64>,
-    cancel_gen: Option<CancelGen>,
-    ack: Option<UploadAck>,
-    stall: u8,
-    due_ms: u64,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ack {
+    Create,
+    Progress,
+    Conflict,
+}
+
+pub(crate) struct Live {
+    pub(crate) upload_id: u64,
+    pub(crate) parent: EntityKey,
+    pub(crate) step: Step,
+    pub(crate) cancel: bool,
+    pub(crate) req_id: Option<u64>,
+    pub(crate) ack: Option<UploadAck>,
+    pub(crate) stall: u8,
+    pub(crate) due_ms: u64,
 }
 
 /// Resumable chunked upload queue. Chunks carry `BlobSlice` only.
+///
+/// Terminal finishes wait in a buffer of [`UPLOAD_JOB_CAP`]. If the caller has
+/// not drained it, the oldest finish is dropped and the newest is kept.
 pub struct UploadQueue {
     config: UploadConfig,
     live: Vec<Live>,
@@ -48,7 +56,7 @@ impl UploadQueue {
         Self {
             config: config.clamped(),
             live: Vec::new(),
-            done: VecDeque::new(),
+            done: VecDeque::with_capacity(UPLOAD_JOB_CAP),
             next_req: UPLOAD_REQ_BASE,
         }
     }
@@ -70,8 +78,12 @@ impl UploadQueue {
         if self.live.len() >= usize::from(self.config.job_cap) {
             return Err(UploadError::Full);
         }
-        if yomi_storage::url_ok(spec.create_url.as_str()).is_err() {
-            return Err(UploadError::Url);
+        if spec.total_bytes == 0 || yomi_storage::url_ok(spec.create_url.as_str()).is_err() {
+            return Err(if spec.total_bytes == 0 {
+                UploadError::Storage
+            } else {
+                UploadError::Url
+            });
         }
         let chunk = if spec.chunk_bytes == 0 {
             self.config.chunk_bytes
@@ -93,10 +105,8 @@ impl UploadQueue {
             upload_id,
             parent: spec.parent,
             step: Step::Create,
-            inflight: false,
             cancel: false,
             req_id: None,
-            cancel_gen: None,
             ack: None,
             stall: 0,
             due_ms: now_ms,
@@ -111,14 +121,12 @@ impl UploadQueue {
         now_ms: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
-        if !machine.online() {
-            return Ok(());
-        }
         let mut index = 0;
         while index < self.live.len() {
-            if self.live[index].inflight
+            if self.live[index].req_id.is_some()
                 || self.live[index].cancel
                 || self.live[index].due_ms > now_ms
+                || !self.can_send(tx, machine, index)?
             {
                 index += 1;
                 continue;
@@ -139,7 +147,7 @@ impl UploadQueue {
         jitter_u64: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
-        self.note_ack(&outcome);
+        self.note_ack(machine, &outcome);
         machine.on_outcome(outcome, now_ms, jitter_u64, out);
         self.settle(tx, machine, now_ms, out)
     }
@@ -173,10 +181,8 @@ impl UploadQueue {
             return Ok(());
         };
         self.live[index].cancel = true;
-        if self.live[index].inflight {
-            if let Some(req_id) = self.live[index].req_id {
-                machine.cancel(req_id, out);
-            }
+        if let Some(req_id) = self.live[index].req_id {
+            machine.cancel(req_id, out);
             return self.settle(tx, machine, now_ms, out);
         }
         self.terminal(tx, index, UploadEnd::Cancelled)
@@ -186,19 +192,45 @@ impl UploadQueue {
         self.done.pop_front()
     }
 
-    /// Actionable upload deadline. Offline queues wait for connectivity.
+    /// Actionable upload deadline. A gated machine waits for the next release.
     pub fn next_due_ms(&self, machine: &NetMachine, _now_ms: u64) -> Option<u64> {
-        if !machine.online() {
+        if !machine.can_send_anonymous() && !machine.can_send_session() {
             return None;
         }
         self.live
             .iter()
-            .filter(|live| !live.inflight && !live.cancel)
+            .filter(|live| live.req_id.is_none() && !live.cancel)
             .map(|live| live.due_ms)
             .min()
     }
 
-    fn note_ack(&mut self, outcome: &HostOutcome) {
+    fn can_send(
+        &self,
+        tx: &mut dyn StorageTx,
+        machine: &NetMachine,
+        index: usize,
+    ) -> Result<bool, UploadError> {
+        let Some(row) = tx
+            .upload_row(self.live[index].upload_id)
+            .map_err(|_| UploadError::Storage)?
+        else {
+            return Ok(true);
+        };
+        let url = match (self.live[index].step, row.upload_url.as_deref()) {
+            (Step::Create, _) | (_, None) => row.create_url.as_str(),
+            (_, Some(url)) => url,
+        };
+        Ok(match upload_target(url, machine.api_base()) {
+            Ok(Target::Anonymous(_)) => machine.can_send_anonymous(),
+            Ok(Target::Session(_)) => machine.can_send_session(),
+            Err(()) => true,
+        })
+    }
+
+    fn note_ack(&mut self, machine: &NetMachine, outcome: &HostOutcome) {
+        if !machine.accepts_outcome(outcome.req_id, outcome.cancel_gen) {
+            return;
+        }
         let Some(live) = self
             .live
             .iter_mut()
@@ -206,32 +238,16 @@ impl UploadQueue {
         else {
             return;
         };
-        let Some(cancel_gen) = live.cancel_gen else {
-            return;
-        };
-        if !outcome.cancel_gen.is_current(cancel_gen) {
-            return;
-        }
         live.ack = outcome.upload.clone();
     }
 
-    fn settle(
+    pub(crate) fn settle(
         &mut self,
         tx: &mut dyn StorageTx,
         machine: &NetMachine,
         now_ms: u64,
         out: &NetOut,
     ) -> Result<(), UploadError> {
-        for send in &out.send {
-            if let Some(live) = self
-                .live
-                .iter_mut()
-                .find(|live| live.req_id == Some(send.req_id))
-            {
-                live.cancel_gen = Some(send.cancel_gen);
-                live.inflight = true;
-            }
-        }
         for finish in &out.finish {
             self.on_finish(tx, machine, now_ms, finish)?;
         }
@@ -253,8 +269,13 @@ impl UploadQueue {
             self.terminal(tx, index, UploadEnd::Failed)?;
             return Ok(false);
         };
-        if row.acked_offset >= row.total_bytes {
-            self.terminal(tx, index, UploadEnd::Complete)?;
+        if row.total_bytes == 0 || row.acked_offset >= row.total_bytes {
+            let end = if row.total_bytes == 0 {
+                UploadEnd::Failed
+            } else {
+                UploadEnd::Complete
+            };
+            self.terminal(tx, index, end)?;
             return Ok(false);
         }
         let req_id = self.fresh_req();
@@ -271,11 +292,12 @@ impl UploadQueue {
             (Step::Query, Some(_)) => query_call(req_id, target),
             (Step::Chunk, Some(_)) => chunk_call(&row, req_id, target),
         };
-        self.live[index].req_id = Some(req_id);
         match machine.submit_upload(call, now_ms, out) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.live[index].req_id = Some(req_id);
+                Ok(true)
+            }
             Err(crate::NetError::Full) => {
-                self.live[index].req_id = None;
                 let delay = retry_delay_ms(machine.config, 0, 0);
                 self.live[index].due_ms = now_ms.saturating_add(u64::from(delay));
                 Ok(true)
@@ -301,8 +323,6 @@ impl UploadQueue {
         else {
             return Ok(());
         };
-        self.live[index].inflight = false;
-        self.live[index].cancel_gen = None;
         self.live[index].req_id = None;
         if self.live[index].cancel {
             return self.terminal(tx, index, UploadEnd::Cancelled);
@@ -328,49 +348,29 @@ impl UploadQueue {
     ) -> Result<(), UploadError> {
         let step = self.live[index].step;
         let ack = self.live[index].ack.clone();
-        let upload_id = self.live[index].upload_id;
-        match step {
-            Step::Create => {
-                let Some(location) = ack.as_ref().and_then(|ack| ack.url.as_deref()) else {
-                    return self.stall(tx, machine, now_ms, index);
-                };
-                let Ok(url) = resolve_location(location, machine.api_base()) else {
-                    return self.terminal(tx, index, UploadEnd::Failed);
-                };
-                if yomi_storage::url_ok(url.as_str()).is_err() {
-                    return self.terminal(tx, index, UploadEnd::Failed);
-                }
-                let offset = ack.as_ref().and_then(|ack| ack.offset).unwrap_or(0);
-                tx.ack_upload(upload_id, offset, Some(url.as_str()))
-                    .map_err(|_| UploadError::Storage)?;
-                self.live[index].step = Step::Query;
-                self.progress(index, now_ms);
-                Ok(())
+        if step == Step::Create {
+            let Some(location) = ack.as_ref().and_then(|ack| ack.url.as_deref()) else {
+                return self.stall(tx, machine, now_ms, index);
+            };
+            let Ok(url) = resolve_location(location, machine.api_base()) else {
+                return self.terminal(tx, index, UploadEnd::Failed);
+            };
+            let offset = ack.as_ref().and_then(|ack| ack.offset).unwrap_or(0);
+            let upload_id = self.live[index].upload_id;
+            let Some(row) = tx.upload_row(upload_id).map_err(|_| UploadError::Storage)? else {
+                return self.terminal(tx, index, UploadEnd::Failed);
+            };
+            if offset > row.total_bytes {
+                return self.terminal(tx, index, UploadEnd::Failed);
             }
-            Step::Query | Step::Chunk => {
-                let Some(acked) = ack.as_ref().and_then(|ack| ack.offset) else {
-                    return self.stall(tx, machine, now_ms, index);
-                };
-                let Some(row) = tx.upload_row(upload_id).map_err(|_| UploadError::Storage)? else {
-                    return self.terminal(tx, index, UploadEnd::Failed);
-                };
-                if acked > row.total_bytes {
-                    return self.terminal(tx, index, UploadEnd::Failed);
-                }
-                if acked == row.acked_offset && (step == Step::Chunk || self.live[index].stall > 0)
-                {
-                    return self.stall(tx, machine, now_ms, index);
-                }
-                tx.ack_upload(upload_id, acked, None)
-                    .map_err(|_| UploadError::Storage)?;
-                self.progress(index, now_ms);
-                if acked >= row.total_bytes {
-                    return self.terminal(tx, index, UploadEnd::Complete);
-                }
-                self.live[index].step = Step::Chunk;
-                Ok(())
-            }
+            tx.ack_upload(upload_id, offset.min(row.total_bytes), Some(url.as_str()))
+                .map_err(|_| UploadError::Storage)?;
+            return self.apply_offset(tx, machine, now_ms, index, offset, Ack::Create);
         }
+        let Some(acked) = ack.as_ref().and_then(|ack| ack.offset) else {
+            return self.stall(tx, machine, now_ms, index);
+        };
+        self.apply_offset(tx, machine, now_ms, index, acked, Ack::Progress)
     }
 
     fn on_conflict(
@@ -383,11 +383,46 @@ impl UploadQueue {
         let Some(acked) = self.live[index].ack.as_ref().and_then(|ack| ack.offset) else {
             return self.stall(tx, machine, now_ms, index);
         };
+        self.apply_offset(tx, machine, now_ms, index, acked, Ack::Conflict)
+    }
+
+    fn apply_offset(
+        &mut self,
+        tx: &mut dyn StorageTx,
+        machine: &NetMachine,
+        now_ms: u64,
+        index: usize,
+        acked: u64,
+        kind: Ack,
+    ) -> Result<(), UploadError> {
         let upload_id = self.live[index].upload_id;
+        let Some(row) = tx.upload_row(upload_id).map_err(|_| UploadError::Storage)? else {
+            return self.terminal(tx, index, UploadEnd::Failed);
+        };
+        if acked > row.total_bytes {
+            return self.terminal(tx, index, UploadEnd::Failed);
+        }
+        let created = kind == Ack::Create;
+        if !created
+            && acked == row.acked_offset
+            && (kind == Ack::Conflict
+                || self.live[index].step == Step::Chunk
+                || self.live[index].stall > 0)
+        {
+            return self.stall(tx, machine, now_ms, index);
+        }
         tx.ack_upload(upload_id, acked, None)
             .map_err(|_| UploadError::Storage)?;
-        self.live[index].step = Step::Chunk;
-        self.progress(index, now_ms);
+        if acked > row.acked_offset || created {
+            self.progress(index, now_ms);
+        } else {
+            self.live[index].ack = None;
+            self.live[index].due_ms = now_ms;
+        }
+        if acked >= row.total_bytes {
+            return self.terminal(tx, index, UploadEnd::Complete);
+        }
+        self.live[index].step = if created { Step::Query } else { Step::Chunk };
         Ok(())
     }
 
@@ -424,6 +459,9 @@ impl UploadQueue {
         let live = self.live.remove(index);
         tx.delete_upload(live.upload_id)
             .map_err(|_| UploadError::Storage)?;
+        if self.done.len() >= UPLOAD_JOB_CAP {
+            self.done.pop_front();
+        }
         self.done.push_back(UploadFinish {
             upload_id: live.upload_id,
             parent: live.parent,
@@ -441,27 +479,5 @@ impl UploadQueue {
 impl Default for UploadQueue {
     fn default() -> Self {
         Self::new(UploadConfig::DEFAULT)
-    }
-}
-
-fn live_from_row(row: &UploadRow) -> Live {
-    Live {
-        upload_id: row.upload_id,
-        parent: EntityKey {
-            kind: EntityKind(row.parent_kind),
-            local_raw: row.parent_local,
-        },
-        step: if row.upload_url.is_some() {
-            Step::Query
-        } else {
-            Step::Create
-        },
-        inflight: false,
-        cancel: false,
-        req_id: None,
-        cancel_gen: None,
-        ack: None,
-        stall: 0,
-        due_ms: 0,
     }
 }

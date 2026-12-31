@@ -237,14 +237,22 @@ fn offline_finish_does_not_schedule_an_immediate_poll() {
     host.start_upload(CHAT_A, 16);
     host.drive();
     host.out.clear();
-    host.machine.set_online(false, 1, &mut host.out);
-    assert_eq!(host.out.finish[0].kind, FinishKind::Offline);
     host.store
         .write_tx(|tx| {
             host.queue
-                .tick(tx, &mut host.machine, 1, 0, &mut host.out)
+                .set_online(tx, &mut host.machine, false, 1, &mut host.out)
                 .map_err(|_| yomi_storage::StorageError::Constraint)
         })
         .unwrap();
+    assert_eq!(host.out.finish[0].kind, FinishKind::Offline);
     assert_eq!(host.queue.next_due_ms(&host.machine, 1), None);
+    host.store
+        .write_tx(|tx| {
+            host.queue
+                .set_online(tx, &mut host.machine, true, 2, &mut host.out)
+                .map_err(|_| yomi_storage::StorageError::Constraint)
+        })
+        .unwrap();
+    host.drive();
+    assert_eq!(host.out.send.len(), 1);
 }

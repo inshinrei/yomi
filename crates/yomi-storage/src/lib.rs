@@ -6,6 +6,7 @@ extern crate alloc;
 mod blob;
 mod edge;
 mod error;
+mod http_url;
 mod plan;
 mod port;
 mod row;
@@ -24,6 +25,7 @@ pub use edge::{
     payload_refs, persist_err, pins_alias, rewrite_payload,
 };
 pub use error::{DurabilityMode, StorageError};
+pub use http_url::{http_origin, relative_path_ok, same_http_origin, url_bytes_ok};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{
     IdRead, IdWrite, LeaseAck, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark,

@@ -84,6 +84,50 @@ fn foreign_absolute_location_is_anonymous() {
 }
 
 #[test]
+fn upload_url_rejects_userinfo() {
+    assert!(yomi_storage::url_ok("https://user:secret@api.example/v1").is_err());
+}
+
+#[test]
+fn upload_url_rejects_an_empty_host() {
+    assert!(yomi_storage::url_ok("https:///v1").is_err());
+}
+
+#[test]
+fn upload_url_rejects_control_bytes() {
+    assert!(yomi_storage::url_ok("https://api.example/v1\n").is_err());
+}
+
+#[test]
+fn upload_url_rejects_a_backslash() {
+    assert!(yomi_storage::url_ok("https://api.example/v1\\x").is_err());
+}
+
+#[test]
+fn upload_url_rejects_a_protocol_relative_url() {
+    assert!(yomi_storage::url_ok("//cdn.example/blob").is_err());
+    assert!(upload_target("//cdn.example/blob", Some("https://api.example")).is_err());
+}
+
+#[test]
+fn upload_url_ends_the_authority_at_query_and_fragment() {
+    assert!(yomi_storage::url_ok("https://api.example?x=1").is_ok());
+    assert!(yomi_storage::url_ok("https://api.example#frag").is_ok());
+}
+
+#[test]
+fn upload_origin_compares_scheme_and_host_case_insensitively() {
+    assert_eq!(
+        upload_target(
+            "HTTPS://API.EXAMPLE/v1/uploads/1",
+            Some("https://api.example/v1")
+        )
+        .unwrap(),
+        Target::Session("HTTPS://API.EXAMPLE/v1/uploads/1".into())
+    );
+}
+
+#[test]
 fn same_origin_absolute_location_stays_session_scoped() {
     let target = upload_target(
         "https://api.example/v1/uploads/1",

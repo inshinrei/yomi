@@ -83,6 +83,7 @@ mod etag_sqlite;
 #[cfg(test)]
 mod upload_host;
 mod upload_http;
+mod upload_http_gate;
 mod upload_http_more;
 
 #[cfg(test)]

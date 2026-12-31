@@ -34,7 +34,10 @@ pub struct UploadInsert<'a> {
 
 impl UploadInsert<'_> {
     pub fn sqlite_ready(&self) -> Result<(), StorageError> {
-        if self.total_bytes > i64::MAX as u64 || self.now_ms > i64::MAX as u64 {
+        if self.total_bytes == 0
+            || self.total_bytes > i64::MAX as u64
+            || self.now_ms > i64::MAX as u64
+        {
             return Err(StorageError::Constraint);
         }
         if self.chunk_bytes == 0 || self.chunk_bytes > UPLOAD_CHUNK_BYTES {
@@ -45,10 +48,10 @@ impl UploadInsert<'_> {
 }
 
 pub fn url_ok(url: &str) -> Result<(), StorageError> {
-    if url.is_empty() || url.len() > UPLOAD_URL_MAX_BYTES {
+    if url.len() > UPLOAD_URL_MAX_BYTES || !crate::http_url::url_bytes_ok(url) {
         return Err(StorageError::Constraint);
     }
-    if url.starts_with('/') || url.starts_with("https://") || url.starts_with("http://") {
+    if crate::http_url::relative_path_ok(url) || crate::http_url::http_origin(url).is_some() {
         Ok(())
     } else {
         Err(StorageError::Constraint)
@@ -95,7 +98,7 @@ pub fn upload_row_from_sql(raw: UploadSql<'_>) -> Result<UploadRow, StorageError
     if upload_id <= 0
         || !(0..=65535).contains(&parent_kind)
         || parent_local < 0
-        || total_bytes < 0
+        || total_bytes < 1
         || chunk_bytes < 1
         || acked_offset < 0
         || created_at_ms < 0

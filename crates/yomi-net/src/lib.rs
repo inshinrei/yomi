@@ -40,6 +40,7 @@ mod stream_machine;
 mod types;
 mod upload;
 mod upload_http;
+mod upload_net;
 mod upload_queue;
 mod upload_url;
 

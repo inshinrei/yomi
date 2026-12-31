@@ -40,6 +40,31 @@ impl NetMachine {
         self.api_base.as_deref()
     }
 
+    pub fn accepts_outcome(&self, req_id: u64, cancel_gen: yomi_prim::CancelGen) -> bool {
+        self.held.iter().any(|held| {
+            held.call.req_id == req_id
+                && matches!(
+                    held.state,
+                    crate::hold::HoldState::Inflight {
+                        cancel_gen: live,
+                        ..
+                    } if cancel_gen.is_current(live)
+                )
+        })
+    }
+
+    pub fn can_send_session(&self) -> bool {
+        self.online
+            && !self.paused
+            && self.session_live
+            && !self.recover.holding()
+            && self.api_base.is_some()
+    }
+
+    pub fn can_send_anonymous(&self) -> bool {
+        self.online && !self.paused
+    }
+
     fn submit_held(
         &mut self,
         mut call: HttpCall,

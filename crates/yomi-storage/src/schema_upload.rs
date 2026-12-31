@@ -25,7 +25,7 @@ CREATE TABLE upload_job (
     parent_kind INTEGER NOT NULL CHECK (parent_kind >= 0 AND parent_kind <= 65535),
     parent_local INTEGER NOT NULL,
     blob BLOB NOT NULL CHECK (length(blob) = 16),
-    total_bytes INTEGER NOT NULL CHECK (total_bytes >= 0),
+    total_bytes INTEGER NOT NULL CHECK (total_bytes >= 1),
     chunk_bytes INTEGER NOT NULL CHECK (chunk_bytes >= 1 AND chunk_bytes <= 1048575),
     acked_offset INTEGER NOT NULL CHECK (acked_offset >= 0),
     upload_url TEXT CHECK (
