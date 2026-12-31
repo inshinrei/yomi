@@ -5,5 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+slotmap = { version = "=1.1.1", default-features = false }
+yomi-core = { path = "../yomi-core" }
+yomi-id = { path = "../yomi-id" }
+yomi-storage = { path = "../yomi-storage" }
+
 [lints]
 workspace = true
