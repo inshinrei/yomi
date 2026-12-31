@@ -1,10 +1,10 @@
 use slotmap::{DefaultKey, SlotMap};
-use yomi_core::WorkingSet;
+use yomi_core::{DbOp, WorkingSet};
 use yomi_id::EntityKey;
 use yomi_storage::StorageError;
 
 use crate::note::{QueryNote, QueryRows};
-use crate::spec::{DirtyKey, MAX_QUERIES, QuerySpec};
+use crate::spec::{MAX_QUERIES, QuerySpec, op_key};
 use crate::{QueryError, QueryId};
 
 #[derive(Clone, Copy, Debug)]
@@ -13,7 +13,7 @@ pub(crate) struct QuerySlot {
     pending: bool,
 }
 
-/// SlotMap registry of live list, keyed, and KV subscriptions.
+/// SlotMap registry of live list and keyed subscriptions.
 pub struct QueryEngine {
     slots: SlotMap<DefaultKey, QuerySlot>,
 }
@@ -31,66 +31,71 @@ impl QueryEngine {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-
-    pub fn contains(&self, id: QueryId) -> bool {
-        self.slots.contains_key(id.0)
-    }
-
+    /// Every new subscription starts pending so the first drain reports it.
+    /// Keyed watches replay the current value. Lists report with empty bytes until F-029.
     pub fn subscribe(&mut self, spec: QuerySpec) -> Result<QueryId, QueryError> {
         if self.slots.len() >= MAX_QUERIES {
             return Err(QueryError::Full);
         }
-        let pending = spec.keyed_key().is_some();
-        Ok(QueryId(self.slots.insert(QuerySlot { spec, pending })))
+        Ok(QueryId(self.slots.insert(QuerySlot {
+            spec,
+            pending: true,
+        })))
     }
 
     /// Unknown or stale ids are ignored.
     pub fn unsubscribe(&mut self, id: QueryId) {
-        match self.slots.remove(id.0) {
-            Some(_) | None => {}
-        }
+        self.slots.remove(id.0);
     }
 
-    pub fn note_writes(&mut self, writes: &[DirtyKey]) {
+    /// Mark queries hit by core `DbOp`s. F-027 scans every live query against
+    /// every op (`O(queries × ops)`). F-028 replaces this scan with `DirtyBitset`.
+    pub fn note_ops(&mut self, ops: &[DbOp]) {
         for slot in self.slots.values_mut() {
-            if writes.iter().any(|dirty| slot.spec.hits(*dirty)) {
+            if ops.iter().any(|op| slot.spec.hits(op_key(op))) {
                 slot.pending = true;
             }
         }
     }
 
-    /// Drain pending notes. Keyed queries read the current WorkingSet row, then storage.
+    /// Drain pending notes into `out`, which the engine clears first.
+    /// Keyed queries read the current WorkingSet row, then storage.
+    /// On a storage error, `out` is emptied and every pending flag stays set.
     /// F-029 will emit `Delta<Row>` from the same pending set.
     pub fn drain_notes(
         &mut self,
         ws: &WorkingSet,
         rows: &dyn QueryRows,
-    ) -> Result<Vec<QueryNote>, StorageError> {
-        let mut notes = Vec::new();
-        for (key, slot) in self.slots.iter_mut() {
+        out: &mut Vec<QueryNote>,
+    ) -> Result<(), StorageError> {
+        out.clear();
+        for (key, slot) in &self.slots {
             if !slot.pending {
                 continue;
             }
             let spec = slot.spec;
             let bytes = match spec.keyed_key() {
-                Some(entity) => read_keyed(ws, rows, entity)?,
+                Some(entity) => match read_keyed(ws, rows, entity) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        out.clear();
+                        return Err(err);
+                    }
+                },
                 None => None,
             };
-            slot.pending = false;
-            notes.push(QueryNote {
+            out.push(QueryNote {
                 id: QueryId(key),
                 spec,
                 bytes,
             });
         }
-        Ok(notes)
+        for note in out.iter() {
+            if let Some(slot) = self.slots.get_mut(note.id.0) {
+                slot.pending = false;
+            }
+        }
+        Ok(())
     }
 }
 

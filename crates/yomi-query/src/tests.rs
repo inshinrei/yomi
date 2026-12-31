@@ -1,22 +1,27 @@
-use yomi_core::{CachedRow, WorkingSet};
+use yomi_core::{
+    CachedRow, CommandBytes, CoreEngine, CoreError, DbOp, DomainReducer, Effect, Event, StepCtx,
+    WorkingSet,
+};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_storage::StorageError;
 
-use crate::{DirtyKey, MAX_QUERIES, QueryEngine, QueryError, QueryNote, QueryRows, QuerySpec};
+use crate::{MAX_QUERIES, QueryEngine, QueryError, QueryNote, QueryRows, QuerySpec};
 
 const ITEM: EntityKind = EntityKind(1);
 const OTHER: EntityKind = EntityKind(2);
 const LIST: EntityKind = EntityKind(3);
-const KV: EntityKind = EntityKind(4);
-const COUNTER: EntityKind = EntityKind(5);
 
 struct MemRows {
     rows: Vec<(EntityKey, Vec<u8>)>,
+    fail: Option<EntityKey>,
 }
 
 impl MemRows {
     fn new() -> Self {
-        Self { rows: Vec::new() }
+        Self {
+            rows: Vec::new(),
+            fail: None,
+        }
     }
 
     fn put(&mut self, key: EntityKey, bytes: &[u8]) {
@@ -30,6 +35,9 @@ impl MemRows {
 
 impl QueryRows for MemRows {
     fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
+        if self.fail == Some(key) {
+            return Err(StorageError::Io);
+        }
         Ok(self
             .rows
             .iter()
@@ -45,14 +53,10 @@ fn key(kind: EntityKind, id: u64) -> EntityKey {
     }
 }
 
-fn dirty(key: EntityKey) -> DirtyKey {
-    DirtyKey { key, parent: None }
-}
-
-fn dirty_child(key: EntityKey, parent: EntityKey) -> DirtyKey {
-    DirtyKey {
+fn put_op(key: EntityKey, bytes: &[u8]) -> DbOp {
+    DbOp::Put {
         key,
-        parent: Some(parent),
+        bytes: bytes.to_vec(),
     }
 }
 
@@ -61,7 +65,9 @@ fn put_ws(ws: &mut WorkingSet, key: EntityKey, bytes: &[u8]) {
 }
 
 fn drain(engine: &mut QueryEngine, ws: &WorkingSet, rows: &MemRows) -> Vec<QueryNote> {
-    engine.drain_notes(ws, rows).expect("drain")
+    let mut notes = Vec::new();
+    engine.drain_notes(ws, rows, &mut notes).expect("drain");
+    notes
 }
 
 fn only(notes: &[QueryNote]) -> &QueryNote {
@@ -69,77 +75,87 @@ fn only(notes: &[QueryNote]) -> &QueryNote {
     &notes[0]
 }
 
+fn fill_cap(engine: &mut QueryEngine) -> Vec<crate::QueryId> {
+    let mut ids = Vec::new();
+    for i in 0..MAX_QUERIES {
+        ids.push(
+            engine
+                .subscribe(QuerySpec::Key {
+                    key: key(ITEM, i as u64),
+                })
+                .expect("under cap"),
+        );
+    }
+    ids
+}
+
 #[test]
-fn subscribe_mutate_unsubscribe_frees_slots_for_each_kind() {
+fn subscribe_mutate_unsubscribe_frees_slots_for_list_and_key() {
     let mut engine = QueryEngine::new();
     let mut ws = WorkingSet::new();
     let rows = MemRows::new();
-    let item = key(ITEM, 1);
-    let counter = key(COUNTER, 1);
-    let kv = key(KV, 1);
+    let watched = key(ITEM, 1);
     let list_row = key(LIST, 9);
-    put_ws(&mut ws, item, b"item");
-    put_ws(&mut ws, counter, b"3");
-    put_ws(&mut ws, kv, b"dark");
+    put_ws(&mut ws, watched, b"item");
     put_ws(&mut ws, list_row, b"row");
 
-    let ids = [
-        engine.subscribe(QuerySpec::List {
-            kind: LIST,
-            parent: None,
-        }),
-        engine.subscribe(QuerySpec::Item { key: item }),
-        engine.subscribe(QuerySpec::Counter { key: counter }),
-        engine.subscribe(QuerySpec::Kv { key: kv }),
-    ];
-    let ids: Vec<_> = ids.into_iter().map(|id| id.expect("subscribe")).collect();
-    assert_eq!(engine.len(), 4);
+    let list = engine
+        .subscribe(QuerySpec::List { kind: LIST })
+        .expect("list");
+    let keyed = engine
+        .subscribe(QuerySpec::Key { key: watched })
+        .expect("key");
 
     let first = drain(&mut engine, &ws, &rows);
-    assert_eq!(first.len(), 3);
-    assert!(first.iter().all(|note| note.spec.keyed_key().is_some()));
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        first
+            .iter()
+            .find(|note| note.id == keyed)
+            .and_then(|note| note.bytes.as_deref()),
+        Some(b"item".as_slice())
+    );
+    assert_eq!(
+        first
+            .iter()
+            .find(|note| note.id == list)
+            .map(|note| note.bytes.as_deref()),
+        Some(None)
+    );
 
-    put_ws(&mut ws, item, b"item-2");
-    put_ws(&mut ws, counter, b"4");
-    put_ws(&mut ws, kv, b"light");
+    put_ws(&mut ws, watched, b"item-2");
     put_ws(&mut ws, list_row, b"row-2");
-    engine.note_writes(&[dirty(item), dirty(counter), dirty(kv), dirty(list_row)]);
+    engine.note_ops(&[put_op(watched, b"item-2"), put_op(list_row, b"row-2")]);
     let changed = drain(&mut engine, &ws, &rows);
-    assert_eq!(changed.len(), 4);
+    assert_eq!(changed.len(), 2);
     assert_eq!(
         changed
             .iter()
-            .find(|note| note.spec == QuerySpec::Item { key: item })
-            .map(|note| note.bytes.as_deref()),
-        Some(Some(b"item-2".as_slice()))
+            .find(|note| note.id == keyed)
+            .and_then(|note| note.bytes.as_deref()),
+        Some(b"item-2".as_slice())
     );
 
-    for id in &ids {
-        engine.unsubscribe(*id);
-        assert!(!engine.contains(*id));
-    }
-    assert!(engine.is_empty());
-    assert_eq!(engine.len(), 0);
+    engine.unsubscribe(list);
+    engine.unsubscribe(keyed);
     assert!(drain(&mut engine, &ws, &rows).is_empty());
+    let ids = fill_cap(&mut engine);
+    assert_eq!(ids.len(), MAX_QUERIES);
 }
 
 #[test]
 fn freed_slots_are_reused_without_aliasing_stale_ids() {
     let mut engine = QueryEngine::new();
-    let spec = QuerySpec::Item { key: key(ITEM, 1) };
+    let ws = WorkingSet::new();
+    let rows = MemRows::new();
+    let spec = QuerySpec::Key { key: key(ITEM, 1) };
     let stale = engine.subscribe(spec).expect("first");
     engine.unsubscribe(stale);
-    assert!(engine.is_empty());
-
     let live = engine.subscribe(spec).expect("reuse");
     assert_ne!(stale, live);
-    assert!(!engine.contains(stale));
-    assert!(engine.contains(live));
     engine.unsubscribe(stale);
-    assert!(engine.contains(live));
-    assert_eq!(engine.len(), 1);
-    engine.unsubscribe(live);
-    assert!(engine.is_empty());
+    let notes = drain(&mut engine, &ws, &rows);
+    assert_eq!(only(&notes).id, live);
 }
 
 #[test]
@@ -147,44 +163,30 @@ fn late_keyed_subscriber_receives_current_value() {
     let mut engine = QueryEngine::new();
     let mut ws = WorkingSet::new();
     let rows = MemRows::new();
-    let item = key(ITEM, 7);
-    let counter = key(COUNTER, 7);
-    let kv = key(KV, 7);
-    put_ws(&mut ws, item, b"now");
-    put_ws(&mut ws, counter, b"11");
-    put_ws(&mut ws, kv, b"en");
-
-    let item_id = engine
-        .subscribe(QuerySpec::Item { key: item })
-        .expect("item");
-    let counter_id = engine
-        .subscribe(QuerySpec::Counter { key: counter })
-        .expect("counter");
-    let kv_id = engine.subscribe(QuerySpec::Kv { key: kv }).expect("kv");
-
+    let watched = key(ITEM, 7);
+    put_ws(&mut ws, watched, b"now");
+    let id = engine
+        .subscribe(QuerySpec::Key { key: watched })
+        .expect("key");
     let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 3);
-    assert_eq!(
-        notes
-            .iter()
-            .find(|note| note.id == item_id)
-            .and_then(|note| note.bytes.as_deref()),
-        Some(b"now".as_slice())
-    );
-    assert_eq!(
-        notes
-            .iter()
-            .find(|note| note.id == counter_id)
-            .and_then(|note| note.bytes.as_deref()),
-        Some(b"11".as_slice())
-    );
-    assert_eq!(
-        notes
-            .iter()
-            .find(|note| note.id == kv_id)
-            .and_then(|note| note.bytes.as_deref()),
-        Some(b"en".as_slice())
-    );
+    let note = only(&notes);
+    assert_eq!(note.id, id);
+    assert_eq!(note.bytes.as_deref(), Some(b"now".as_slice()));
+}
+
+#[test]
+fn late_list_subscriber_is_reported_on_the_first_drain() {
+    let mut engine = QueryEngine::new();
+    let ws = WorkingSet::new();
+    let rows = MemRows::new();
+    let id = engine
+        .subscribe(QuerySpec::List { kind: LIST })
+        .expect("list");
+    let notes = drain(&mut engine, &ws, &rows);
+    let note = only(&notes);
+    assert_eq!(note.id, id);
+    assert_eq!(note.spec, QuerySpec::List { kind: LIST });
+    assert!(note.bytes.is_none());
 }
 
 #[test]
@@ -192,13 +194,13 @@ fn late_replay_reads_the_value_after_a_mutation() {
     let mut engine = QueryEngine::new();
     let mut ws = WorkingSet::new();
     let rows = MemRows::new();
-    let item = key(ITEM, 2);
-    put_ws(&mut ws, item, b"old");
+    let watched = key(ITEM, 2);
+    put_ws(&mut ws, watched, b"old");
     let id = engine
-        .subscribe(QuerySpec::Item { key: item })
+        .subscribe(QuerySpec::Key { key: watched })
         .expect("subscribe");
-    put_ws(&mut ws, item, b"new");
-    engine.note_writes(&[dirty(item)]);
+    put_ws(&mut ws, watched, b"new");
+    engine.note_ops(&[put_op(watched, b"new")]);
     let notes = drain(&mut engine, &ws, &rows);
     let note = only(&notes);
     assert_eq!(note.id, id);
@@ -214,97 +216,78 @@ fn keyed_queries_ignore_unrelated_keys_and_kinds() {
     let other_id = key(ITEM, 2);
     let other_kind = key(OTHER, 1);
     put_ws(&mut ws, watched, b"a");
-    let id = engine
-        .subscribe(QuerySpec::Item { key: watched })
+    engine
+        .subscribe(QuerySpec::Key { key: watched })
         .expect("subscribe");
     drain(&mut engine, &ws, &rows);
 
     put_ws(&mut ws, other_id, b"b");
     put_ws(&mut ws, other_kind, b"c");
-    engine.note_writes(&[dirty(other_id), dirty(other_kind)]);
+    engine.note_ops(&[put_op(other_id, b"b"), put_op(other_kind, b"c")]);
     assert!(drain(&mut engine, &ws, &rows).is_empty());
-    assert!(engine.contains(id));
 }
 
 #[test]
-fn list_queries_notify_by_kind_and_parent() {
+fn list_queries_notify_by_kind() {
     let mut engine = QueryEngine::new();
     let ws = WorkingSet::new();
     let rows = MemRows::new();
-    let chat_a = key(ITEM, 10);
-    let chat_b = key(ITEM, 11);
-    let msg_a = key(LIST, 1);
-    let msg_b = key(LIST, 2);
+    let msg = key(LIST, 1);
     let other = key(OTHER, 1);
+    let list = engine
+        .subscribe(QuerySpec::List { kind: LIST })
+        .expect("list");
+    drain(&mut engine, &ws, &rows);
 
-    let all = engine
-        .subscribe(QuerySpec::List {
-            kind: LIST,
-            parent: None,
-        })
-        .expect("all");
-    let scoped = engine
-        .subscribe(QuerySpec::List {
-            kind: LIST,
-            parent: Some(chat_a),
-        })
-        .expect("scoped");
+    engine.note_ops(&[put_op(other, b"x")]);
+    assert!(drain(&mut engine, &ws, &rows).is_empty());
 
-    engine.note_writes(&[dirty_child(msg_a, chat_a)]);
+    engine.note_ops(&[DbOp::Delete { key: msg }]);
     let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 2);
-    assert!(notes.iter().any(|note| note.id == all));
-    assert!(notes.iter().any(|note| note.id == scoped));
-
-    engine.note_writes(&[dirty_child(msg_b, chat_b), dirty(other)]);
-    let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, all);
+    assert_eq!(only(&notes).id, list);
 }
 
 #[test]
 fn stale_handle_unsubscribe_is_a_noop() {
     let mut engine = QueryEngine::new();
+    let ws = WorkingSet::new();
+    let rows = MemRows::new();
     let live = engine
-        .subscribe(QuerySpec::Kv { key: key(KV, 1) })
+        .subscribe(QuerySpec::Key { key: key(ITEM, 1) })
         .expect("live");
     engine.unsubscribe(live);
     engine.unsubscribe(live);
     let next = engine
-        .subscribe(QuerySpec::Kv { key: key(KV, 1) })
+        .subscribe(QuerySpec::Key { key: key(ITEM, 1) })
         .expect("next");
     engine.unsubscribe(live);
-    assert!(engine.contains(next));
-    assert_eq!(engine.len(), 1);
+    let notes = drain(&mut engine, &ws, &rows);
+    assert_eq!(only(&notes).id, next);
 }
 
 #[test]
 fn subscribe_at_cap_returns_full() {
     let mut engine = QueryEngine::new();
-    let mut ids = Vec::new();
-    for i in 0..MAX_QUERIES {
-        ids.push(
-            engine
-                .subscribe(QuerySpec::Item {
-                    key: key(ITEM, i as u64),
-                })
-                .expect("under cap"),
-        );
-    }
+    let ids = fill_cap(&mut engine);
     assert_eq!(
-        engine.subscribe(QuerySpec::Item {
+        engine.subscribe(QuerySpec::Key {
             key: key(ITEM, 999)
         }),
         Err(QueryError::Full)
     );
     engine.unsubscribe(ids[0]);
     let reused = engine
-        .subscribe(QuerySpec::Item {
+        .subscribe(QuerySpec::Key {
             key: key(ITEM, 999),
         })
         .expect("after free");
     assert_ne!(reused, ids[0]);
-    assert_eq!(engine.len(), MAX_QUERIES);
+    assert_eq!(
+        engine.subscribe(QuerySpec::Key {
+            key: key(ITEM, 1000)
+        }),
+        Err(QueryError::Full)
+    );
 }
 
 #[test]
@@ -312,39 +295,35 @@ fn absent_key_replay_is_explicit_none() {
     let mut engine = QueryEngine::new();
     let ws = WorkingSet::new();
     let rows = MemRows::new();
-    let missing = key(ITEM, 404);
     engine
-        .subscribe(QuerySpec::Item { key: missing })
+        .subscribe(QuerySpec::Key {
+            key: key(ITEM, 404),
+        })
         .expect("subscribe");
-    engine
-        .subscribe(QuerySpec::Counter { key: missing })
-        .expect("counter");
-    engine
-        .subscribe(QuerySpec::Kv { key: missing })
-        .expect("kv");
     let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 3);
-    assert!(notes.iter().all(|note| note.bytes.is_none()));
+    assert!(only(&notes).bytes.is_none());
 }
 
 #[test]
-fn kv_watch_sees_updates_for_its_key_only() {
+fn keyed_watch_sees_updates_for_its_key_only() {
     let mut engine = QueryEngine::new();
     let mut ws = WorkingSet::new();
     let rows = MemRows::new();
-    let theme = key(KV, 1);
-    let locale = key(KV, 2);
+    let theme = key(ITEM, 1);
+    let locale = key(ITEM, 2);
     put_ws(&mut ws, theme, b"dark");
     put_ws(&mut ws, locale, b"en");
-    let id = engine.subscribe(QuerySpec::Kv { key: theme }).expect("kv");
+    let id = engine
+        .subscribe(QuerySpec::Key { key: theme })
+        .expect("key");
     drain(&mut engine, &ws, &rows);
 
     put_ws(&mut ws, locale, b"fr");
-    engine.note_writes(&[dirty(locale)]);
+    engine.note_ops(&[put_op(locale, b"fr")]);
     assert!(drain(&mut engine, &ws, &rows).is_empty());
 
     put_ws(&mut ws, theme, b"light");
-    engine.note_writes(&[dirty(theme)]);
+    engine.note_ops(&[put_op(theme, b"light")]);
     let notes = drain(&mut engine, &ws, &rows);
     let note = only(&notes);
     assert_eq!(note.id, id);
@@ -356,17 +335,49 @@ fn storage_fallback_and_working_set_precedence() {
     let mut engine = QueryEngine::new();
     let mut ws = WorkingSet::new();
     let mut rows = MemRows::new();
-    let stored = key(KV, 8);
+    let stored = key(ITEM, 8);
     rows.put(stored, b"disk");
-    engine.subscribe(QuerySpec::Kv { key: stored }).expect("kv");
+    engine
+        .subscribe(QuerySpec::Key { key: stored })
+        .expect("key");
     let notes = drain(&mut engine, &ws, &rows);
     assert_eq!(only(&notes).bytes.as_deref(), Some(b"disk".as_slice()));
 
     put_ws(&mut ws, stored, b"hot");
     rows.put(stored, b"stale-disk");
-    engine.note_writes(&[dirty(stored)]);
+    engine.note_ops(&[put_op(stored, b"hot")]);
     let notes = drain(&mut engine, &ws, &rows);
     assert_eq!(only(&notes).bytes.as_deref(), Some(b"hot".as_slice()));
+}
+
+#[test]
+fn drain_error_leaves_pending_notes() {
+    let mut engine = QueryEngine::new();
+    let ws = WorkingSet::new();
+    let mut rows = MemRows::new();
+    let first = key(ITEM, 1);
+    let second = key(ITEM, 2);
+    rows.put(first, b"a");
+    rows.put(second, b"b");
+    let id_a = engine.subscribe(QuerySpec::Key { key: first }).expect("a");
+    let id_b = engine.subscribe(QuerySpec::Key { key: second }).expect("b");
+    rows.fail = Some(second);
+    let mut notes = vec![QueryNote {
+        id: id_a,
+        spec: QuerySpec::Key { key: first },
+        bytes: None,
+    }];
+    assert_eq!(
+        engine.drain_notes(&ws, &rows, &mut notes),
+        Err(StorageError::Io)
+    );
+    assert!(notes.is_empty());
+
+    rows.fail = None;
+    engine.drain_notes(&ws, &rows, &mut notes).expect("retry");
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().any(|note| note.id == id_a));
+    assert!(notes.iter().any(|note| note.id == id_b));
 }
 
 #[test]
@@ -374,11 +385,89 @@ fn second_drain_without_writes_is_empty() {
     let mut engine = QueryEngine::new();
     let mut ws = WorkingSet::new();
     let rows = MemRows::new();
-    let item = key(ITEM, 1);
-    put_ws(&mut ws, item, b"v");
+    let watched = key(ITEM, 1);
+    put_ws(&mut ws, watched, b"v");
     engine
-        .subscribe(QuerySpec::Item { key: item })
+        .subscribe(QuerySpec::Key { key: watched })
         .expect("subscribe");
     assert_eq!(drain(&mut engine, &ws, &rows).len(), 1);
     assert!(drain(&mut engine, &ws, &rows).is_empty());
+}
+
+struct Writer;
+
+impl DomainReducer for Writer {
+    fn on_command(&mut self, ctx: &mut StepCtx<'_>, cmd: &[u8]) -> Result<(), CoreError> {
+        let watched = key(ITEM, 1);
+        ctx.working_set()
+            .upsert(watched, CachedRow::from_slice(cmd));
+        ctx.emit(Effect::DbWriteBatch {
+            tx_id: 1,
+            ops: vec![DbOp::Put {
+                key: watched,
+                bytes: cmd.to_vec(),
+            }],
+        })?;
+        Ok(())
+    }
+
+    fn on_inbound_batch(
+        &mut self,
+        _ctx: &mut StepCtx<'_>,
+        _decoded_events: &[u8],
+    ) -> Result<(), CoreError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn core_step_db_write_batch_notifies_then_drain_reads_working_set() {
+    let mut core = CoreEngine::new(Writer);
+    let mut engine = QueryEngine::new();
+    let rows = MemRows::new();
+    let watched = key(ITEM, 1);
+    let keyed = engine
+        .subscribe(QuerySpec::Key { key: watched })
+        .expect("key");
+    let list = engine
+        .subscribe(QuerySpec::List { kind: ITEM })
+        .expect("list");
+    drain(&mut engine, core.working_set(), &rows);
+
+    let mut effects = Vec::new();
+    core.step(
+        Event::UserCommand {
+            cmd_id: 1,
+            payload: CommandBytes::new(b"from-core".to_vec()),
+        },
+        0,
+        &mut effects,
+    )
+    .expect("step");
+
+    let mut saw_batch = false;
+    for effect in &effects {
+        if let Effect::DbWriteBatch { ops, .. } = effect {
+            engine.note_ops(ops);
+            saw_batch = true;
+        }
+    }
+    assert!(saw_batch);
+
+    let notes = drain(&mut engine, core.working_set(), &rows);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes
+            .iter()
+            .find(|note| note.id == keyed)
+            .and_then(|note| note.bytes.as_deref()),
+        Some(b"from-core".as_slice())
+    );
+    assert_eq!(
+        notes
+            .iter()
+            .find(|note| note.id == list)
+            .map(|note| note.bytes.as_deref()),
+        Some(None)
+    );
 }

@@ -9,7 +9,8 @@ use crate::spec::QuerySpec;
 pub struct QueryNote {
     pub id: QueryId,
     pub spec: QuerySpec,
-    /// Current keyed payload. `None` means the key is absent. Lists leave this empty.
+    /// Current keyed payload. `None` means the key is absent.
+    /// List notes leave this empty until F-029 materializes rows.
     pub bytes: Option<Vec<u8>>,
 }
 
