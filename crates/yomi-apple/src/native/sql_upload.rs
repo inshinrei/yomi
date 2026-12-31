@@ -1,9 +1,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use yomi_storage::{
-    COUNT_UPLOAD_PARENT_SQL, COUNT_UPLOAD_SQL, DELETE_BARRIER_SQL, DELETE_UPLOAD_SQL,
-    INSERT_BARRIER_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL, SELECT_BARRIER_SQL, SELECT_UPLOAD_SQL,
-    StorageError, UPDATE_UPLOAD_SQL, UPLOAD_JOB_CAP, UploadInsert, UploadRow, UploadSql, offset_ok,
-    put_u64, upload_row_from_sql, url_ok,
+    COUNT_UPLOAD_SQL, DELETE_UPLOAD_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL,
+    SELECT_UPLOAD_PARENT_SQL, SELECT_UPLOAD_SQL, SET_OUTBOX_PARENT_SQL, StorageError,
+    UPDATE_UPLOAD_SQL, UPLOAD_JOB_CAP, UploadInsert, UploadRow, UploadSql, offset_ok, put_u64,
+    upload_row_from_sql, url_ok,
 };
 
 use super::sql::{map_err, map_row_err};
@@ -37,7 +37,6 @@ pub(crate) fn insert_upload(
     if id <= 0 {
         return Err(StorageError::Corrupt);
     }
-    raise_send_barrier(conn, row.parent_kind, row.parent_local)?;
     Ok(id as u64)
 }
 
@@ -100,43 +99,37 @@ pub(crate) fn delete_upload(
         .map_err(map_err)?
         .execute(params![put_u64(upload_id)])
         .map_err(map_err)?;
-    if upload_count_for_parent(conn, row.parent_kind, row.parent_local)? == 0 {
-        clear_send_barrier(conn, row.parent_kind, row.parent_local)?;
-    }
     Ok(Some(row))
 }
 
-pub(crate) fn raise_send_barrier(
+pub(crate) fn set_outbox_parent(
     conn: &Connection,
+    seq_id: u64,
     parent_kind: u16,
     parent_local: u64,
 ) -> Result<(), StorageError> {
-    conn.prepare_cached(INSERT_BARRIER_SQL)
+    let changed = conn
+        .prepare_cached(SET_OUTBOX_PARENT_SQL)
         .map_err(map_err)?
-        .execute(params![i64::from(parent_kind), put_u64(parent_local)])
+        .execute(params![
+            put_u64(seq_id),
+            i64::from(parent_kind),
+            put_u64(parent_local)
+        ])
         .map_err(map_err)?;
+    if changed == 0 {
+        return Err(StorageError::Constraint);
+    }
     Ok(())
 }
 
-pub(crate) fn clear_send_barrier(
-    conn: &Connection,
-    parent_kind: u16,
-    parent_local: u64,
-) -> Result<(), StorageError> {
-    conn.prepare_cached(DELETE_BARRIER_SQL)
-        .map_err(map_err)?
-        .execute(params![i64::from(parent_kind), put_u64(parent_local)])
-        .map_err(map_err)?;
-    Ok(())
-}
-
-pub(crate) fn send_barrier_held(
+pub(crate) fn upload_parent_held(
     conn: &Connection,
     parent_kind: u16,
     parent_local: u64,
 ) -> Result<bool, StorageError> {
     let found: Option<i64> = conn
-        .prepare_cached(SELECT_BARRIER_SQL)
+        .prepare_cached(SELECT_UPLOAD_PARENT_SQL)
         .map_err(map_err)?
         .query_row(
             params![i64::from(parent_kind), put_u64(parent_local)],
@@ -145,22 +138,6 @@ pub(crate) fn send_barrier_held(
         .optional()
         .map_err(map_row_err)?;
     Ok(found.is_some())
-}
-
-pub(crate) fn upload_count_for_parent(
-    conn: &Connection,
-    parent_kind: u16,
-    parent_local: u64,
-) -> Result<u64, StorageError> {
-    let count: i64 = conn
-        .prepare_cached(COUNT_UPLOAD_PARENT_SQL)
-        .map_err(map_err)?
-        .query_row(
-            params![i64::from(parent_kind), put_u64(parent_local)],
-            |row| row.get(0),
-        )
-        .map_err(map_row_err)?;
-    u64::try_from(count).map_err(|_| StorageError::Corrupt)
 }
 
 type RawUpload = (

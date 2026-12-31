@@ -2,6 +2,8 @@ use compact_str::CompactString;
 use yomi_id::EntityKey;
 use yomi_storage::{BlobId, UPLOAD_CHUNK_BYTES};
 
+use crate::types::NetError;
+
 /// Clamped upload knobs. Chunk size stays at most 1 MiB minus 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UploadConfig {
@@ -33,18 +35,6 @@ pub struct UploadSpec {
     pub create_url: CompactString,
 }
 
-/// Durable upload job. `uploaded_offset` is the last server-acked offset.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UploadJob {
-    pub upload_id: u64,
-    pub parent_barrier: EntityKey,
-    pub blob: BlobId,
-    pub total_bytes: u64,
-    pub chunk_bytes: u32,
-    pub uploaded_offset: u64,
-    pub upload_url: Option<CompactString>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum UploadEnd {
@@ -65,16 +55,11 @@ pub struct UploadFinish {
 pub enum UploadError {
     Full,
     Url,
-    Unknown,
     Storage,
+    Net(NetError),
 }
 
-pub(crate) const UPLOAD_REQ_BASE: u64 = 1 << 48;
+/// Upload attempts use req ids at or above this value. App submits are rejected.
+pub const UPLOAD_REQ_BASE: u64 = 1 << 63;
 
-pub(crate) fn req_id_for(upload_id: u64) -> u64 {
-    UPLOAD_REQ_BASE.saturating_add(upload_id)
-}
-
-pub(crate) fn upload_id_of(req_id: u64) -> Option<u64> {
-    req_id.checked_sub(UPLOAD_REQ_BASE).filter(|id| *id != 0)
-}
+pub(crate) const NO_PROGRESS_LIMIT: u8 = 3;

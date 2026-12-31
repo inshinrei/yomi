@@ -1,11 +1,11 @@
 use alloc::vec::Vec;
 
 use compact_str::CompactString;
-use yomi_prim::{CancelGen, FlightRole, InFlightTable};
+use yomi_prim::{CancelGen, InFlightTable};
 
 use crate::config::RetryConfig;
 use crate::hold::{
-    FlightId, Held, HoldState, abort, finish, flight_id, is_session, push_send, ready_target,
+    FlightId, Held, HoldState, abort, flight_id, is_session, push_send, ready_target,
 };
 use crate::rate::{Rates, clamp_retry_after};
 use crate::recover::Recovery;
@@ -141,54 +141,6 @@ impl NetMachine {
         now_ms: u64,
     ) -> Result<(), NetError> {
         self.rates.declare(id, capacity, refill_per_sec, now_ms)
-    }
-
-    pub fn submit(
-        &mut self,
-        mut call: HttpCall,
-        now_ms: u64,
-        out: &mut NetOut,
-    ) -> Result<(), NetError> {
-        if self.taken(call.req_id) {
-            return Err(NetError::Duplicate);
-        }
-        if let Some(endpoint) = call.endpoint
-            && !self.rates.known(endpoint)
-        {
-            return Err(NetError::UnknownEndpoint);
-        }
-        call.timeout_ms = if call.timeout_ms == 0 {
-            self.config.timeout_ms
-        } else {
-            call.timeout_ms.clamp(1, 120_000)
-        };
-        if !self.online {
-            finish(call.req_id, 0, FinishKind::Offline, Vec::new(), None, out);
-            return Ok(());
-        }
-        if usize::from(self.waiters) >= usize::from(self.config.hold_cap) {
-            return Err(NetError::Full);
-        }
-        if let Some(id) = flight_id(&call) {
-            match self.flights.join_or_start(id, call.req_id) {
-                Ok(FlightRole::Follower) => {
-                    self.waiters = self.waiters.saturating_add(1);
-                    return Ok(());
-                }
-                Ok(FlightRole::Leader) => {}
-                Err(_) => return Err(NetError::Full),
-            }
-        }
-        self.waiters = self.waiters.saturating_add(1);
-        self.held.push(Held {
-            call,
-            attempt: 0,
-            state: HoldState::Waiting,
-            recovered: false,
-            sent_burst: self.recover.burst(),
-        });
-        self.begin(self.held.len() - 1, 0, now_ms, out);
-        Ok(())
     }
 
     pub(crate) fn recover_sends_allowed(&self) -> bool {
@@ -454,7 +406,7 @@ impl NetMachine {
         self.waiters = 0;
     }
 
-    fn taken(&self, req_id: u64) -> bool {
+    pub(crate) fn taken(&self, req_id: u64) -> bool {
         self.held.iter().any(|held| held.call.req_id == req_id)
             || self.flights.key_of(&req_id).is_some()
     }

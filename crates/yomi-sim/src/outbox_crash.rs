@@ -300,35 +300,20 @@ impl StorageTx for MemTxStore {
         Err(StorageError::Constraint)
     }
 
-    fn raise_send_barrier(
+    fn set_outbox_parent(
         &mut self,
+        _seq_id: u64,
         _parent_kind: u16,
         _parent_local: u64,
     ) -> Result<(), StorageError> {
         Err(StorageError::Constraint)
     }
 
-    fn clear_send_barrier(
-        &mut self,
-        _parent_kind: u16,
-        _parent_local: u64,
-    ) -> Result<(), StorageError> {
-        Err(StorageError::Constraint)
-    }
-
-    fn send_barrier_held(
+    fn upload_parent_held(
         &mut self,
         _parent_kind: u16,
         _parent_local: u64,
     ) -> Result<bool, StorageError> {
-        Err(StorageError::Constraint)
-    }
-
-    fn upload_count_for_parent(
-        &mut self,
-        _parent_kind: u16,
-        _parent_local: u64,
-    ) -> Result<u64, StorageError> {
         Err(StorageError::Constraint)
     }
 }

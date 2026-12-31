@@ -25,7 +25,6 @@ impl MemOutbox {
             create_url: row.create_url.to_string(),
             created_at_ms: row.now_ms,
         });
-        self.mem_raise_barrier(row.parent_kind, row.parent_local);
         Ok(upload_id)
     }
 
@@ -76,34 +75,12 @@ impl MemOutbox {
         else {
             return Ok(None);
         };
-        let row = self.uploads.remove(index);
-        if self.mem_upload_count(row.parent_kind, row.parent_local) == 0 {
-            self.mem_clear_barrier(row.parent_kind, row.parent_local);
-        }
-        Ok(Some(row))
+        Ok(Some(self.uploads.remove(index)))
     }
 
-    pub(crate) fn mem_raise_barrier(&mut self, parent_kind: u16, parent_local: u64) {
-        if !self.mem_barrier_held(parent_kind, parent_local) {
-            self.barriers.push((parent_kind, parent_local));
-        }
-    }
-
-    pub(crate) fn mem_clear_barrier(&mut self, parent_kind: u16, parent_local: u64) {
-        self.barriers
-            .retain(|barrier| !(barrier.0 == parent_kind && barrier.1 == parent_local));
-    }
-
-    pub(crate) fn mem_barrier_held(&self, parent_kind: u16, parent_local: u64) -> bool {
-        self.barriers
-            .iter()
-            .any(|barrier| barrier.0 == parent_kind && barrier.1 == parent_local)
-    }
-
-    pub(crate) fn mem_upload_count(&self, parent_kind: u16, parent_local: u64) -> u64 {
+    pub(crate) fn mem_upload_held(&self, parent_kind: u16, parent_local: u64) -> bool {
         self.uploads
             .iter()
-            .filter(|row| row.parent_kind == parent_kind && row.parent_local == parent_local)
-            .count() as u64
+            .any(|row| row.parent_kind == parent_kind && row.parent_local == parent_local)
     }
 }

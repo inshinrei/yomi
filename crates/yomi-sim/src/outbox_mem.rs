@@ -22,6 +22,8 @@ pub(crate) struct MemRow {
     pub(crate) attempts: u8,
     pub(crate) status: u8,
     pub(crate) claimable: bool,
+    pub(crate) parent_kind: Option<u16>,
+    pub(crate) parent_local: Option<u64>,
 }
 
 /// In-memory outbox used by deterministic F-018 scenarios on every target.
@@ -37,7 +39,6 @@ pub struct MemOutbox {
     pub(crate) markers: Vec<(u16, u64, String, u64)>,
     pub(crate) poll_url: Option<String>,
     pub(crate) uploads: Vec<yomi_storage::UploadRow>,
-    pub(crate) barriers: Vec<(u16, u64)>,
     pub(crate) next_upload: u64,
 }
 
@@ -142,6 +143,8 @@ impl StorageTx for MemOutbox {
             attempts: 0,
             status: 0,
             claimable: true,
+            parent_kind: None,
+            parent_local: None,
         });
         Ok(self.next_seq)
     }
@@ -169,7 +172,7 @@ impl StorageTx for MemOutbox {
     ) -> Result<Option<OutboxClaim>, StorageError> {
         self.reconcile(now_ms);
         let Some(index) = ({
-            let barriers = &self.barriers;
+            let uploads = &self.uploads;
             self.rows
                 .iter()
                 .enumerate()
@@ -177,8 +180,9 @@ impl StorageTx for MemOutbox {
                     row.claimable
                         && row.status == 0
                         && row.next_retry_at_ms <= now_ms
-                        && !barriers.iter().any(|barrier| {
-                            barrier.0 == row.target_kind && barrier.1 == row.target_local
+                        && !uploads.iter().any(|upload| {
+                            row.parent_kind == Some(upload.parent_kind)
+                                && row.parent_local == Some(upload.parent_local)
                         })
                 })
                 .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
@@ -392,38 +396,26 @@ impl StorageTx for MemOutbox {
         self.mem_delete_upload(upload_id)
     }
 
-    fn raise_send_barrier(
+    fn set_outbox_parent(
         &mut self,
+        seq_id: u64,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<(), StorageError> {
-        self.mem_raise_barrier(parent_kind, parent_local);
+        let Some(row) = self.rows.iter_mut().find(|row| row.seq_id == seq_id) else {
+            return Err(StorageError::Constraint);
+        };
+        row.parent_kind = Some(parent_kind);
+        row.parent_local = Some(parent_local);
         Ok(())
     }
 
-    fn clear_send_barrier(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<(), StorageError> {
-        self.mem_clear_barrier(parent_kind, parent_local);
-        Ok(())
-    }
-
-    fn send_barrier_held(
+    fn upload_parent_held(
         &mut self,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<bool, StorageError> {
-        Ok(self.mem_barrier_held(parent_kind, parent_local))
-    }
-
-    fn upload_count_for_parent(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<u64, StorageError> {
-        Ok(self.mem_upload_count(parent_kind, parent_local))
+        Ok(self.mem_upload_held(parent_kind, parent_local))
     }
 }
 

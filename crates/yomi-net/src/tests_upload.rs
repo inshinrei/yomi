@@ -1,7 +1,9 @@
 use yomi_storage::{BlobId, UploadRow};
 
+use crate::types::Target;
 use crate::upload_http::chunk_call;
-use crate::{HttpMethod, RequestBody};
+use crate::upload_url::{resolve_location, upload_target};
+use crate::{HttpMethod, RequestBody, UPLOAD_REQ_BASE};
 
 fn row(offset: u64) -> UploadRow {
     UploadRow {
@@ -20,7 +22,13 @@ fn row(offset: u64) -> UploadRow {
 
 #[test]
 fn chunk_effects_carry_only_blob_slice() {
-    match chunk_call(&row(8), "/v1/uploads/1").body {
+    match chunk_call(
+        &row(8),
+        UPLOAD_REQ_BASE + 1,
+        Target::Session("/v1/uploads/1".into()),
+    )
+    .body
+    {
         RequestBody::BlobSlice { blob, offset, len } => {
             assert_eq!(blob, BlobId([3; 16]));
             assert_eq!(offset, 8);
@@ -32,7 +40,11 @@ fn chunk_effects_carry_only_blob_slice() {
 
 #[test]
 fn chunk_call_never_uses_a_bytes_body() {
-    let call = chunk_call(&row(0), "/v1/uploads/1");
+    let call = chunk_call(
+        &row(0),
+        UPLOAD_REQ_BASE + 1,
+        Target::Session("/v1/uploads/1".into()),
+    );
     assert_eq!(call.method, HttpMethod::Patch);
     assert!(matches!(call.body, RequestBody::BlobSlice { .. }));
     assert!(!matches!(call.body, RequestBody::Bytes(_)));
@@ -45,7 +57,40 @@ fn upload_http_source_keeps_chunk_bodies_on_blob_slice() {
         .split("pub(crate) fn chunk_call")
         .nth(1)
         .expect("chunk_call");
-    let chunk = chunk.split("fn target_of").next().expect("chunk body");
+    let chunk = chunk.split("fn digits").next().expect("chunk body");
     assert!(chunk.contains("RequestBody::BlobSlice"));
     assert!(!chunk.contains("RequestBody::Bytes"));
+}
+
+#[test]
+fn relative_location_resolves_against_the_session_base() {
+    let url = resolve_location("/v1/uploads/1", Some("https://api.example/v1")).unwrap();
+    assert_eq!(url.as_str(), "https://api.example/v1/uploads/1");
+    assert_eq!(
+        upload_target(url.as_str(), Some("https://api.example/v1")).unwrap(),
+        Target::Session(url)
+    );
+}
+
+#[test]
+fn foreign_absolute_location_is_anonymous() {
+    let target =
+        upload_target("https://cdn.example/blob/1", Some("https://api.example/v1")).unwrap();
+    assert_eq!(
+        target,
+        Target::Anonymous("https://cdn.example/blob/1".into())
+    );
+}
+
+#[test]
+fn same_origin_absolute_location_stays_session_scoped() {
+    let target = upload_target(
+        "https://api.example/v1/uploads/1",
+        Some("https://api.example/v1"),
+    )
+    .unwrap();
+    assert_eq!(
+        target,
+        Target::Session("https://api.example/v1/uploads/1".into())
+    );
 }

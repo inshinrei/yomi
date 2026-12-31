@@ -58,6 +58,21 @@ impl OutboxWorker {
         Ok(())
     }
 
+    /// Enqueue and record the send-order parent in the same transaction.
+    pub fn enqueue_in_tx_for_parent(
+        tx: &mut dyn StorageTx,
+        target: EntityKey,
+        parent: EntityKey,
+        op_kind: u16,
+        payload: &Payload,
+        now_ms: u64,
+    ) -> Result<u64, StorageError> {
+        let seq = Self::enqueue_in_tx(tx, target, op_kind, payload, now_ms)?;
+        let parent = canonical_key(tx, parent)?;
+        tx.set_outbox_parent(seq, parent.kind.0, parent.local_raw)?;
+        Ok(seq)
+    }
+
     /// Enqueue inside the same SQLite `write_tx` as the optimistic domain row.
     pub fn enqueue_in_tx(
         tx: &mut dyn StorageTx,

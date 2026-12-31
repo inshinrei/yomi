@@ -81,7 +81,9 @@ mod etag_http;
 mod etag_sqlite;
 
 #[cfg(test)]
+mod upload_host;
 mod upload_http;
+mod upload_http_more;
 
 #[cfg(test)]
 mod upload_sqlite;

@@ -45,9 +45,12 @@ impl UploadInsert<'_> {
 
 pub fn url_ok(url: &str) -> Result<(), StorageError> {
     if url.is_empty() || url.len() > UPLOAD_URL_MAX_BYTES {
-        Err(StorageError::Constraint)
-    } else {
+        return Err(StorageError::Constraint);
+    }
+    if url.starts_with('/') || url.starts_with("https://") || url.starts_with("http://") {
         Ok(())
+    } else {
+        Err(StorageError::Constraint)
     }
 }
 

@@ -195,36 +195,21 @@ impl StorageTx for FailTx<'_> {
         self.tx.delete_upload(upload_id)
     }
 
-    fn raise_send_barrier(
+    fn set_outbox_parent(
         &mut self,
+        seq_id: u64,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<(), StorageError> {
-        self.tx.raise_send_barrier(parent_kind, parent_local)
+        self.tx.set_outbox_parent(seq_id, parent_kind, parent_local)
     }
 
-    fn clear_send_barrier(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<(), StorageError> {
-        self.tx.clear_send_barrier(parent_kind, parent_local)
-    }
-
-    fn send_barrier_held(
+    fn upload_parent_held(
         &mut self,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<bool, StorageError> {
-        self.tx.send_barrier_held(parent_kind, parent_local)
-    }
-
-    fn upload_count_for_parent(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<u64, StorageError> {
-        self.tx.upload_count_for_parent(parent_kind, parent_local)
+        self.tx.upload_parent_held(parent_kind, parent_local)
     }
 }
 

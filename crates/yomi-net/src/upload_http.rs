@@ -5,13 +5,8 @@ use smallvec::SmallVec;
 use yomi_storage::UploadRow;
 
 use crate::types::{HttpCall, HttpMethod, RequestBody, RetryLimit, Target};
-use crate::upload::req_id_for;
 
-pub(crate) fn chunk_body_ok(body: &RequestBody) -> bool {
-    matches!(body, RequestBody::BlobSlice { len, .. } if *len > 0)
-}
-
-pub(crate) fn create_call(row: &UploadRow) -> HttpCall {
+pub(crate) fn create_call(row: &UploadRow, req_id: u64, target: Target) -> HttpCall {
     let mut headers = SmallVec::new();
     headers.push((
         CompactString::from("Upload-Length"),
@@ -26,9 +21,9 @@ pub(crate) fn create_call(row: &UploadRow) -> HttpCall {
         CompactString::from("1.0.0"),
     ));
     HttpCall {
-        req_id: req_id_for(row.upload_id),
+        req_id,
         method: HttpMethod::Post,
-        target: target_of(&row.create_url),
+        target,
         headers,
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
@@ -38,16 +33,16 @@ pub(crate) fn create_call(row: &UploadRow) -> HttpCall {
     }
 }
 
-pub(crate) fn query_call(row: &UploadRow, url: &str) -> HttpCall {
+pub(crate) fn query_call(req_id: u64, target: Target) -> HttpCall {
     let mut headers = SmallVec::new();
     headers.push((
         CompactString::from("Tus-Resumable"),
         CompactString::from("1.0.0"),
     ));
     HttpCall {
-        req_id: req_id_for(row.upload_id),
+        req_id,
         method: HttpMethod::Head,
-        target: target_of(url),
+        target,
         headers,
         body: RequestBody::Bytes(Vec::new()),
         timeout_ms: 0,
@@ -57,7 +52,7 @@ pub(crate) fn query_call(row: &UploadRow, url: &str) -> HttpCall {
     }
 }
 
-pub(crate) fn chunk_call(row: &UploadRow, url: &str) -> HttpCall {
+pub(crate) fn chunk_call(row: &UploadRow, req_id: u64, target: Target) -> HttpCall {
     let remain = row.total_bytes.saturating_sub(row.acked_offset);
     let len = remain.min(u64::from(row.chunk_bytes)) as u32;
     let body = RequestBody::BlobSlice {
@@ -87,9 +82,9 @@ pub(crate) fn chunk_call(row: &UploadRow, url: &str) -> HttpCall {
         CompactString::from("1.0.0"),
     ));
     HttpCall {
-        req_id: req_id_for(row.upload_id),
+        req_id,
         method: HttpMethod::Patch,
-        target: target_of(url),
+        target,
         headers,
         body,
         timeout_ms: 0,
@@ -97,10 +92,6 @@ pub(crate) fn chunk_call(row: &UploadRow, url: &str) -> HttpCall {
         dedupe: None,
         endpoint: None,
     }
-}
-
-fn target_of(url: &str) -> Target {
-    Target::Session(CompactString::from(url))
 }
 
 fn digits(value: u64) -> CompactString {

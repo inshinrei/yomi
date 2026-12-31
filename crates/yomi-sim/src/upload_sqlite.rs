@@ -5,13 +5,16 @@ use std::path::{Path, PathBuf};
 use yomi_apple::NativeStore;
 use yomi_id::{EntityKey, EntityKind, LocalPayload};
 use yomi_net::{
-    HostOutcome, HostResult, HttpMethod, NetMachine, NetOut, RequestBody, UploadQueue, UploadSpec,
+    HostOutcome, HostResult, HttpMethod, NetMachine, NetOut, RequestBody, UploadAck, UploadQueue,
+    UploadSpec,
 };
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{BlobId, ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
 
 const CHAT_A: u64 = 11;
 const CHAT_B: u64 = 22;
+const MSG_A: u64 = 101;
+const MSG_B: u64 = 102;
 
 fn key(local: u64) -> EntityKey {
     EntityKey {
@@ -82,15 +85,15 @@ fn reply(
             etag: None,
         },
     );
-    outcome.upload_offset = offset;
-    outcome.upload_url = url.map(Into::into);
-    queue.note_outcome(&outcome);
+    outcome.upload = Some(UploadAck {
+        offset,
+        url: url.map(Into::into),
+    });
     out.clear();
-    machine.on_outcome(outcome, 1, 0, out);
     store
         .write_tx(|tx| {
             queue
-                .settle(tx, out)
+                .on_outcome(tx, machine, outcome, 1, 0, out)
                 .map_err(|_| yomi_storage::StorageError::Constraint)
         })
         .unwrap();
@@ -118,7 +121,11 @@ fn sqlite_v7_upgrades_to_upload_jobs_and_barriers() {
             Ok(())
         })
         .unwrap();
-    assert!(store.read_tx(|rx| rx.send_barrier_held(1, CHAT_A)).unwrap());
+    assert!(
+        store
+            .read_tx(|rx| rx.upload_parent_held(1, CHAT_A))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -132,10 +139,10 @@ fn sqlite_crash_resume_uses_acked_offset_and_holds_barrier() {
             queue
                 .enqueue(tx, &spec(), 1)
                 .map_err(|_| yomi_storage::StorageError::Constraint)?;
-            let payload = LocalPayload::encode(1, key(CHAT_A), &[]).unwrap();
-            OutboxWorker::enqueue_in_tx(tx, key(CHAT_A), 1, &payload, 2)?;
-            let payload = LocalPayload::encode(1, key(CHAT_B), &[]).unwrap();
-            OutboxWorker::enqueue_in_tx(tx, key(CHAT_B), 1, &payload, 3)?;
+            let payload = LocalPayload::encode(1, key(MSG_A), &[]).unwrap();
+            OutboxWorker::enqueue_in_tx_for_parent(tx, key(MSG_A), key(CHAT_A), 1, &payload, 2)?;
+            let payload = LocalPayload::encode(1, key(MSG_B), &[]).unwrap();
+            OutboxWorker::enqueue_in_tx_for_parent(tx, key(MSG_B), key(CHAT_B), 1, &payload, 3)?;
             Ok(())
         })
         .unwrap();
@@ -207,7 +214,7 @@ fn sqlite_crash_resume_uses_acked_offset_and_holds_barrier() {
                 .map(|(meta, _, _)| meta.target().local_raw))
         })
         .unwrap();
-    assert_eq!(claimed, Some(CHAT_B));
+    assert_eq!(claimed, Some(MSG_B));
     store
         .write_tx(|tx| {
             queue

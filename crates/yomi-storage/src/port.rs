@@ -49,7 +49,8 @@ pub trait StoreRead: IdRead {
     fn poll_url(&self) -> Result<Option<String>, StorageError>;
     fn upload_row(&self, upload_id: u64) -> Result<Option<UploadRow>, StorageError>;
     fn active_uploads(&self) -> Result<Vec<UploadRow>, StorageError>;
-    fn send_barrier_held(&self, parent_kind: u16, parent_local: u64) -> Result<bool, StorageError>;
+    fn upload_parent_held(&self, parent_kind: u16, parent_local: u64)
+    -> Result<bool, StorageError>;
 }
 
 pub trait StorageTx: IdWrite {
@@ -90,26 +91,17 @@ pub trait StorageTx: IdWrite {
         upload_url: Option<&str>,
     ) -> Result<(), StorageError>;
     fn delete_upload(&mut self, upload_id: u64) -> Result<Option<UploadRow>, StorageError>;
-    fn raise_send_barrier(
+    fn set_outbox_parent(
         &mut self,
+        seq_id: u64,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<(), StorageError>;
-    fn clear_send_barrier(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<(), StorageError>;
-    fn send_barrier_held(
+    fn upload_parent_held(
         &mut self,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<bool, StorageError>;
-    fn upload_count_for_parent(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<u64, StorageError>;
 }
 
 /// One lease read plus alias-resolved remote/marker presence.

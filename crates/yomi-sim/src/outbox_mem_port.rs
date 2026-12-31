@@ -117,11 +117,12 @@ impl StoreRead for MemOutbox {
         Ok(rows)
     }
 
-    fn send_barrier_held(&self, parent_kind: u16, parent_local: u64) -> Result<bool, StorageError> {
-        Ok(self
-            .barriers
-            .iter()
-            .any(|barrier| barrier.0 == parent_kind && barrier.1 == parent_local))
+    fn upload_parent_held(
+        &self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<bool, StorageError> {
+        Ok(self.mem_upload_held(parent_kind, parent_local))
     }
 }
 

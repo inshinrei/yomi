@@ -317,8 +317,8 @@ SELECT seq_id, target_kind, target_local, waiting_kind, waiting_local,
 FROM outbox
 WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
     AND NOT EXISTS (
-        SELECT 1 FROM send_barrier
-        WHERE parent_kind = outbox.target_kind AND parent_local = outbox.target_local
+        SELECT 1 FROM upload_job
+        WHERE parent_kind = outbox.parent_kind AND parent_local = outbox.parent_local
     )
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";
@@ -414,8 +414,8 @@ SELECT seq_id, target_kind, target_local, waiting_kind, waiting_local,
 FROM outbox
 WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms <= ?2
     AND NOT EXISTS (
-        SELECT 1 FROM send_barrier
-        WHERE parent_kind = outbox.target_kind AND parent_local = outbox.target_local
+        SELECT 1 FROM upload_job
+        WHERE parent_kind = outbox.parent_kind AND parent_local = outbox.parent_local
     )
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";

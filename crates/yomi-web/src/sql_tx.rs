@@ -116,35 +116,20 @@ impl StorageTx for Writer<'_> {
         crate::sql_upload::delete_upload(self.conn, upload_id)
     }
 
-    fn raise_send_barrier(
+    fn set_outbox_parent(
         &mut self,
+        seq_id: u64,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<(), StorageError> {
-        crate::sql_upload::raise_send_barrier(self.conn, parent_kind, parent_local)
+        crate::sql_upload::set_outbox_parent(self.conn, seq_id, parent_kind, parent_local)
     }
 
-    fn clear_send_barrier(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<(), StorageError> {
-        crate::sql_upload::clear_send_barrier(self.conn, parent_kind, parent_local)
-    }
-
-    fn send_barrier_held(
+    fn upload_parent_held(
         &mut self,
         parent_kind: u16,
         parent_local: u64,
     ) -> Result<bool, StorageError> {
-        crate::sql_upload::send_barrier_held(self.conn, parent_kind, parent_local)
-    }
-
-    fn upload_count_for_parent(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<u64, StorageError> {
-        crate::sql_upload::upload_count_for_parent(self.conn, parent_kind, parent_local)
+        crate::sql_upload::upload_parent_held(self.conn, parent_kind, parent_local)
     }
 }
