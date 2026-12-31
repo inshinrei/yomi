@@ -78,12 +78,11 @@ impl UploadQueue {
         if self.live.len() >= usize::from(self.config.job_cap) {
             return Err(UploadError::Full);
         }
-        if spec.total_bytes == 0 || yomi_storage::url_ok(spec.create_url.as_str()).is_err() {
-            return Err(if spec.total_bytes == 0 {
-                UploadError::Storage
-            } else {
-                UploadError::Url
-            });
+        if spec.total_bytes == 0 {
+            return Err(UploadError::Empty);
+        }
+        if yomi_storage::url_ok(spec.create_url.as_str()).is_err() {
+            return Err(UploadError::Url);
         }
         let chunk = if spec.chunk_bytes == 0 {
             self.config.chunk_bytes
@@ -269,13 +268,8 @@ impl UploadQueue {
             self.terminal(tx, index, UploadEnd::Failed)?;
             return Ok(false);
         };
-        if row.total_bytes == 0 || row.acked_offset >= row.total_bytes {
-            let end = if row.total_bytes == 0 {
-                UploadEnd::Failed
-            } else {
-                UploadEnd::Complete
-            };
-            self.terminal(tx, index, end)?;
+        if row.acked_offset >= row.total_bytes {
+            self.terminal(tx, index, UploadEnd::Complete)?;
             return Ok(false);
         }
         let req_id = self.fresh_req();

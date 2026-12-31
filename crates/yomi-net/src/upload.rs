@@ -55,6 +55,7 @@ pub struct UploadFinish {
 pub enum UploadError {
     Full,
     Url,
+    Empty,
     Storage,
     Net(NetError),
 }

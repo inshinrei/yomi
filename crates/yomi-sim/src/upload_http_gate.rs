@@ -156,21 +156,19 @@ fn offset_above_total_fails_create_and_conflict() {
 fn zero_byte_upload_is_rejected() {
     let mut host = Host::new();
     let err = host.store.write_tx(|tx| {
-        host.queue
-            .enqueue(
-                tx,
-                &yomi_net::UploadSpec {
-                    parent: super::upload_host::key(CHAT_A),
-                    blob: BlobId([1; 16]),
-                    total_bytes: 0,
-                    chunk_bytes: 8,
-                    create_url: "/v1/uploads".into(),
-                },
-                1,
-            )
-            .map_err(|_| yomi_storage::StorageError::Constraint)
+        Ok(host.queue.enqueue(
+            tx,
+            &yomi_net::UploadSpec {
+                parent: super::upload_host::key(CHAT_A),
+                blob: BlobId([1; 16]),
+                total_bytes: 0,
+                chunk_bytes: 8,
+                create_url: "/v1/uploads".into(),
+            },
+            1,
+        ))
     });
-    assert!(err.is_err());
+    assert_eq!(err.unwrap(), Err(yomi_net::UploadError::Empty));
     let stored = host.store.write_tx(|tx| {
         tx.insert_upload(&yomi_storage::UploadInsert {
             parent_kind: 1,
