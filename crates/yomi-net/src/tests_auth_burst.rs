@@ -158,6 +158,8 @@ fn transport_auth_class_is_ignored() {
             retry_after_ms: None,
             auth: AuthClass::RefreshCredentials,
             result: HostResult::Transport,
+            upload_offset: None,
+            upload_url: None,
         },
         1,
         0,

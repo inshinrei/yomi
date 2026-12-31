@@ -37,6 +37,9 @@ mod stream_config;
 mod stream_gap;
 mod stream_machine;
 mod types;
+mod upload;
+mod upload_http;
+mod upload_queue;
 
 pub use config::RetryConfig;
 pub use etag_poll::{
@@ -61,6 +64,8 @@ pub use types::{
     HostOutcome, HostResult, HttpCall, HttpMethod, HttpRequestEffect, NetAbort, NetError,
     NetFinish, NetOut, RecoverKind, RecoverResult, RequestBody, RequestScope, RetryLimit, Target,
 };
+pub use upload::{UploadConfig, UploadEnd, UploadError, UploadFinish, UploadJob, UploadSpec};
+pub use upload_queue::UploadQueue;
 
 #[cfg(test)]
 mod tests_auth;
@@ -98,6 +103,8 @@ mod tests_stream_pause;
 mod tests_stream_review;
 #[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod tests_upload;
 
 const _: () = {
     use core::mem::{align_of, size_of};
@@ -131,6 +138,9 @@ const _: () = {
     assert!(size_of::<RecoverKind>() == 1 && align_of::<RecoverKind>() == 1);
     assert!(size_of::<AuthRecover>() == 16 && align_of::<AuthRecover>() == 8);
     assert!(size_of::<RecoverResult>() == 16 && align_of::<RecoverResult>() == 8);
+    assert!(size_of::<UploadConfig>() == 8 && align_of::<UploadConfig>() == 4);
+    assert!(size_of::<UploadEnd>() == 1 && align_of::<UploadEnd>() == 1);
+    assert!(size_of::<UploadError>() == 1 && align_of::<UploadError>() == 1);
 };
 
 #[cfg(target_pointer_width = "64")]
@@ -139,7 +149,11 @@ const _: () = {
     assert!(size_of::<Target>() == 32 && align_of::<Target>() == 8);
     assert!(size_of::<HttpCall>() == 408 && align_of::<HttpCall>() == 8);
     assert!(size_of::<HttpRequestEffect>() == 384 && align_of::<HttpRequestEffect>() == 8);
-    assert!(size_of::<HostOutcome>() == 80 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<HostOutcome>() == 120 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<UploadJob>() == 88 && align_of::<UploadJob>() == 8);
+    assert!(size_of::<UploadSpec>() == 72 && align_of::<UploadSpec>() == 8);
+    assert!(size_of::<UploadFinish>() == 32 && align_of::<UploadFinish>() == 8);
+    assert!(size_of::<UploadQueue>() == 56 && align_of::<UploadQueue>() == 8);
     assert!(size_of::<HostResult>() == 56 && align_of::<HostResult>() == 8);
     assert!(size_of::<NetFinish>() == 64 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 88 && align_of::<NetOut>() == 8);
@@ -165,7 +179,11 @@ const _: () = {
     assert!(size_of::<Target>() == 16 && align_of::<Target>() == 4);
     assert!(size_of::<HttpCall>() == 240 && align_of::<HttpCall>() == 8);
     assert!(size_of::<HttpRequestEffect>() == 216 && align_of::<HttpRequestEffect>() == 8);
-    assert!(size_of::<HostOutcome>() == 56 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<HostOutcome>() == 80 && align_of::<HostOutcome>() == 8);
+    assert!(size_of::<UploadJob>() == 72 && align_of::<UploadJob>() == 8);
+    assert!(size_of::<UploadSpec>() == 56 && align_of::<UploadSpec>() == 8);
+    assert!(size_of::<UploadFinish>() == 32 && align_of::<UploadFinish>() == 8);
+    assert!(size_of::<UploadQueue>() == 32 && align_of::<UploadQueue>() == 4);
     assert!(size_of::<HostResult>() == 28 && align_of::<HostResult>() == 4);
     assert!(size_of::<NetFinish>() == 40 && align_of::<NetFinish>() == 8);
     assert!(size_of::<NetOut>() == 56 && align_of::<NetOut>() == 8);

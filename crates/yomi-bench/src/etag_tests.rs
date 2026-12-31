@@ -46,6 +46,8 @@ fn http_304_path_from_host_outcome_to_reschedule_allocates_nothing() {
             body: Vec::new(),
             etag: Some(LONG_ETAG.into()),
         },
+        upload_offset: None,
+        upload_url: None,
     };
     {
         let _guard = NoAllocGuard::new();

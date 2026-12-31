@@ -5,9 +5,13 @@ mod outbox_lease;
 #[cfg(test)]
 mod outbox_mem;
 #[cfg(test)]
+mod outbox_mem_help;
+#[cfg(test)]
 mod outbox_mem_id;
 #[cfg(test)]
 mod outbox_mem_port;
+#[cfg(test)]
+mod outbox_mem_upload;
 mod replay;
 mod rng;
 mod sim;
@@ -75,3 +79,9 @@ mod etag_http;
 
 #[cfg(test)]
 mod etag_sqlite;
+
+#[cfg(test)]
+mod upload_http;
+
+#[cfg(test)]
+mod upload_sqlite;

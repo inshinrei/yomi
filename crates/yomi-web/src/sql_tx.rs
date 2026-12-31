@@ -84,4 +84,67 @@ impl StorageTx for Writer<'_> {
     fn clear_poll_url(&mut self) -> Result<(), StorageError> {
         crate::sql_poll::clear_poll_url(self.conn)
     }
+
+    fn insert_upload(&mut self, row: &yomi_storage::UploadInsert<'_>) -> Result<u64, StorageError> {
+        crate::sql_upload::insert_upload(self.conn, row)
+    }
+
+    fn upload_row(
+        &mut self,
+        upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        crate::sql_upload::upload_row(self.conn, upload_id)
+    }
+
+    fn active_uploads(&mut self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
+        crate::sql_upload::active_uploads(self.conn)
+    }
+
+    fn ack_upload(
+        &mut self,
+        upload_id: u64,
+        acked_offset: u64,
+        upload_url: Option<&str>,
+    ) -> Result<(), StorageError> {
+        crate::sql_upload::ack_upload(self.conn, upload_id, acked_offset, upload_url)
+    }
+
+    fn delete_upload(
+        &mut self,
+        upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        crate::sql_upload::delete_upload(self.conn, upload_id)
+    }
+
+    fn raise_send_barrier(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<(), StorageError> {
+        crate::sql_upload::raise_send_barrier(self.conn, parent_kind, parent_local)
+    }
+
+    fn clear_send_barrier(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<(), StorageError> {
+        crate::sql_upload::clear_send_barrier(self.conn, parent_kind, parent_local)
+    }
+
+    fn send_barrier_held(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<bool, StorageError> {
+        crate::sql_upload::send_barrier_held(self.conn, parent_kind, parent_local)
+    }
+
+    fn upload_count_for_parent(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<u64, StorageError> {
+        crate::sql_upload::upload_count_for_parent(self.conn, parent_kind, parent_local)
+    }
 }

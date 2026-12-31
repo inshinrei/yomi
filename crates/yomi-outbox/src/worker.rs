@@ -53,7 +53,27 @@ impl OutboxWorker {
         }
     }
 
+    /// Raise a durable per-parent send-order barrier. Later claims skip this parent.
+    pub fn raise_send_barrier(
+        tx: &mut dyn StorageTx,
+        parent: EntityKey,
+    ) -> Result<(), StorageError> {
+        let parent = crate::canonical_key(tx, parent)?;
+        tx.raise_send_barrier(parent.kind.0, parent.local_raw)
+    }
+
+    /// Clear a per-parent send-order barrier so waiting sends can claim.
+    pub fn clear_send_barrier(
+        tx: &mut dyn StorageTx,
+        parent: EntityKey,
+    ) -> Result<(), StorageError> {
+        let parent = crate::canonical_key(tx, parent)?;
+        tx.clear_send_barrier(parent.kind.0, parent.local_raw)
+    }
+
     /// Claim next ready entry ordered by `(created_at_ms ASC, seq_id ASC)`.
+    /// Rows whose target parent has an active send-order barrier stay parked.
+    /// Other parents keep `(created_at_ms, seq_id)` order and send immediately.
     pub fn claim_next(
         &mut self,
         tx: &mut dyn StorageTx,

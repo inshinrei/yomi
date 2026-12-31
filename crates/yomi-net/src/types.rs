@@ -150,6 +150,10 @@ pub struct HostOutcome {
     pub retry_after_ms: Option<u32>,
     pub auth: AuthClass,
     pub result: HostResult,
+    /// Host-parsed tus `Upload-Offset` or Content-Range/Range acknowledgement.
+    pub upload_offset: Option<u64>,
+    /// Host-parsed upload `Location`. Stays inside the net boundary.
+    pub upload_url: Option<CompactString>,
 }
 
 impl HostOutcome {
@@ -161,6 +165,8 @@ impl HostOutcome {
             retry_after_ms: None,
             auth: AuthClass::NotAuth,
             result,
+            upload_offset: None,
+            upload_url: None,
         }
     }
 }

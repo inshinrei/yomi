@@ -163,6 +163,69 @@ impl StorageTx for FailTx<'_> {
     fn clear_poll_url(&mut self) -> Result<(), StorageError> {
         self.tx.clear_poll_url()
     }
+
+    fn insert_upload(&mut self, row: &yomi_storage::UploadInsert<'_>) -> Result<u64, StorageError> {
+        self.tx.insert_upload(row)
+    }
+
+    fn upload_row(
+        &mut self,
+        upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        self.tx.upload_row(upload_id)
+    }
+
+    fn active_uploads(&mut self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
+        self.tx.active_uploads()
+    }
+
+    fn ack_upload(
+        &mut self,
+        upload_id: u64,
+        acked_offset: u64,
+        upload_url: Option<&str>,
+    ) -> Result<(), StorageError> {
+        self.tx.ack_upload(upload_id, acked_offset, upload_url)
+    }
+
+    fn delete_upload(
+        &mut self,
+        upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        self.tx.delete_upload(upload_id)
+    }
+
+    fn raise_send_barrier(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<(), StorageError> {
+        self.tx.raise_send_barrier(parent_kind, parent_local)
+    }
+
+    fn clear_send_barrier(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<(), StorageError> {
+        self.tx.clear_send_barrier(parent_kind, parent_local)
+    }
+
+    fn send_barrier_held(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<bool, StorageError> {
+        self.tx.send_barrier_held(parent_kind, parent_local)
+    }
+
+    fn upload_count_for_parent(
+        &mut self,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<u64, StorageError> {
+        self.tx.upload_count_for_parent(parent_kind, parent_local)
+    }
 }
 
 #[test]

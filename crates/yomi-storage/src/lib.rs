@@ -12,6 +12,8 @@ mod row;
 mod schema;
 mod schema_ack;
 mod schema_poll;
+mod schema_upload;
+mod upload;
 
 pub use blob::{
     BlobHostHook, BlobId, BlobIndex, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql,
@@ -54,6 +56,12 @@ pub use schema_poll::{
     DELETE_POLL_URL_SQL, POLL_CURSOR_SQL_V7, POLL_URL_MAX_BYTES, SELECT_POLL_URL_SQL,
     UPSERT_POLL_URL_SQL,
 };
+pub use schema_upload::{
+    COUNT_UPLOAD_PARENT_SQL, COUNT_UPLOAD_SQL, DELETE_BARRIER_SQL, DELETE_UPLOAD_SQL,
+    INSERT_BARRIER_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL, SELECT_BARRIER_SQL, SELECT_UPLOAD_SQL,
+    UPDATE_UPLOAD_SQL, UPLOAD_CHUNK_BYTES, UPLOAD_JOB_CAP, UPLOAD_SQL_V8, UPLOAD_URL_MAX_BYTES,
+};
+pub use upload::{UploadInsert, UploadRow, UploadSql, offset_ok, upload_row_from_sql, url_ok};
 
 #[cfg(test)]
 mod blob_tests;
@@ -69,6 +77,22 @@ const _: () = {
     assert!(size_of::<crate::BlobId>() == 16 && align_of::<crate::BlobId>() == 8);
     assert!(size_of::<crate::EvictionClass>() == 1 && align_of::<crate::EvictionClass>() == 1);
     assert!(size_of::<crate::BlobMeta>() == 40 && align_of::<crate::BlobMeta>() == 8);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<UploadRow>() == 112 && align_of::<UploadRow>() == 8);
+    assert!(size_of::<UploadInsert<'static>>() == 64 && align_of::<UploadInsert<'static>>() == 8);
+    assert!(size_of::<UploadSql<'_>>() == 120 && align_of::<UploadSql<'_>>() == 8);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<UploadRow>() == 88 && align_of::<UploadRow>() == 8);
+    assert!(size_of::<UploadInsert<'static>>() == 56 && align_of::<UploadInsert<'static>>() == 8);
+    assert!(size_of::<UploadSql<'_>>() == 88 && align_of::<UploadSql<'_>>() == 8);
 };
 
 #[cfg(target_pointer_width = "64")]

@@ -192,6 +192,18 @@ impl StoreRead for Reader<'_> {
     fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
         crate::outbox::OutboxRead::ack_marker(self.conn, kind, local)
     }
+
+    fn upload_row(&self, upload_id: u64) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        crate::sql_upload::upload_row(self.conn, upload_id)
+    }
+
+    fn active_uploads(&self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
+        crate::sql_upload::active_uploads(self.conn)
+    }
+
+    fn send_barrier_held(&self, parent_kind: u16, parent_local: u64) -> Result<bool, StorageError> {
+        crate::sql_upload::send_barrier_held(self.conn, parent_kind, parent_local)
+    }
 }
 
 pub(crate) struct Writer<'conn> {

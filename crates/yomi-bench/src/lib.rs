@@ -51,6 +51,9 @@ mod outbox_v04_tests;
 mod outbox_v05_tests;
 
 #[cfg(test)]
+mod outbox_v05_tx;
+
+#[cfg(test)]
 mod outbox_v06_tests;
 
 #[cfg(test)]
