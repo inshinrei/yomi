@@ -138,6 +138,28 @@ fn cancel_releases_barrier() {
 }
 
 #[test]
+fn cancel_after_direct_offline_releases_the_barrier() {
+    let mut host = Host::new();
+    let id = host.start_upload(CHAT_A, 16);
+    enqueue_msg(&mut host.store, MSG_A, CHAT_A, 2);
+    host.drive();
+    host.out.clear();
+    host.machine.set_online(false, 1, &mut host.out);
+    host.store
+        .write_tx(|tx| {
+            host.queue
+                .cancel(tx, &mut host.machine, id, 1, &mut host.out)
+                .map_err(|_| yomi_storage::StorageError::Constraint)
+        })
+        .unwrap();
+    assert_eq!(
+        host.queue.take_finish().map(|done| done.kind),
+        Some(UploadEnd::Cancelled)
+    );
+    assert_eq!(host.claim(), Some(MSG_A));
+}
+
+#[test]
 fn offline_keeps_barrier_and_does_not_finish() {
     let mut host = Host::new();
     host.start_upload(CHAT_A, 16);

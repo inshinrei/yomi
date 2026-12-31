@@ -187,11 +187,13 @@ impl UploadQueue {
             return Ok(());
         };
         self.live[index].cancel = true;
-        if let Some(req_id) = self.live[index].req_id {
-            machine.cancel(req_id, out);
-            return self.settle(tx, machine, now_ms, out);
+        match self.live[index].req_id {
+            Some(req_id) if machine.tracks(req_id) => {
+                machine.cancel(req_id, out);
+                self.settle(tx, machine, now_ms, out)
+            }
+            _ => self.terminal(tx, index, UploadEnd::Cancelled),
         }
-        self.terminal(tx, index, UploadEnd::Cancelled)
     }
 
     pub fn take_finish(&mut self) -> Option<UploadFinish> {
@@ -199,15 +201,20 @@ impl UploadQueue {
     }
 
     /// Actionable upload deadline. A gated machine waits for the next release.
-    pub fn next_due_ms(&self, machine: &NetMachine, _now_ms: u64) -> Option<u64> {
+    pub fn next_due_ms(&self, machine: &NetMachine, now_ms: u64) -> Option<u64> {
         self.live
             .iter()
-            .filter(|live| {
-                !live.cancel
-                    && live.req_id.is_none_or(|req_id| !machine.tracks(req_id))
-                    && target_ready(live.url.as_str(), machine)
+            .filter_map(|live| {
+                if live.cancel {
+                    return live
+                        .req_id
+                        .is_none_or(|req_id| !machine.tracks(req_id))
+                        .then_some(now_ms);
+                }
+                (live.req_id.is_none_or(|req_id| !machine.tracks(req_id))
+                    && target_ready(live.url.as_str(), machine))
+                .then_some(live.due_ms)
             })
-            .map(|live| live.due_ms)
             .min()
     }
 
