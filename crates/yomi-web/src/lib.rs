@@ -27,6 +27,8 @@ mod sql_rewrite;
 #[cfg(target_arch = "wasm32")]
 mod sql_tx;
 #[cfg(target_arch = "wasm32")]
+mod sql_upload;
+#[cfg(target_arch = "wasm32")]
 mod store;
 
 pub use choice::{

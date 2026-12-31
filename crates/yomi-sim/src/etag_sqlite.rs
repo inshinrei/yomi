@@ -128,6 +128,7 @@ impl Drive<'_> {
                     },
                     etag: etag.map(Into::into),
                 },
+                upload: None,
             },
             now,
             0,

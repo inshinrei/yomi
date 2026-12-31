@@ -202,6 +202,14 @@ impl StoreRead for Reader<'_> {
     fn poll_url(&self) -> Result<Option<String>, StorageError> {
         super::sql_poll::poll_url(self.conn)
     }
+
+    fn upload_row(&self, upload_id: u64) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        super::sql_upload::upload_row(self.conn, upload_id)
+    }
+
+    fn active_uploads(&self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
+        super::sql_upload::active_uploads(self.conn)
+    }
 }
 
 pub(crate) struct Writer<'conn> {

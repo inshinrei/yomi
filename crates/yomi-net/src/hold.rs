@@ -94,7 +94,13 @@ impl ReadyTarget<'_> {
     pub(crate) fn url(self) -> CompactString {
         match self {
             Self::Anonymous(url) => CompactString::from(url),
-            Self::Session { base, path } => join(base, path),
+            Self::Session { base, path } => {
+                if path.starts_with("https://") || path.starts_with("http://") {
+                    CompactString::from(path)
+                } else {
+                    join(base, path)
+                }
+            }
         }
     }
 

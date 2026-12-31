@@ -9,6 +9,7 @@ mod sql_ack;
 mod sql_poll;
 mod sql_rewrite;
 mod sql_tx;
+mod sql_upload;
 mod store;
 mod version;
 
@@ -55,3 +56,6 @@ mod tests_outbox_wait;
 
 #[cfg(test)]
 mod tests_outbox_ack;
+
+#[cfg(test)]
+mod tests_upload;

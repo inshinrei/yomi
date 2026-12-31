@@ -150,6 +150,15 @@ pub struct HostOutcome {
     pub retry_after_ms: Option<u32>,
     pub auth: AuthClass,
     pub result: HostResult,
+    /// Host-parsed upload acknowledgement. Absent on non-upload replies.
+    pub upload: Option<UploadAck>,
+}
+
+/// Host-parsed tus `Upload-Offset` / `Location`, or Content-Range/Range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadAck {
+    pub offset: Option<u64>,
+    pub url: Option<CompactString>,
 }
 
 impl HostOutcome {
@@ -161,6 +170,7 @@ impl HostOutcome {
             retry_after_ms: None,
             auth: AuthClass::NotAuth,
             result,
+            upload: None,
         }
     }
 }
@@ -248,4 +258,5 @@ pub enum NetError {
     Duplicate,
     UnknownEndpoint,
     Rate,
+    Reserved,
 }

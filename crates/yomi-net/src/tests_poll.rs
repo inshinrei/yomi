@@ -29,6 +29,7 @@ pub(crate) fn ok(out: &PollOut, body: Vec<u8>) -> HostOutcome {
             body,
             etag: None,
         },
+        upload: None,
     }
 }
 
@@ -186,6 +187,7 @@ fn first_timeout_retries_immediately_and_second_parks() {
             retry_after_ms: None,
             auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
+            upload: None,
         },
         10,
         &mut out,
@@ -202,6 +204,7 @@ fn first_timeout_retries_immediately_and_second_parks() {
             retry_after_ms: None,
             auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
+            upload: None,
         },
         20,
         &mut out,
@@ -256,6 +259,7 @@ fn non_2xx_and_transport_back_off_from_1s_to_30s() {
                 retry_after_ms: None,
                 auth: crate::AuthClass::NotAuth,
                 result,
+                upload: None,
             },
             now,
             &mut out,
@@ -351,6 +355,7 @@ fn stale_cancel_gen_is_dropped() {
             retry_after_ms: None,
             auth: crate::AuthClass::NotAuth,
             result: HostResult::Timeout,
+            upload: None,
         },
         10,
         &mut out,
@@ -369,6 +374,7 @@ fn stale_cancel_gen_is_dropped() {
                 body: Vec::new(),
                 etag: None,
             },
+            upload: None,
         },
         11,
         &mut out,

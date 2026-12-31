@@ -54,6 +54,8 @@ impl OutboxWorker {
     }
 
     /// Claim next ready entry ordered by `(created_at_ms ASC, seq_id ASC)`.
+    /// Rows whose send-order parent has a live upload stay parked.
+    /// Other parents keep `(created_at_ms, seq_id)` order and send immediately.
     pub fn claim_next(
         &mut self,
         tx: &mut dyn StorageTx,

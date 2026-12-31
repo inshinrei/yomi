@@ -6,12 +6,15 @@ extern crate alloc;
 mod blob;
 mod edge;
 mod error;
+mod http_url;
 mod plan;
 mod port;
 mod row;
 mod schema;
 mod schema_ack;
 mod schema_poll;
+mod schema_upload;
+mod upload;
 
 pub use blob::{
     BlobHostHook, BlobId, BlobIndex, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql,
@@ -22,6 +25,7 @@ pub use edge::{
     payload_refs, persist_err, pins_alias, rewrite_payload,
 };
 pub use error::{DurabilityMode, StorageError};
+pub use http_url::{http_origin, relative_path_ok, same_http_origin, url_bytes_ok};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{
     IdRead, IdWrite, LeaseAck, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark,
@@ -54,6 +58,12 @@ pub use schema_poll::{
     DELETE_POLL_URL_SQL, POLL_CURSOR_SQL_V7, POLL_URL_MAX_BYTES, SELECT_POLL_URL_SQL,
     UPSERT_POLL_URL_SQL,
 };
+pub use schema_upload::{
+    COUNT_UPLOAD_SQL, DELETE_UPLOAD_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL, MAX_OUTBOX_SEQ_SQL,
+    SELECT_UPLOAD_SQL, SET_OUTBOX_PARENT_SQL, UPDATE_UPLOAD_SQL, UPLOAD_CHUNK_BYTES,
+    UPLOAD_JOB_CAP, UPLOAD_SQL_V8, UPLOAD_URL_MAX_BYTES,
+};
+pub use upload::{UploadInsert, UploadRow, UploadSql, offset_ok, upload_row_from_sql, url_ok};
 
 #[cfg(test)]
 mod blob_tests;
@@ -69,6 +79,22 @@ const _: () = {
     assert!(size_of::<crate::BlobId>() == 16 && align_of::<crate::BlobId>() == 8);
     assert!(size_of::<crate::EvictionClass>() == 1 && align_of::<crate::EvictionClass>() == 1);
     assert!(size_of::<crate::BlobMeta>() == 40 && align_of::<crate::BlobMeta>() == 8);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<UploadRow>() == 120 && align_of::<UploadRow>() == 8);
+    assert!(size_of::<UploadInsert<'static>>() == 64 && align_of::<UploadInsert<'static>>() == 8);
+    assert!(size_of::<UploadSql<'_>>() == 128 && align_of::<UploadSql<'_>>() == 8);
+};
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<UploadRow>() == 96 && align_of::<UploadRow>() == 8);
+    assert!(size_of::<UploadInsert<'static>>() == 56 && align_of::<UploadInsert<'static>>() == 8);
+    assert!(size_of::<UploadSql<'_>>() == 96 && align_of::<UploadSql<'_>>() == 8);
 };
 
 #[cfg(target_pointer_width = "64")]

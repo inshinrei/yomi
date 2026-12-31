@@ -81,6 +81,7 @@ fn retry_after_blocks_the_endpoint_and_the_retry() {
                 body: Vec::new(),
                 etag: None,
             },
+            upload: None,
         },
         0,
         0,

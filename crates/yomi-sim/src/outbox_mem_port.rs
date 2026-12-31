@@ -102,6 +102,20 @@ impl StoreRead for MemOutbox {
     fn poll_url(&self) -> Result<Option<String>, StorageError> {
         Ok(self.poll_url.clone())
     }
+
+    fn upload_row(&self, upload_id: u64) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        Ok(self
+            .uploads
+            .iter()
+            .find(|row| row.upload_id == upload_id)
+            .cloned())
+    }
+
+    fn active_uploads(&self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
+        let mut rows = self.uploads.clone();
+        rows.sort_by_key(|row| (row.created_at_ms, row.upload_id));
+        Ok(rows)
+    }
 }
 
 impl StoragePort for MemOutbox {

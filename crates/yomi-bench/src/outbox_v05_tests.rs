@@ -7,8 +7,8 @@ use yomi_apple::NativeStore;
 use yomi_id::{BindOutcome, CodecBoundary, CodecCap, CodecError, EncodeWait, IdDecode};
 use yomi_outbox::OutboxWorker;
 use yomi_storage::{
-    DurabilityMode, IdRow, IdWrite, LeaseWrite, Migration, OutboxClaim, OutboxFail, OutboxInsert,
-    OutboxPark, OutboxRow, OutboxState, RemoteKey, StorageError, StoragePort, StorageTx, StoreRead,
+    DurabilityMode, IdRow, IdWrite, Migration, RemoteKey, StorageError, StoragePort, StorageTx,
+    StoreRead,
 };
 
 use super::outbox_v03_support::{
@@ -23,19 +23,19 @@ pub(crate) struct CountStore<'a> {
 }
 
 pub(crate) struct CountTx<'a> {
-    tx: &'a mut dyn StorageTx,
-    reads: Rc<Cell<u32>>,
-    calls: Rc<Cell<u32>>,
-    parent_aliases: Rc<Cell<u32>>,
+    pub(crate) tx: &'a mut dyn StorageTx,
+    pub(crate) reads: Rc<Cell<u32>>,
+    pub(crate) calls: Rc<Cell<u32>>,
+    pub(crate) parent_aliases: Rc<Cell<u32>>,
 }
 
 impl CountTx<'_> {
-    fn note(&self) {
+    pub(crate) fn note(&self) {
         self.reads.set(self.reads.get().saturating_add(1));
         self.bump();
     }
 
-    fn bump(&self) {
+    pub(crate) fn bump(&self) {
         self.calls.set(self.calls.get().saturating_add(1));
     }
 }
@@ -143,89 +143,6 @@ impl IdWrite for CountTx<'_> {
     fn evict_alias(&mut self) -> Result<(), StorageError> {
         self.bump();
         self.tx.evict_alias()
-    }
-}
-
-impl StorageTx for CountTx<'_> {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
-        self.bump();
-        self.tx.put_entity(kind, local, bytes)
-    }
-    fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
-        self.bump();
-        self.tx.entity_bytes(kind, local)
-    }
-    fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
-        self.bump();
-        self.tx.insert_outbox(row)
-    }
-    fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
-        self.bump();
-        self.tx.outbox_row(seq_id)
-    }
-    fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
-        self.bump();
-        self.tx.outbox_state(seq_id)
-    }
-    fn claim_outbox(
-        &mut self,
-        now_ms: u64,
-        lease_ms: u64,
-    ) -> Result<Option<OutboxClaim>, StorageError> {
-        self.bump();
-        self.tx.claim_outbox(now_ms, lease_ms)
-    }
-    fn fail_outbox(&mut self, fail: &OutboxFail) -> Result<LeaseWrite, StorageError> {
-        self.bump();
-        self.tx.fail_outbox(fail)
-    }
-    fn park_outbox(&mut self, park: &OutboxPark) -> Result<LeaseWrite, StorageError> {
-        self.bump();
-        self.tx.park_outbox(park)
-    }
-    fn wake_outbox(
-        &mut self,
-        waiting_kind: u16,
-        waiting_local: u64,
-    ) -> Result<usize, StorageError> {
-        self.bump();
-        self.tx.wake_outbox(waiting_kind, waiting_local)
-    }
-    fn prune_outbox_dead_letter(
-        &mut self,
-        now_ms: u64,
-        max_age_ms: u64,
-        max_rows: usize,
-    ) -> Result<usize, StorageError> {
-        self.bump();
-        self.tx
-            .prune_outbox_dead_letter(now_ms, max_age_ms, max_rows)
-    }
-    fn put_ack_marker(&mut self, kind: u16, local: u64, marker: &str) -> Result<(), StorageError> {
-        self.bump();
-        self.tx.put_ack_marker(kind, local, marker)
-    }
-    fn complete_outbox(&mut self, seq_id: u64, lease_gen: u64) -> Result<LeaseWrite, StorageError> {
-        self.bump();
-        self.tx.complete_outbox(seq_id, lease_gen)
-    }
-    fn lease_ack(
-        &mut self,
-        seq_id: u64,
-        lease_gen: u64,
-    ) -> Result<Option<yomi_storage::LeaseAck>, StorageError> {
-        self.bump();
-        self.tx.lease_ack(seq_id, lease_gen)
-    }
-
-    fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError> {
-        self.bump();
-        self.tx.put_poll_url(url)
-    }
-
-    fn clear_poll_url(&mut self) -> Result<(), StorageError> {
-        self.bump();
-        self.tx.clear_poll_url()
     }
 }
 

@@ -101,6 +101,7 @@ impl Host {
             retry_after_ms: None,
             auth: yomi_net::AuthClass::NotAuth,
             result,
+            upload: None,
         };
         let jitter = self.sim.draw().unwrap();
         self.machine

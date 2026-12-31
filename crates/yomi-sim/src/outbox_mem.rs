@@ -3,6 +3,8 @@ use yomi_storage::{
     OutboxRow, OutboxState, StorageError, StorageTx,
 };
 
+use super::outbox_mem_help::state_of;
+
 #[derive(Clone, Debug)]
 pub(crate) struct MemRow {
     pub(crate) seq_id: u64,
@@ -20,6 +22,8 @@ pub(crate) struct MemRow {
     pub(crate) attempts: u8,
     pub(crate) status: u8,
     pub(crate) claimable: bool,
+    pub(crate) parent_kind: Option<u16>,
+    pub(crate) parent_local: Option<u64>,
 }
 
 /// In-memory outbox used by deterministic F-018 scenarios on every target.
@@ -28,12 +32,14 @@ pub struct MemOutbox {
     pub(crate) rows: Vec<MemRow>,
     pub(crate) ids: Vec<IdRow>,
     pub(crate) aliases: Vec<(u16, u64, u64, u64)>,
-    next_seq: u64,
+    pub(crate) next_seq: u64,
     pub(crate) high: u64,
     pub(crate) alias_ord: u64,
     pub(crate) marker_ord: u64,
     pub(crate) markers: Vec<(u16, u64, String, u64)>,
     pub(crate) poll_url: Option<String>,
+    pub(crate) uploads: Vec<yomi_storage::UploadRow>,
+    pub(crate) next_upload: u64,
 }
 
 impl MemOutbox {
@@ -137,6 +143,8 @@ impl StorageTx for MemOutbox {
             attempts: 0,
             status: 0,
             claimable: true,
+            parent_kind: None,
+            parent_local: None,
         });
         Ok(self.next_seq)
     }
@@ -163,14 +171,24 @@ impl StorageTx for MemOutbox {
         lease_ms: u64,
     ) -> Result<Option<OutboxClaim>, StorageError> {
         self.reconcile(now_ms);
-        let Some(index) = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.claimable && row.status == 0 && row.next_retry_at_ms <= now_ms)
-            .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
-            .map(|(index, _)| index)
-        else {
+        let Some(index) = ({
+            let uploads = &self.uploads;
+            self.rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| {
+                    row.claimable
+                        && row.status == 0
+                        && row.next_retry_at_ms <= now_ms
+                        && !uploads.iter().any(|upload| {
+                            row.parent_kind == Some(upload.parent_kind)
+                                && row.parent_local == Some(upload.parent_local)
+                                && row.seq_id > upload.after_seq
+                        })
+                })
+                .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
+                .map(|(index, _)| index)
+        }) else {
             return Ok(None);
         };
         let lease_until_ms = now_ms.saturating_add(lease_ms);
@@ -347,6 +365,51 @@ impl StorageTx for MemOutbox {
         self.poll_url = None;
         Ok(())
     }
+
+    fn insert_upload(&mut self, row: &yomi_storage::UploadInsert<'_>) -> Result<u64, StorageError> {
+        self.mem_insert_upload(row)
+    }
+
+    fn upload_row(
+        &mut self,
+        upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        self.mem_upload_row(upload_id)
+    }
+
+    fn active_uploads(&mut self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
+        Ok(self.mem_active_uploads())
+    }
+
+    fn ack_upload(
+        &mut self,
+        upload_id: u64,
+        acked_offset: u64,
+        upload_url: Option<&str>,
+    ) -> Result<(), StorageError> {
+        self.mem_ack_upload(upload_id, acked_offset, upload_url)
+    }
+
+    fn delete_upload(
+        &mut self,
+        upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        self.mem_delete_upload(upload_id)
+    }
+
+    fn set_outbox_parent(
+        &mut self,
+        seq_id: u64,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<(), StorageError> {
+        let Some(row) = self.rows.iter_mut().find(|row| row.seq_id == seq_id) else {
+            return Err(StorageError::Constraint);
+        };
+        row.parent_kind = Some(parent_kind);
+        row.parent_local = Some(parent_local);
+        Ok(())
+    }
 }
 
 impl MemOutbox {
@@ -354,93 +417,5 @@ impl MemOutbox {
         self.markers
             .retain(|marker| !(marker.0 == kind && marker.1 == dropped));
         Ok(())
-    }
-}
-
-impl MemOutbox {
-    fn canon(&self, kind: u16, local: u64) -> Result<u64, StorageError> {
-        let Some(winner) = self
-            .aliases
-            .iter()
-            .find(|alias| alias.0 == kind && alias.1 == local)
-            .map(|alias| alias.2)
-        else {
-            return Ok(local);
-        };
-        if self
-            .aliases
-            .iter()
-            .any(|alias| alias.0 == kind && alias.1 == winner)
-        {
-            return Err(StorageError::Constraint);
-        }
-        Ok(winner)
-    }
-
-    fn acked_local(&self, kind: u16, local: u64) -> Result<bool, StorageError> {
-        let canonical = self.canon(kind, local)?;
-        let bound = self
-            .ids
-            .iter()
-            .any(|row| row.kind == kind && (row.local == local || row.local == canonical));
-        let marked = self
-            .markers
-            .iter()
-            .any(|marker| marker.0 == kind && (marker.1 == local || marker.1 == canonical));
-        Ok(bound || marked)
-    }
-
-    fn evict_markers(&mut self) {
-        if (self.markers.len() as u64) <= yomi_storage::ACK_MARKER_RETENTION {
-            return;
-        }
-        self.markers.retain(|marker| {
-            !self
-                .ids
-                .iter()
-                .any(|row| row.kind == marker.0 && row.local == marker.1)
-        });
-        let extra = (self.markers.len() as u64).saturating_sub(yomi_storage::ACK_MARKER_RETENTION);
-        if extra == 0 {
-            return;
-        }
-        let pins: Vec<(u16, u64)> = self
-            .rows
-            .iter()
-            .filter(|row| row.status != 3)
-            .map(|row| (row.target_kind, row.target_local))
-            .collect();
-        let mut ordered = self.markers.clone();
-        ordered.sort_by_key(|marker| marker.3);
-        let mut drop = Vec::new();
-        for marker in ordered {
-            if drop.len() as u64 >= extra {
-                break;
-            }
-            if pins.contains(&(marker.0, marker.1)) {
-                continue;
-            }
-            drop.push((marker.0, marker.1));
-        }
-        self.markers
-            .retain(|marker| !drop.contains(&(marker.0, marker.1)));
-    }
-}
-
-fn state_of(row: &MemRow) -> OutboxState {
-    OutboxState {
-        seq_id: row.seq_id,
-        target_kind: row.target_kind,
-        target_local: row.target_local,
-        waiting_kind: row.waiting_kind,
-        waiting_local: row.waiting_local,
-        created_at_ms: row.created_at_ms,
-        lease_until_ms: row.lease_until_ms,
-        next_retry_at_ms: row.next_retry_at_ms,
-        attempts: row.attempts,
-        status: row.status,
-        claimable: row.claimable,
-        lease_gen: row.lease_gen,
-        failed_at_ms: row.failed_at_ms,
     }
 }

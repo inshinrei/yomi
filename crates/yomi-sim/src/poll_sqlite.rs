@@ -116,6 +116,7 @@ fn deliver(machine: &mut LongPollMachine, out: &mut PollOut, split: PollSplit, n
                 body: Vec::new(),
                 etag: None,
             },
+            upload: None,
         },
         now_ms,
         out,

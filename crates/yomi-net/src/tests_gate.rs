@@ -62,6 +62,7 @@ fn recovery_flight_parks_session_calls_only() {
                 body: Vec::new(),
                 etag: None,
             },
+            upload: None,
         },
         0,
         0,

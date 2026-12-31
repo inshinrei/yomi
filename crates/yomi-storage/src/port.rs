@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use crate::error::{DurabilityMode, StorageError};
 use crate::plan::Migration;
 use crate::row::{IdRow, RemoteKey};
+use crate::upload::{UploadInsert, UploadRow};
 
 pub trait IdRead {
     fn id_by_local(&self, kind: u16, local: u64) -> Result<Option<IdRow>, StorageError>;
@@ -46,6 +47,8 @@ pub trait StoreRead: IdRead {
     fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError>;
     /// Persisted long-poll cursor. The URL carries no session secrets.
     fn poll_url(&self) -> Result<Option<String>, StorageError>;
+    fn upload_row(&self, upload_id: u64) -> Result<Option<UploadRow>, StorageError>;
+    fn active_uploads(&self) -> Result<Vec<UploadRow>, StorageError>;
 }
 
 pub trait StorageTx: IdWrite {
@@ -76,6 +79,22 @@ pub trait StorageTx: IdWrite {
     fn put_poll_url(&mut self, url: &str) -> Result<(), StorageError>;
     /// Drop the stored poll cursor. The host calls this when resetting the session.
     fn clear_poll_url(&mut self) -> Result<(), StorageError>;
+    fn insert_upload(&mut self, row: &UploadInsert<'_>) -> Result<u64, StorageError>;
+    fn upload_row(&mut self, upload_id: u64) -> Result<Option<UploadRow>, StorageError>;
+    fn active_uploads(&mut self) -> Result<Vec<UploadRow>, StorageError>;
+    fn ack_upload(
+        &mut self,
+        upload_id: u64,
+        acked_offset: u64,
+        upload_url: Option<&str>,
+    ) -> Result<(), StorageError>;
+    fn delete_upload(&mut self, upload_id: u64) -> Result<Option<UploadRow>, StorageError>;
+    fn set_outbox_parent(
+        &mut self,
+        seq_id: u64,
+        parent_kind: u16,
+        parent_local: u64,
+    ) -> Result<(), StorageError>;
 }
 
 /// One lease read plus alias-resolved remote/marker presence.

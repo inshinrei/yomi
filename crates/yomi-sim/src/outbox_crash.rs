@@ -265,6 +265,49 @@ impl StorageTx for MemTxStore {
     fn clear_poll_url(&mut self) -> Result<(), StorageError> {
         Err(StorageError::Constraint)
     }
+
+    fn insert_upload(
+        &mut self,
+        _row: &yomi_storage::UploadInsert<'_>,
+    ) -> Result<u64, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn upload_row(
+        &mut self,
+        _upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn active_uploads(&mut self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn ack_upload(
+        &mut self,
+        _upload_id: u64,
+        _acked_offset: u64,
+        _upload_url: Option<&str>,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn delete_upload(
+        &mut self,
+        _upload_id: u64,
+    ) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
+        Err(StorageError::Constraint)
+    }
+
+    fn set_outbox_parent(
+        &mut self,
+        _seq_id: u64,
+        _parent_kind: u16,
+        _parent_local: u64,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Constraint)
+    }
 }
 
 fn fold(mut hash: u64, bytes: &[u8]) -> u64 {

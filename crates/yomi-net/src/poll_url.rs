@@ -1,5 +1,5 @@
 use compact_str::CompactString;
-use yomi_storage::POLL_URL_MAX_BYTES;
+use yomi_storage::{POLL_URL_MAX_BYTES, http_origin, url_bytes_ok};
 
 use crate::stream::StreamKind;
 
@@ -70,29 +70,20 @@ pub(crate) fn strip_cred_query(url: &str, names: &[CompactString]) -> CompactStr
 }
 
 fn url_ok(url: &str, websocket: bool) -> bool {
-    if url.is_empty() || url.len() > POLL_URL_MAX_BYTES {
-        return false;
-    }
-    if url
-        .bytes()
-        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control() || byte == b'\\')
-    {
+    if url.len() > POLL_URL_MAX_BYTES || !url_bytes_ok(url) {
         return false;
     }
     origin(url, websocket).is_some()
 }
 
 fn origin(url: &str, websocket: bool) -> Option<(&str, &str)> {
-    let (scheme, rest) = if websocket {
-        if let Some(rest) = url.strip_prefix("wss://") {
-            ("wss", rest)
-        } else {
-            ("ws", url.strip_prefix("ws://")?)
-        }
-    } else if let Some(rest) = url.strip_prefix("https://") {
-        ("https", rest)
+    if !websocket {
+        return http_origin(url);
+    }
+    let (scheme, rest) = if let Some(rest) = url.strip_prefix("wss://") {
+        ("wss", rest)
     } else {
-        ("http", url.strip_prefix("http://")?)
+        ("ws", url.strip_prefix("ws://")?)
     };
     if rest.is_empty() || rest.starts_with('/') {
         return None;

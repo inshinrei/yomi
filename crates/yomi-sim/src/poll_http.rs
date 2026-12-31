@@ -79,6 +79,7 @@ impl Host {
                     retry_after_ms: None,
                     auth: yomi_net::AuthClass::NotAuth,
                     result,
+                    upload: None,
                 },
                 self.sim.clock(),
                 &mut self.out,
