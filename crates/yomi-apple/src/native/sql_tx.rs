@@ -124,12 +124,4 @@ impl StorageTx for Writer<'_> {
     ) -> Result<(), StorageError> {
         super::sql_upload::set_outbox_parent(self.conn, seq_id, parent_kind, parent_local)
     }
-
-    fn upload_parent_held(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<bool, StorageError> {
-        super::sql_upload::upload_parent_held(self.conn, parent_kind, parent_local)
-    }
 }

@@ -32,7 +32,7 @@ pub struct MemOutbox {
     pub(crate) rows: Vec<MemRow>,
     pub(crate) ids: Vec<IdRow>,
     pub(crate) aliases: Vec<(u16, u64, u64, u64)>,
-    next_seq: u64,
+    pub(crate) next_seq: u64,
     pub(crate) high: u64,
     pub(crate) alias_ord: u64,
     pub(crate) marker_ord: u64,
@@ -183,6 +183,7 @@ impl StorageTx for MemOutbox {
                         && !uploads.iter().any(|upload| {
                             row.parent_kind == Some(upload.parent_kind)
                                 && row.parent_local == Some(upload.parent_local)
+                                && row.seq_id > upload.after_seq
                         })
                 })
                 .min_by_key(|(_, row)| (row.created_at_ms, row.seq_id))
@@ -408,14 +409,6 @@ impl StorageTx for MemOutbox {
         row.parent_kind = Some(parent_kind);
         row.parent_local = Some(parent_local);
         Ok(())
-    }
-
-    fn upload_parent_held(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<bool, StorageError> {
-        Ok(self.mem_upload_held(parent_kind, parent_local))
     }
 }
 

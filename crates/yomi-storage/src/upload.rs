@@ -17,6 +17,7 @@ pub struct UploadRow {
     pub upload_url: Option<String>,
     pub create_url: String,
     pub created_at_ms: u64,
+    pub after_seq: u64,
 }
 
 /// Insert payload for a new upload. Offset starts at 0; URL is unset.
@@ -74,6 +75,7 @@ pub struct UploadSql<'a> {
     pub upload_url: Option<String>,
     pub create_url: String,
     pub created_at_ms: i64,
+    pub after_seq: i64,
 }
 
 pub fn upload_row_from_sql(raw: UploadSql<'_>) -> Result<UploadRow, StorageError> {
@@ -88,6 +90,7 @@ pub fn upload_row_from_sql(raw: UploadSql<'_>) -> Result<UploadRow, StorageError
         upload_url,
         create_url,
         created_at_ms,
+        after_seq,
     } = raw;
     if upload_id <= 0
         || !(0..=65535).contains(&parent_kind)
@@ -96,6 +99,7 @@ pub fn upload_row_from_sql(raw: UploadSql<'_>) -> Result<UploadRow, StorageError
         || chunk_bytes < 1
         || acked_offset < 0
         || created_at_ms < 0
+        || after_seq < 0
         || acked_offset > total_bytes
     {
         return Err(StorageError::Corrupt);
@@ -119,5 +123,6 @@ pub fn upload_row_from_sql(raw: UploadSql<'_>) -> Result<UploadRow, StorageError
         upload_url,
         create_url,
         created_at_ms: created_at_ms as u64,
+        after_seq: after_seq as u64,
     })
 }

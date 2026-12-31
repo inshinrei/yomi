@@ -57,9 +57,9 @@ pub use schema_poll::{
     UPSERT_POLL_URL_SQL,
 };
 pub use schema_upload::{
-    COUNT_UPLOAD_SQL, DELETE_UPLOAD_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL,
-    SELECT_UPLOAD_PARENT_SQL, SELECT_UPLOAD_SQL, SET_OUTBOX_PARENT_SQL, UPDATE_UPLOAD_SQL,
-    UPLOAD_CHUNK_BYTES, UPLOAD_JOB_CAP, UPLOAD_SQL_V8, UPLOAD_URL_MAX_BYTES,
+    COUNT_UPLOAD_SQL, DELETE_UPLOAD_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL, MAX_OUTBOX_SEQ_SQL,
+    SELECT_UPLOAD_SQL, SET_OUTBOX_PARENT_SQL, UPDATE_UPLOAD_SQL, UPLOAD_CHUNK_BYTES,
+    UPLOAD_JOB_CAP, UPLOAD_SQL_V8, UPLOAD_URL_MAX_BYTES,
 };
 pub use upload::{UploadInsert, UploadRow, UploadSql, offset_ok, upload_row_from_sql, url_ok};
 
@@ -82,17 +82,17 @@ const _: () = {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use core::mem::{align_of, size_of};
-    assert!(size_of::<UploadRow>() == 112 && align_of::<UploadRow>() == 8);
+    assert!(size_of::<UploadRow>() == 120 && align_of::<UploadRow>() == 8);
     assert!(size_of::<UploadInsert<'static>>() == 64 && align_of::<UploadInsert<'static>>() == 8);
-    assert!(size_of::<UploadSql<'_>>() == 120 && align_of::<UploadSql<'_>>() == 8);
+    assert!(size_of::<UploadSql<'_>>() == 128 && align_of::<UploadSql<'_>>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     use core::mem::{align_of, size_of};
-    assert!(size_of::<UploadRow>() == 88 && align_of::<UploadRow>() == 8);
+    assert!(size_of::<UploadRow>() == 96 && align_of::<UploadRow>() == 8);
     assert!(size_of::<UploadInsert<'static>>() == 56 && align_of::<UploadInsert<'static>>() == 8);
-    assert!(size_of::<UploadSql<'_>>() == 88 && align_of::<UploadSql<'_>>() == 8);
+    assert!(size_of::<UploadSql<'_>>() == 96 && align_of::<UploadSql<'_>>() == 8);
 };
 
 #[cfg(target_pointer_width = "64")]

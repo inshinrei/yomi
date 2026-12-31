@@ -121,11 +121,7 @@ fn sqlite_v7_upgrades_to_upload_jobs_and_barriers() {
             Ok(())
         })
         .unwrap();
-    assert!(
-        store
-            .read_tx(|rx| rx.upload_parent_held(1, CHAT_A))
-            .unwrap()
-    );
+    assert!(store.read_tx(|rx| rx.upload_row(1)).unwrap().is_some());
 }
 
 #[test]

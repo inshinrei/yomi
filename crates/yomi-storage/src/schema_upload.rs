@@ -40,28 +40,31 @@ CREATE TABLE upload_job (
         AND length(CAST(create_url AS BLOB)) <= 2048
     ),
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    after_seq INTEGER NOT NULL CHECK (after_seq >= 0),
     CHECK (acked_offset <= total_bytes)
 ) STRICT;
-CREATE INDEX upload_job_parent ON upload_job (parent_kind, parent_local, upload_id);
+CREATE INDEX upload_job_parent ON upload_job (parent_kind, parent_local, after_seq);
 CREATE INDEX upload_job_created ON upload_job (created_at_ms, upload_id);
 ";
 
 pub const INSERT_UPLOAD_SQL: &str = "\
 INSERT INTO upload_job (
     parent_kind, parent_local, blob, total_bytes, chunk_bytes, acked_offset,
-    upload_url, create_url, created_at_ms
-) VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL, ?6, ?7)";
+    upload_url, create_url, created_at_ms, after_seq
+) VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL, ?6, ?7, ?8)";
 
 pub const SELECT_UPLOAD_SQL: &str = "\
 SELECT upload_id, parent_kind, parent_local, blob, total_bytes, chunk_bytes,
-    acked_offset, upload_url, create_url, created_at_ms
+    acked_offset, upload_url, create_url, created_at_ms, after_seq
 FROM upload_job WHERE upload_id = ?1";
 
 pub const LIST_UPLOAD_SQL: &str = "\
 SELECT upload_id, parent_kind, parent_local, blob, total_bytes, chunk_bytes,
-    acked_offset, upload_url, create_url, created_at_ms
+    acked_offset, upload_url, create_url, created_at_ms, after_seq
 FROM upload_job
 ORDER BY created_at_ms ASC, upload_id ASC";
+
+pub const MAX_OUTBOX_SEQ_SQL: &str = "SELECT COALESCE(MAX(seq_id), 0) FROM outbox";
 
 pub const COUNT_UPLOAD_SQL: &str = "SELECT count(*) FROM upload_job";
 
@@ -72,6 +75,3 @@ pub const DELETE_UPLOAD_SQL: &str = "DELETE FROM upload_job WHERE upload_id = ?1
 
 pub const SET_OUTBOX_PARENT_SQL: &str = "\
 UPDATE outbox SET parent_kind = ?2, parent_local = ?3 WHERE seq_id = ?1";
-
-pub const SELECT_UPLOAD_PARENT_SQL: &str = "\
-SELECT 1 FROM upload_job WHERE parent_kind = ?1 AND parent_local = ?2 LIMIT 1";

@@ -17,6 +17,7 @@ fn row(offset: u64) -> UploadRow {
         upload_url: Some("/v1/uploads/1".into()),
         create_url: "/v1/uploads".into(),
         created_at_ms: 1,
+        after_seq: 0,
     }
 }
 

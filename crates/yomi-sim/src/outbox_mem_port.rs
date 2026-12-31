@@ -116,14 +116,6 @@ impl StoreRead for MemOutbox {
         rows.sort_by_key(|row| (row.created_at_ms, row.upload_id));
         Ok(rows)
     }
-
-    fn upload_parent_held(
-        &self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<bool, StorageError> {
-        Ok(self.mem_upload_held(parent_kind, parent_local))
-    }
 }
 
 impl StoragePort for MemOutbox {

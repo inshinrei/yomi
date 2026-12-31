@@ -1,9 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use yomi_storage::{
-    COUNT_UPLOAD_SQL, DELETE_UPLOAD_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL,
-    SELECT_UPLOAD_PARENT_SQL, SELECT_UPLOAD_SQL, SET_OUTBOX_PARENT_SQL, StorageError,
-    UPDATE_UPLOAD_SQL, UPLOAD_JOB_CAP, UploadInsert, UploadRow, UploadSql, offset_ok, put_u64,
-    upload_row_from_sql, url_ok,
+    COUNT_UPLOAD_SQL, DELETE_UPLOAD_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL, MAX_OUTBOX_SEQ_SQL,
+    SELECT_UPLOAD_SQL, SET_OUTBOX_PARENT_SQL, StorageError, UPDATE_UPLOAD_SQL, UPLOAD_JOB_CAP,
+    UploadInsert, UploadRow, UploadSql, offset_ok, put_u64, upload_row_from_sql, url_ok,
 };
 
 use crate::sql::{map_err, map_row_err};
@@ -21,6 +20,11 @@ pub(crate) fn insert_upload(
     if count < 0 || count as usize >= UPLOAD_JOB_CAP {
         return Err(StorageError::Constraint);
     }
+    let after_seq: i64 = conn
+        .prepare_cached(MAX_OUTBOX_SEQ_SQL)
+        .map_err(map_err)?
+        .query_row([], |r| r.get(0))
+        .map_err(map_row_err)?;
     conn.prepare_cached(INSERT_UPLOAD_SQL)
         .map_err(map_err)?
         .execute(params![
@@ -31,6 +35,7 @@ pub(crate) fn insert_upload(
             i64::from(row.chunk_bytes),
             row.create_url,
             put_u64(row.now_ms),
+            after_seq,
         ])
         .map_err(map_err)?;
     let id = conn.last_insert_rowid();
@@ -123,23 +128,6 @@ pub(crate) fn set_outbox_parent(
     Ok(())
 }
 
-pub(crate) fn upload_parent_held(
-    conn: &Connection,
-    parent_kind: u16,
-    parent_local: u64,
-) -> Result<bool, StorageError> {
-    let found: Option<i64> = conn
-        .prepare_cached(SELECT_UPLOAD_PARENT_SQL)
-        .map_err(map_err)?
-        .query_row(
-            params![i64::from(parent_kind), put_u64(parent_local)],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(map_row_err)?;
-    Ok(found.is_some())
-}
-
 type RawUpload = (
     i64,
     i64,
@@ -150,6 +138,7 @@ type RawUpload = (
     i64,
     Option<String>,
     String,
+    i64,
     i64,
 );
 
@@ -165,6 +154,7 @@ fn map_upload(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawUpload> {
         row.get(7)?,
         row.get(8)?,
         row.get(9)?,
+        row.get(10)?,
     ))
 }
 
@@ -180,5 +170,6 @@ fn finish_upload(raw: RawUpload) -> Result<UploadRow, StorageError> {
         upload_url: raw.7,
         create_url: raw.8,
         created_at_ms: raw.9,
+        after_seq: raw.10,
     })
 }

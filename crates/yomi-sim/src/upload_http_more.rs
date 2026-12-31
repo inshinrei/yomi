@@ -3,7 +3,7 @@
 use yomi_net::{FinishKind, HttpMethod, NetMachine, NetOut, RequestBody, RequestScope, UploadEnd};
 use yomi_storage::StoragePort;
 
-use super::upload_host::{CHAT_A, Host};
+use super::upload_host::{CHAT_A, CHAT_B, Host};
 
 #[test]
 fn query_without_offset_stalls_then_fails() {
@@ -148,6 +148,87 @@ fn each_attempt_uses_a_fresh_req_id() {
     assert_ne!(first, second);
     assert!(first >= yomi_net::UPLOAD_REQ_BASE);
     assert!(second >= yomi_net::UPLOAD_REQ_BASE);
+}
+
+#[test]
+fn drive_submits_the_next_job_after_the_first_completes() {
+    let mut host = Host::new();
+    let first = host.start_upload(CHAT_A, 16);
+    host.store
+        .write_tx(|tx| tx.ack_upload(first, 16, None))
+        .unwrap();
+    host.start_upload(CHAT_B, 16);
+    host.drive();
+    assert_eq!(
+        host.queue.take_finish().map(|done| done.kind),
+        Some(UploadEnd::Complete)
+    );
+    assert_eq!(host.out.send.len(), 1);
+}
+
+#[test]
+fn bad_stored_url_fails_that_upload_and_drives_the_next() {
+    let mut host = Host::new();
+    host.start_upload(CHAT_A, 16);
+    host.start_upload(CHAT_B, 16);
+    host.store.uploads[0].create_url = "ftp://files.example/x".into();
+    host.drive();
+    assert_eq!(
+        host.queue.take_finish().map(|done| done.kind),
+        Some(UploadEnd::Failed)
+    );
+    assert_eq!(host.out.send.len(), 1);
+    assert!(host.store.read_tx(|rx| rx.upload_row(2)).unwrap().is_some());
+}
+
+#[test]
+fn full_submit_requeues_the_upload() {
+    let mut host = Host::new();
+    host.start_upload(CHAT_A, 16);
+    for req_id in 1..=64 {
+        let call = yomi_net::HttpCall {
+            req_id,
+            method: HttpMethod::Get,
+            target: yomi_net::Target::Anonymous("https://api.example/x".into()),
+            headers: Default::default(),
+            body: RequestBody::Bytes(Vec::new()),
+            timeout_ms: 0,
+            retry: yomi_net::RetryLimit::ExtraTries(0),
+            dedupe: None,
+            endpoint: None,
+        };
+        host.machine.submit(call, 1, &mut host.out).unwrap();
+    }
+    host.drive();
+    assert!(host.queue.take_finish().is_none());
+    assert!(host.store.read_tx(|rx| rx.upload_row(1)).unwrap().is_some());
+    let due = host.queue.next_due_ms(&host.machine, host.now_ms).unwrap();
+    assert!(due > host.now_ms);
+}
+
+#[test]
+fn app_finish_with_req_id_zero_does_not_touch_uploads() {
+    let mut host = Host::new();
+    host.start_upload(CHAT_A, 16);
+    let call = yomi_net::HttpCall {
+        req_id: 0,
+        method: HttpMethod::Get,
+        target: yomi_net::Target::Anonymous("https://api.example/x".into()),
+        headers: Default::default(),
+        body: RequestBody::Bytes(Vec::new()),
+        timeout_ms: 0,
+        retry: yomi_net::RetryLimit::ExtraTries(0),
+        dedupe: None,
+        endpoint: None,
+    };
+    host.out.clear();
+    host.machine.submit(call, 1, &mut host.out).unwrap();
+    let send = host.out.send[0].clone();
+    host.deliver(&send, 200, None, None);
+    assert!(host.queue.take_finish().is_none());
+    assert!(host.store.read_tx(|rx| rx.upload_row(1)).unwrap().is_some());
+    host.drive();
+    assert_eq!(host.out.send.len(), 1);
 }
 
 #[test]

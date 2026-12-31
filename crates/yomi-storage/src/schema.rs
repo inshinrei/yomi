@@ -319,6 +319,7 @@ WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms 
     AND NOT EXISTS (
         SELECT 1 FROM upload_job
         WHERE parent_kind = outbox.parent_kind AND parent_local = outbox.parent_local
+            AND outbox.seq_id > upload_job.after_seq
     )
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";
@@ -416,6 +417,7 @@ WHERE claimable = 1 AND status = 0 AND created_at_ms >= ?1 AND next_retry_at_ms 
     AND NOT EXISTS (
         SELECT 1 FROM upload_job
         WHERE parent_kind = outbox.parent_kind AND parent_local = outbox.parent_local
+            AND outbox.seq_id > upload_job.after_seq
     )
 ORDER BY created_at_ms ASC, seq_id ASC
 LIMIT 1";

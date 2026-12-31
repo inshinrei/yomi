@@ -1,6 +1,5 @@
 use yomi_storage::{
-    BlobId, ID_MIGRATIONS, LIST_UPLOAD_SQL, OUTBOX_READY_SQL, SCHEMA_VERSION,
-    SELECT_UPLOAD_PARENT_SQL, StoragePort,
+    BlobId, ID_MIGRATIONS, LIST_UPLOAD_SQL, OUTBOX_READY_SQL, SCHEMA_VERSION, StoragePort,
 };
 
 use super::store::NativeStore;
@@ -39,7 +38,7 @@ fn v7_rows_survive_the_upload_migration() {
             Ok(())
         })
         .unwrap();
-    assert!(store.read_tx(|rx| rx.upload_parent_held(1, 11)).unwrap());
+    assert!(store.read_tx(|rx| rx.upload_row(1)).unwrap().is_some());
     let row = store.read_tx(|rx| rx.upload_row(1)).unwrap().unwrap();
     assert_eq!(row.acked_offset, 0);
     assert!(row.upload_url.is_none());
@@ -53,9 +52,6 @@ fn claim_and_upload_plans_use_indexes() {
     assert!(ready.contains("SEARCH"), "{ready}");
     assert!(ready.contains("outbox_claim"), "{ready}");
     assert!(!ready.contains("SCAN TABLE outbox"), "{ready}");
-    let barrier = explain(&store, SELECT_UPLOAD_PARENT_SQL);
-    assert!(barrier.contains("SEARCH"), "{barrier}");
-    assert!(barrier.contains("upload_job_parent"), "{barrier}");
     let ready_plan = explain(&store, yomi_storage::OUTBOX_READY_SQL);
     assert!(ready_plan.contains("upload_job_parent"), "{ready_plan}");
     let uploads = explain(&store, LIST_UPLOAD_SQL);

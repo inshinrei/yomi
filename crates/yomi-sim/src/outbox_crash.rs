@@ -308,14 +308,6 @@ impl StorageTx for MemTxStore {
     ) -> Result<(), StorageError> {
         Err(StorageError::Constraint)
     }
-
-    fn upload_parent_held(
-        &mut self,
-        _parent_kind: u16,
-        _parent_local: u64,
-    ) -> Result<bool, StorageError> {
-        Err(StorageError::Constraint)
-    }
 }
 
 fn fold(mut hash: u64, bytes: &[u8]) -> u64 {

@@ -203,14 +203,6 @@ impl StorageTx for FailTx<'_> {
     ) -> Result<(), StorageError> {
         self.tx.set_outbox_parent(seq_id, parent_kind, parent_local)
     }
-
-    fn upload_parent_held(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<bool, StorageError> {
-        self.tx.upload_parent_held(parent_kind, parent_local)
-    }
 }
 
 #[test]

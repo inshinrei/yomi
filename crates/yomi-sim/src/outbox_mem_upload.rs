@@ -24,6 +24,7 @@ impl MemOutbox {
             upload_url: None,
             create_url: row.create_url.to_string(),
             created_at_ms: row.now_ms,
+            after_seq: self.next_seq,
         });
         Ok(upload_id)
     }
@@ -76,11 +77,5 @@ impl MemOutbox {
             return Ok(None);
         };
         Ok(Some(self.uploads.remove(index)))
-    }
-
-    pub(crate) fn mem_upload_held(&self, parent_kind: u16, parent_local: u64) -> bool {
-        self.uploads
-            .iter()
-            .any(|row| row.parent_kind == parent_kind && row.parent_local == parent_local)
     }
 }

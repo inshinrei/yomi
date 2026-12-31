@@ -132,13 +132,4 @@ impl StorageTx for CountTx<'_> {
         self.bump();
         self.tx.set_outbox_parent(seq_id, parent_kind, parent_local)
     }
-
-    fn upload_parent_held(
-        &mut self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<bool, StorageError> {
-        self.bump();
-        self.tx.upload_parent_held(parent_kind, parent_local)
-    }
 }

@@ -200,14 +200,6 @@ impl StoreRead for Reader<'_> {
     fn active_uploads(&self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
         crate::sql_upload::active_uploads(self.conn)
     }
-
-    fn upload_parent_held(
-        &self,
-        parent_kind: u16,
-        parent_local: u64,
-    ) -> Result<bool, StorageError> {
-        crate::sql_upload::upload_parent_held(self.conn, parent_kind, parent_local)
-    }
 }
 
 pub(crate) struct Writer<'conn> {

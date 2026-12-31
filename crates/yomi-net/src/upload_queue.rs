@@ -28,7 +28,7 @@ struct Live {
     step: Step,
     inflight: bool,
     cancel: bool,
-    req_id: u64,
+    req_id: Option<u64>,
     cancel_gen: Option<CancelGen>,
     ack: Option<UploadAck>,
     stall: u8,
@@ -95,7 +95,7 @@ impl UploadQueue {
             step: Step::Create,
             inflight: false,
             cancel: false,
-            req_id: 0,
+            req_id: None,
             cancel_gen: None,
             ack: None,
             stall: 0,
@@ -123,8 +123,9 @@ impl UploadQueue {
                 index += 1;
                 continue;
             }
-            self.submit_one(tx, machine, index, now_ms, out)?;
-            index += 1;
+            if self.submit_one(tx, machine, index, now_ms, out)? {
+                index += 1;
+            }
         }
         self.settle(tx, machine, now_ms, out)
     }
@@ -173,7 +174,9 @@ impl UploadQueue {
         };
         self.live[index].cancel = true;
         if self.live[index].inflight {
-            machine.cancel(self.live[index].req_id, out);
+            if let Some(req_id) = self.live[index].req_id {
+                machine.cancel(req_id, out);
+            }
             return self.settle(tx, machine, now_ms, out);
         }
         self.terminal(tx, index, UploadEnd::Cancelled)
@@ -184,14 +187,14 @@ impl UploadQueue {
     }
 
     /// Actionable upload deadline. Offline queues wait for connectivity.
-    pub fn next_due_ms(&self, machine: &NetMachine, now_ms: u64) -> Option<u64> {
+    pub fn next_due_ms(&self, machine: &NetMachine, _now_ms: u64) -> Option<u64> {
         if !machine.online() {
             return None;
         }
         self.live
             .iter()
             .filter(|live| !live.inflight && !live.cancel)
-            .map(|live| live.due_ms.max(now_ms).min(live.due_ms))
+            .map(|live| live.due_ms)
             .min()
     }
 
@@ -199,7 +202,7 @@ impl UploadQueue {
         let Some(live) = self
             .live
             .iter_mut()
-            .find(|live| live.req_id == outcome.req_id)
+            .find(|live| live.req_id == Some(outcome.req_id))
         else {
             return;
         };
@@ -220,7 +223,11 @@ impl UploadQueue {
         out: &NetOut,
     ) -> Result<(), UploadError> {
         for send in &out.send {
-            if let Some(live) = self.live.iter_mut().find(|live| live.req_id == send.req_id) {
+            if let Some(live) = self
+                .live
+                .iter_mut()
+                .find(|live| live.req_id == Some(send.req_id))
+            {
                 live.cancel_gen = Some(send.cancel_gen);
                 live.inflight = true;
             }
@@ -238,38 +245,46 @@ impl UploadQueue {
         index: usize,
         now_ms: u64,
         out: &mut NetOut,
-    ) -> Result<(), UploadError> {
+    ) -> Result<bool, UploadError> {
         let Some(row) = tx
             .upload_row(self.live[index].upload_id)
             .map_err(|_| UploadError::Storage)?
         else {
-            return self.terminal(tx, index, UploadEnd::Failed);
+            self.terminal(tx, index, UploadEnd::Failed)?;
+            return Ok(false);
         };
         if row.acked_offset >= row.total_bytes {
-            return self.terminal(tx, index, UploadEnd::Complete);
+            self.terminal(tx, index, UploadEnd::Complete)?;
+            return Ok(false);
         }
         let req_id = self.fresh_req();
-        let call = match (self.live[index].step, row.upload_url.as_deref()) {
-            (Step::Create, _) | (_, None) => {
-                let target = upload_target(&row.create_url, machine.api_base())
-                    .map_err(|_| UploadError::Url)?;
-                create_call(&row, req_id, target)
-            }
-            (Step::Query, Some(url)) => {
-                let target =
-                    upload_target(url, machine.api_base()).map_err(|_| UploadError::Url)?;
-                query_call(req_id, target)
-            }
-            (Step::Chunk, Some(url)) => {
-                let target =
-                    upload_target(url, machine.api_base()).map_err(|_| UploadError::Url)?;
-                chunk_call(&row, req_id, target)
-            }
+        let target = match (self.live[index].step, row.upload_url.as_deref()) {
+            (Step::Create, _) | (_, None) => upload_target(&row.create_url, machine.api_base()),
+            (_, Some(url)) => upload_target(url, machine.api_base()),
         };
-        self.live[index].req_id = req_id;
-        machine
-            .submit_upload(call, now_ms, out)
-            .map_err(UploadError::Net)
+        let Ok(target) = target else {
+            self.terminal(tx, index, UploadEnd::Failed)?;
+            return Ok(false);
+        };
+        let call = match (self.live[index].step, row.upload_url.as_deref()) {
+            (Step::Create, _) | (_, None) => create_call(&row, req_id, target),
+            (Step::Query, Some(_)) => query_call(req_id, target),
+            (Step::Chunk, Some(_)) => chunk_call(&row, req_id, target),
+        };
+        self.live[index].req_id = Some(req_id);
+        match machine.submit_upload(call, now_ms, out) {
+            Ok(()) => Ok(true),
+            Err(crate::NetError::Full) => {
+                self.live[index].req_id = None;
+                let delay = retry_delay_ms(machine.config, 0, 0);
+                self.live[index].due_ms = now_ms.saturating_add(u64::from(delay));
+                Ok(true)
+            }
+            Err(_) => {
+                self.terminal(tx, index, UploadEnd::Failed)?;
+                Ok(false)
+            }
+        }
     }
 
     fn on_finish(
@@ -282,12 +297,13 @@ impl UploadQueue {
         let Some(index) = self
             .live
             .iter()
-            .position(|live| live.req_id == finish.req_id)
+            .position(|live| live.req_id == Some(finish.req_id))
         else {
             return Ok(());
         };
         self.live[index].inflight = false;
         self.live[index].cancel_gen = None;
+        self.live[index].req_id = None;
         if self.live[index].cancel {
             return self.terminal(tx, index, UploadEnd::Cancelled);
         }
@@ -318,8 +334,9 @@ impl UploadQueue {
                 let Some(location) = ack.as_ref().and_then(|ack| ack.url.as_deref()) else {
                     return self.stall(tx, machine, now_ms, index);
                 };
-                let url =
-                    resolve_location(location, machine.api_base()).map_err(|_| UploadError::Url)?;
+                let Ok(url) = resolve_location(location, machine.api_base()) else {
+                    return self.terminal(tx, index, UploadEnd::Failed);
+                };
                 if yomi_storage::url_ok(url.as_str()).is_err() {
                     return self.terminal(tx, index, UploadEnd::Failed);
                 }
@@ -441,7 +458,7 @@ fn live_from_row(row: &UploadRow) -> Live {
         },
         inflight: false,
         cancel: false,
-        req_id: 0,
+        req_id: None,
         cancel_gen: None,
         ack: None,
         stall: 0,

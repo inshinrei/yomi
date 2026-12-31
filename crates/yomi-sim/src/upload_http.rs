@@ -70,12 +70,21 @@ fn barrier_survives_restart_and_holds_same_chat() {
     enqueue_msg(&mut host.store, MSG_B, CHAT_B, 3);
     host.queue = UploadQueue::default();
     host.store.read_tx(|rx| host.queue.restore(rx)).unwrap();
-    assert!(
-        host.store
-            .read_tx(|rx| rx.upload_parent_held(1, CHAT_A))
-            .unwrap()
+    assert_eq!(
+        host.store.read_tx(|rx| rx.active_uploads()).unwrap().len(),
+        1
     );
     assert_eq!(host.claim(), Some(MSG_B));
+    assert_eq!(host.claim(), None);
+}
+
+#[test]
+fn earlier_same_chat_send_is_not_parked() {
+    let mut host = Host::new();
+    enqueue_msg(&mut host.store, MSG_A, CHAT_A, 2);
+    host.start_upload(CHAT_A, 16);
+    enqueue_msg(&mut host.store, MSG_A2, CHAT_A, 4);
+    assert_eq!(host.claim(), Some(MSG_A));
     assert_eq!(host.claim(), None);
 }
 
