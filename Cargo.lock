@@ -664,6 +664,12 @@ dependencies = [
 [[package]]
 name = "yomi-query"
 version = "0.0.0"
+dependencies = [
+ "slotmap",
+ "yomi-core",
+ "yomi-id",
+ "yomi-storage",
+]
 
 [[package]]
 name = "yomi-sim"
