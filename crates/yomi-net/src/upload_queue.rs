@@ -1,18 +1,19 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+use compact_str::CompactString;
 use yomi_id::EntityKey;
 use yomi_storage::{StorageError, StorageTx, StoreRead, UPLOAD_JOB_CAP, UploadInsert};
 
 use crate::machine::NetMachine;
 use crate::retry::retry_delay_ms;
-use crate::types::{FinishKind, HostOutcome, NetFinish, NetOut, Target, UploadAck};
+use crate::types::{FinishKind, HostOutcome, NetFinish, NetOut, UploadAck};
 use crate::upload::{
     NO_PROGRESS_LIMIT, UPLOAD_REQ_BASE, UploadConfig, UploadEnd, UploadError, UploadFinish,
     UploadSpec,
 };
 use crate::upload_http::{chunk_call, create_call, query_call};
-use crate::upload_net::live_from_row;
+use crate::upload_net::{live_from_row, target_ready};
 use crate::upload_url::{resolve_location, upload_target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub(crate) struct Live {
     pub(crate) ack: Option<UploadAck>,
     pub(crate) stall: u8,
     pub(crate) due_ms: u64,
+    pub(crate) url: CompactString,
 }
 
 /// Resumable chunked upload queue. Chunks carry `BlobSlice` only.
@@ -109,6 +111,7 @@ impl UploadQueue {
             ack: None,
             stall: 0,
             due_ms: now_ms,
+            url: spec.create_url.clone(),
         });
         Ok(upload_id)
     }
@@ -120,12 +123,14 @@ impl UploadQueue {
         now_ms: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
+        self.settle(tx, machine, now_ms, out)?;
+        self.reconcile(tx, machine, now_ms)?;
         let mut index = 0;
         while index < self.live.len() {
             if self.live[index].req_id.is_some()
                 || self.live[index].cancel
                 || self.live[index].due_ms > now_ms
-                || !self.can_send(tx, machine, index)?
+                || !target_ready(self.live[index].url.as_str(), machine)
             {
                 index += 1;
                 continue;
@@ -146,6 +151,7 @@ impl UploadQueue {
         jitter_u64: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
+        self.reconcile(tx, machine, now_ms)?;
         self.note_ack(machine, &outcome);
         machine.on_outcome(outcome, now_ms, jitter_u64, out);
         self.settle(tx, machine, now_ms, out)
@@ -172,6 +178,7 @@ impl UploadQueue {
         now_ms: u64,
         out: &mut NetOut,
     ) -> Result<(), UploadError> {
+        self.reconcile(tx, machine, now_ms)?;
         let Some(index) = self
             .live
             .iter()
@@ -193,37 +200,43 @@ impl UploadQueue {
 
     /// Actionable upload deadline. A gated machine waits for the next release.
     pub fn next_due_ms(&self, machine: &NetMachine, _now_ms: u64) -> Option<u64> {
-        if !machine.can_send_anonymous() && !machine.can_send_session() {
-            return None;
-        }
         self.live
             .iter()
-            .filter(|live| live.req_id.is_none() && !live.cancel)
+            .filter(|live| {
+                !live.cancel
+                    && live.req_id.is_none_or(|req_id| !machine.tracks(req_id))
+                    && target_ready(live.url.as_str(), machine)
+            })
             .map(|live| live.due_ms)
             .min()
     }
 
-    fn can_send(
-        &self,
+    fn reconcile(
+        &mut self,
         tx: &mut dyn StorageTx,
         machine: &NetMachine,
-        index: usize,
-    ) -> Result<bool, UploadError> {
-        let Some(row) = tx
-            .upload_row(self.live[index].upload_id)
-            .map_err(|_| UploadError::Storage)?
-        else {
-            return Ok(true);
-        };
-        let url = match (self.live[index].step, row.upload_url.as_deref()) {
-            (Step::Create, _) | (_, None) => row.create_url.as_str(),
-            (_, Some(url)) => url,
-        };
-        Ok(match upload_target(url, machine.api_base()) {
-            Ok(Target::Anonymous(_)) => machine.can_send_anonymous(),
-            Ok(Target::Session(_)) => machine.can_send_session(),
-            Err(()) => true,
-        })
+        now_ms: u64,
+    ) -> Result<(), UploadError> {
+        let mut index = 0;
+        while index < self.live.len() {
+            let Some(req_id) = self.live[index].req_id else {
+                index += 1;
+                continue;
+            };
+            if machine.tracks(req_id) {
+                index += 1;
+                continue;
+            }
+            self.live[index].req_id = None;
+            self.live[index].ack = None;
+            if self.live[index].cancel {
+                self.terminal(tx, index, UploadEnd::Cancelled)?;
+                continue;
+            }
+            self.live[index].due_ms = now_ms;
+            index += 1;
+        }
+        Ok(())
     }
 
     fn note_ack(&mut self, machine: &NetMachine, outcome: &HostOutcome) {
@@ -359,6 +372,7 @@ impl UploadQueue {
             }
             tx.ack_upload(upload_id, offset.min(row.total_bytes), Some(url.as_str()))
                 .map_err(|_| UploadError::Storage)?;
+            self.live[index].url = url;
             return self.apply_offset(tx, machine, now_ms, index, offset, Ack::Create);
         }
         let Some(acked) = ack.as_ref().and_then(|ack| ack.offset) else {

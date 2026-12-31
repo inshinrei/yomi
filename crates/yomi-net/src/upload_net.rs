@@ -1,58 +1,14 @@
-use yomi_storage::StorageTx;
+use compact_str::CompactString;
 
-use crate::machine::NetMachine;
-use crate::types::{NetOut, RecoverResult};
-use crate::upload::UploadError;
-use crate::upload_queue::{Live, Step, UploadQueue};
+use crate::upload_queue::{Live, Step};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_storage::UploadRow;
 
-impl UploadQueue {
-    pub fn set_online(
-        &mut self,
-        tx: &mut dyn StorageTx,
-        machine: &mut NetMachine,
-        online: bool,
-        now_ms: u64,
-        out: &mut NetOut,
-    ) -> Result<(), UploadError> {
-        machine.set_online(online, now_ms, out);
-        self.settle(tx, machine, now_ms, out)
-    }
-
-    pub fn set_paused(
-        &mut self,
-        tx: &mut dyn StorageTx,
-        machine: &mut NetMachine,
-        paused: bool,
-        now_ms: u64,
-        out: &mut NetOut,
-    ) -> Result<(), UploadError> {
-        machine.set_paused(paused, now_ms, out);
-        self.settle(tx, machine, now_ms, out)
-    }
-
-    pub fn reset_session(
-        &mut self,
-        tx: &mut dyn StorageTx,
-        machine: &mut NetMachine,
-        now_ms: u64,
-        out: &mut NetOut,
-    ) -> Result<(), UploadError> {
-        machine.reset_session(out);
-        self.settle(tx, machine, now_ms, out)
-    }
-
-    pub fn on_recover(
-        &mut self,
-        tx: &mut dyn StorageTx,
-        machine: &mut NetMachine,
-        result: RecoverResult,
-        now_ms: u64,
-        out: &mut NetOut,
-    ) -> Result<(), UploadError> {
-        machine.on_recover(result, now_ms, out);
-        self.settle(tx, machine, now_ms, out)
+pub(crate) fn target_ready(url: &str, machine: &crate::machine::NetMachine) -> bool {
+    match crate::upload_url::upload_target(url, machine.api_base()) {
+        Ok(crate::types::Target::Anonymous(_)) => machine.can_send_anonymous(),
+        Ok(crate::types::Target::Session(_)) => machine.can_send_session(),
+        Err(()) => true,
     }
 }
 
@@ -73,5 +29,6 @@ pub(crate) fn live_from_row(row: &UploadRow) -> Live {
         ack: None,
         stall: 0,
         due_ms: 0,
+        url: CompactString::from(row.upload_url.as_deref().unwrap_or(row.create_url.as_str())),
     }
 }

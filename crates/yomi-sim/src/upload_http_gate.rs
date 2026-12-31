@@ -9,23 +9,11 @@ use super::upload_host::{CHAT_A, Host};
 fn paused_drive_then_resume_sends_once() {
     let mut host = Host::new();
     host.start_upload(CHAT_A, 16);
-    host.store
-        .write_tx(|tx| {
-            host.queue
-                .set_paused(tx, &mut host.machine, true, 1, &mut host.out)
-                .map_err(|_| yomi_storage::StorageError::Constraint)
-        })
-        .unwrap();
+    host.machine.set_paused(true, 1, &mut host.out);
     host.drive();
     host.drive();
     assert!(host.out.send.is_empty());
-    host.store
-        .write_tx(|tx| {
-            host.queue
-                .set_paused(tx, &mut host.machine, false, 1, &mut host.out)
-                .map_err(|_| yomi_storage::StorageError::Constraint)
-        })
-        .unwrap();
+    host.machine.set_paused(false, 1, &mut host.out);
     host.drive();
     assert_eq!(host.out.send.len(), 1);
 }
@@ -58,22 +46,14 @@ fn auth_recovery_resend_accepts_the_new_attempt() {
         .unwrap();
     let recover = host.out.recover.expect("recover");
     host.out.clear();
-    host.store
-        .write_tx(|tx| {
-            host.queue
-                .on_recover(
-                    tx,
-                    &mut host.machine,
-                    RecoverResult {
-                        recover_id: recover.recover_id,
-                        ok: true,
-                    },
-                    2,
-                    &mut host.out,
-                )
-                .map_err(|_| yomi_storage::StorageError::Constraint)
-        })
-        .unwrap();
+    host.machine.on_recover(
+        RecoverResult {
+            recover_id: recover.recover_id,
+            ok: true,
+        },
+        2,
+        &mut host.out,
+    );
     assert_eq!(host.out.send.len(), 1);
     host.reply(201, Some(0), Some("/v1/uploads/1"));
     let row = host.store.read_tx(|rx| rx.upload_row(1)).unwrap().unwrap();
@@ -86,13 +66,7 @@ fn reset_and_offline_release_the_attempt() {
     host.start_upload(CHAT_A, 16);
     host.drive();
     host.out.clear();
-    host.store
-        .write_tx(|tx| {
-            host.queue
-                .reset_session(tx, &mut host.machine, 1, &mut host.out)
-                .map_err(|_| yomi_storage::StorageError::Constraint)
-        })
-        .unwrap();
+    host.machine.reset_session(&mut host.out);
     assert!(host.store.read_tx(|rx| rx.upload_row(1)).unwrap().is_some());
     host.machine.set_session_live(true, 2, &mut host.out);
     host.drive();

@@ -65,6 +65,10 @@ impl NetMachine {
         self.online && !self.paused
     }
 
+    pub fn tracks(&self, req_id: u64) -> bool {
+        self.taken(req_id)
+    }
+
     fn submit_held(
         &mut self,
         mut call: HttpCall,

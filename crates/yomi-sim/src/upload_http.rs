@@ -144,13 +144,7 @@ fn offline_keeps_barrier_and_does_not_finish() {
     enqueue_msg(&mut host.store, MSG_A, CHAT_A, 2);
     host.drive();
     host.out.clear();
-    host.store
-        .write_tx(|tx| {
-            host.queue
-                .set_online(tx, &mut host.machine, false, 1, &mut host.out)
-                .map_err(|_| yomi_storage::StorageError::Constraint)
-        })
-        .unwrap();
+    host.machine.set_online(false, 1, &mut host.out);
     assert!(host.queue.take_finish().is_none());
     assert_eq!(host.claim(), None);
     assert_eq!(host.queue.next_due_ms(&host.machine, 1), None);
