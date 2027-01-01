@@ -84,13 +84,9 @@ fn witnesses_present() -> bool {
         }
     };
     for name in WITNESSES {
+        let struct_name = format!("struct {name}");
         let sized = format!("size_of::<{name}>");
-        let present = if *name == "BudgetDeltaHeader" {
-            code_has(&size, "DeltaHeader as BudgetDeltaHeader")
-        } else {
-            code_has(&size, &format!("struct {name}"))
-        };
-        if !present || !code_has(&lib, &sized) {
+        if !code_has(&size, &struct_name) || !code_has(&lib, &sized) {
             eprintln!("missing layout witness {name}");
             return false;
         }

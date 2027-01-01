@@ -9,7 +9,7 @@ use yomi_outbox::OutboxWorker;
 use yomi_query::{AppliedOp, QueryEngine, QuerySpec};
 use yomi_storage::{
     EntityParentWrite, EntityWriteOp, ID_MIGRATIONS, SCHEMA_VERSION, StorageError, StoragePort,
-    StorageTx, StoreRead, apply_entity_ops,
+    StorageTx, apply_entity_ops,
 };
 
 const ITEM: EntityKind = EntityKind(1);

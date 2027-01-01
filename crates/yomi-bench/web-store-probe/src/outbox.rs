@@ -373,7 +373,6 @@ fn drain_web(
             &self,
             key: yomi_id::EntityKey,
         ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
-            use yomi_storage::StoreRead;
             self.store
                 .read_tx(|rx| rx.entity_bytes(key.kind.0, key.local_raw))
         }
@@ -382,7 +381,6 @@ fn drain_web(
             &self,
             kind: yomi_id::EntityKind,
         ) -> Result<Vec<yomi_query::ListedRow>, yomi_storage::StorageError> {
-            use yomi_storage::StoreRead;
             let bytes = self.store.read_tx(|rx| rx.entity_bytes(kind.0, 9))?;
             let parent = self.store.read_tx(|rx| rx.entity_parent(kind.0, 9))?;
             Ok(bytes

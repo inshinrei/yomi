@@ -88,3 +88,16 @@ const _: [usize; 10] = [
     core::mem::size_of::<BudgetDeltaHeader>(),
     core::mem::size_of::<BudgetAuthState>(),
 ];
+
+const _: () = {
+    assert!(core::mem::size_of::<yomi_query::DeltaHeader>() == 24);
+    assert!(core::mem::align_of::<yomi_query::DeltaHeader>() == 8);
+    assert!(
+        core::mem::size_of::<yomi_query::DeltaHeader>()
+            == core::mem::size_of::<BudgetDeltaHeader>()
+    );
+    assert!(
+        core::mem::align_of::<yomi_query::DeltaHeader>()
+            == core::mem::align_of::<BudgetDeltaHeader>()
+    );
+};
