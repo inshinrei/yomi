@@ -11,7 +11,7 @@ use yomi_storage::StorageTx;
 use crate::outbox_crash::{CRASH_POINTS, CommitCrash, payload, target};
 
 fn write_pair(tx: &mut dyn StorageTx, now_ms: u64) -> Result<u64, yomi_storage::StorageError> {
-    tx.put_entity(target().kind.0, target().local_raw, b"optimistic")?;
+    tx.put_entity(target().kind.0, target().local_raw, b"optimistic", None)?;
     let payload = payload().map_err(|_| yomi_storage::StorageError::Constraint)?;
     OutboxWorker::enqueue_in_tx(tx, target(), 1, &payload, now_ms)
 }
@@ -24,7 +24,7 @@ fn write_until(
     match crash {
         CommitCrash::BeforeBegin | CommitCrash::AfterCommit => Ok(()),
         CommitCrash::AfterDomain => {
-            tx.put_entity(target().kind.0, target().local_raw, b"optimistic")?;
+            tx.put_entity(target().kind.0, target().local_raw, b"optimistic", None)?;
             Ok(())
         }
         CommitCrash::AfterOutbox | CommitCrash::BeforeCommit => {

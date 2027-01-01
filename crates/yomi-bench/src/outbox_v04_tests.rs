@@ -320,7 +320,7 @@ fn decode_rebind_case(cold: bool) {
     bind(&mut store, &mut worker, &mut warm, CHAT, winner, 10, false).unwrap();
     if cold {
         store
-            .write_tx(|tx| tx.put_entity(CHAT.0, dropped.raw(), b"chat"))
+            .write_tx(|tx| tx.put_entity(CHAT.0, dropped.raw(), b"chat", None))
             .unwrap();
     }
     let mut edge = if cold {

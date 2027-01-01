@@ -57,7 +57,7 @@ const _: () = {
     assert!(size_of::<LifecycleState>() == 16 && align_of::<LifecycleState>() == 8);
     assert!(size_of::<CommandBytes>() == 24 && align_of::<CommandBytes>() == 8);
     assert!(size_of::<NetOutcomeBytes>() == 24 && align_of::<NetOutcomeBytes>() == 8);
-    assert!(size_of::<DbOp>() == 40 && align_of::<DbOp>() == 8);
+    assert!(size_of::<DbOp>() == 88 && align_of::<DbOp>() == 8);
     assert!(size_of::<ReadSpec>() == 24 && align_of::<ReadSpec>() == 8);
     assert!(size_of::<NetEffect>() == 32 && align_of::<NetEffect>() == 8);
     assert!(size_of::<PendingWork>() == 32 && align_of::<PendingWork>() == 8);
@@ -81,7 +81,7 @@ const _: () = {
     assert!(size_of::<LifecycleState>() == 16 && align_of::<LifecycleState>() == 8);
     assert!(size_of::<CommandBytes>() == 12 && align_of::<CommandBytes>() == 4);
     assert!(size_of::<NetOutcomeBytes>() == 12 && align_of::<NetOutcomeBytes>() == 4);
-    assert!(size_of::<DbOp>() == 32 && align_of::<DbOp>() == 8);
+    assert!(size_of::<DbOp>() == 80 && align_of::<DbOp>() == 8);
     assert!(size_of::<ReadSpec>() == 24 && align_of::<ReadSpec>() == 8);
     assert!(size_of::<NetEffect>() == 24 && align_of::<NetEffect>() == 8);
     assert!(size_of::<PendingWork>() == 16 && align_of::<PendingWork>() == 4);

@@ -179,6 +179,10 @@ impl StoreRead for Reader<'_> {
         self.domain()?.entity_bytes(kind, local)
     }
 
+    fn entity_parent(&self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError> {
+        self.domain()?.entity_parent(kind, local)
+    }
+
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         self.domain()?.outbox_row(seq_id)
     }

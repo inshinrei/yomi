@@ -140,7 +140,7 @@ impl Drive<'_> {
         let dirty = &mut self.dirty;
         self.poller
             .on_finish(&finish, now, |_, _, body| {
-                store.write_tx(|tx| tx.put_entity(1, 1, body))?;
+                store.write_tx(|tx| tx.put_entity(1, 1, body, None))?;
                 dirty.mark(1);
                 Ok::<(), StorageError>(())
             })

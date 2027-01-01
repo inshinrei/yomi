@@ -235,7 +235,7 @@ fn bind_commits_with_a_domain_write() {
     yomi_outbox::edge_commit(&mut store, &mut worker, &mut edge, 12, |body| {
         body.bind_ack::<ChatCodec>(CHAT, chat, &ack_i64(70), |id, _| id)?;
         body.tx()
-            .put_entity(CHAT.0, chat.raw(), b"chat")
+            .put_entity(CHAT.0, chat.raw(), b"chat", None)
             .map_err(yomi_storage::map_err)?;
         Ok(())
     })

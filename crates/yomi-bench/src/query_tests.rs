@@ -17,11 +17,18 @@ fn key(kind: u16, id: u64) -> EntityKey {
 #[test]
 fn mark_dirty_allocates_nothing() {
     let mut engine = QueryEngine::new();
-    let half = MAX_QUERIES / 2;
-    for i in 0..half {
+    let third = MAX_QUERIES / 3;
+    for i in 0..third {
         engine
             .subscribe(QuerySpec::List {
                 kind: EntityKind(i as u16),
+                parent: None,
+            })
+            .unwrap();
+        engine
+            .subscribe(QuerySpec::List {
+                kind: EntityKind(1),
+                parent: Some(key(9, i as u64)),
             })
             .unwrap();
         engine
@@ -30,6 +37,11 @@ fn mark_dirty_allocates_nothing() {
             })
             .unwrap();
     }
+    engine
+        .subscribe(QuerySpec::Key {
+            key: key(1_000, 999),
+        })
+        .unwrap();
     let keys = [
         key(0, 1),
         key(7, 3),
@@ -40,11 +52,24 @@ fn mark_dirty_allocates_nothing() {
     let ops = [
         DbOp::Put {
             key: key(0, 1),
+            parent: None,
+            previous_parent: None,
             bytes: b"a".to_vec(),
         },
-        DbOp::Delete { key: key(1_000, 0) },
+        DbOp::Put {
+            key: key(1, 4),
+            parent: Some(key(9, 2)),
+            previous_parent: Some(key(9, 1)),
+            bytes: b"move".to_vec(),
+        },
+        DbOp::Delete {
+            key: key(1_000, 0),
+            parent: None,
+        },
         DbOp::Put {
             key: key(2_000, 1),
+            parent: None,
+            previous_parent: None,
             bytes: b"b".to_vec(),
         },
     ];

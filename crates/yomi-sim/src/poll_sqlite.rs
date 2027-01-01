@@ -235,7 +235,7 @@ fn sqlite_crash_before_commit_keeps_the_previous_url() {
         .flush(due, &mut out, |batch| {
             native.crash_before_commit(|tx| {
                 for event in batch.events() {
-                    tx.put_entity(1, 1, event)?;
+                    tx.put_entity(1, 1, event, None)?;
                 }
                 batch.write_cursor(tx)
             })

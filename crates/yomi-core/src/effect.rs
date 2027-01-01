@@ -2,8 +2,17 @@ use yomi_id::{EntityKey, EntityKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DbOp {
-    Put { key: EntityKey, bytes: Vec<u8> },
-    Delete { key: EntityKey },
+    Put {
+        key: EntityKey,
+        parent: Option<EntityKey>,
+        /// Parent before this write. A move sets this so both parent lists dirty.
+        previous_parent: Option<EntityKey>,
+        bytes: Vec<u8>,
+    },
+    Delete {
+        key: EntityKey,
+        parent: Option<EntityKey>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

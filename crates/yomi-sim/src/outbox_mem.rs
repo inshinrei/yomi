@@ -115,12 +115,26 @@ pub(crate) fn mem_high_water(store: &MemOutbox) -> u64 {
 }
 
 impl StorageTx for MemOutbox {
-    fn put_entity(&mut self, _kind: u16, local: u64, _bytes: &[u8]) -> Result<(), StorageError> {
+    fn put_entity(
+        &mut self,
+        _kind: u16,
+        local: u64,
+        _bytes: &[u8],
+        _parent: Option<(u16, u64)>,
+    ) -> Result<(), StorageError> {
         self.high = self.high.max(local);
         Ok(())
     }
 
     fn entity_bytes(&mut self, _kind: u16, _local: u64) -> Result<Option<Vec<u8>>, StorageError> {
+        Ok(None)
+    }
+
+    fn entity_parent(
+        &mut self,
+        _kind: u16,
+        _local: u64,
+    ) -> Result<Option<(u16, u64)>, StorageError> {
         Ok(None)
     }
 

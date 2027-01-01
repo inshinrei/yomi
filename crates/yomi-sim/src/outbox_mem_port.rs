@@ -45,6 +45,10 @@ impl StoreRead for MemOutbox {
         Ok(None)
     }
 
+    fn entity_parent(&self, _kind: u16, _local: u64) -> Result<Option<(u16, u64)>, StorageError> {
+        Ok(None)
+    }
+
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         Ok(self
             .rows

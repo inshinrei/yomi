@@ -12,6 +12,7 @@ mod port;
 mod row;
 mod schema;
 mod schema_ack;
+mod schema_parent;
 mod schema_poll;
 mod schema_upload;
 mod upload;
@@ -54,6 +55,7 @@ pub use schema_ack::{
     ACK_MARKER_RETENTION, COUNT_ACK_SQL, DELETE_ACK_SQL, LEASE_ACK_SQL, LIST_ACK_SQL,
     LIVE_OUTBOX_TARGET_SQL, RECLAIM_BOUND_ACK_SQL,
 };
+pub use schema_parent::{ENTITY_PARENT_SQL_V9, SELECT_ENTITY_PARENT_SQL, UPDATE_ENTITY_PARENT_SQL};
 pub use schema_poll::{
     DELETE_POLL_URL_SQL, POLL_CURSOR_SQL_V7, POLL_URL_MAX_BYTES, SELECT_POLL_URL_SQL,
     UPSERT_POLL_URL_SQL,

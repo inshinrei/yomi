@@ -40,6 +40,7 @@ pub trait IdWrite {
 
 pub trait StoreRead: IdRead {
     fn entity_bytes(&self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
+    fn entity_parent(&self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError>;
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
     fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;
     fn outbox_count(&self) -> Result<u64, StorageError>;
@@ -52,8 +53,15 @@ pub trait StoreRead: IdRead {
 }
 
 pub trait StorageTx: IdWrite {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError>;
+    fn put_entity(
+        &mut self,
+        kind: u16,
+        local: u64,
+        bytes: &[u8],
+        parent: Option<(u16, u64)>,
+    ) -> Result<(), StorageError>;
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
+    fn entity_parent(&mut self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError>;
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError>;
     fn outbox_row(&mut self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
     fn outbox_state(&mut self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;

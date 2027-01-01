@@ -6,13 +6,23 @@ use yomi_storage::{
 use super::outbox_v05_tests::CountTx;
 
 impl StorageTx for CountTx<'_> {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
+    fn put_entity(
+        &mut self,
+        kind: u16,
+        local: u64,
+        bytes: &[u8],
+        parent: Option<(u16, u64)>,
+    ) -> Result<(), StorageError> {
         self.bump();
-        self.tx.put_entity(kind, local, bytes)
+        self.tx.put_entity(kind, local, bytes, parent)
     }
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
         self.bump();
         self.tx.entity_bytes(kind, local)
+    }
+    fn entity_parent(&mut self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError> {
+        self.bump();
+        self.tx.entity_parent(kind, local)
     }
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
         self.bump();

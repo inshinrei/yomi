@@ -223,6 +223,8 @@ fn apply_bytes(
                 tx_id: id,
                 ops: vec![DbOp::Put {
                     key,
+                    parent: None,
+                    previous_parent: None,
                     bytes: bytes.to_vec(),
                 }],
             })?;

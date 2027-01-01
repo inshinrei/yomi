@@ -1,13 +1,18 @@
-use yomi_storage::StoragePort;
+use yomi_storage::{ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
 
 use crate::codec::ProbeCodec;
-use crate::{open_profile, prepare};
+use crate::open_profile;
 
 pub(crate) async fn outbox_line() -> Result<(), String> {
     let mut store = open_profile("outbox")
         .await
         .map_err(|err| format!("fail open outbox {err:?}"))?;
-    prepare(&mut store).map_err(|err| format!("fail migrate outbox {err:?}"))?;
+    store
+        .run_migrations(8, &ID_MIGRATIONS[..8])
+        .map_err(|err| format!("fail migrate outbox v8 {err:?}"))?;
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .map_err(|err| format!("fail migrate outbox {err:?}"))?;
     let target = yomi_id::EntityKey {
         kind: yomi_id::EntityKind(1),
         local_raw: 9,
@@ -20,13 +25,19 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
         .map_err(|_| "fail outbox payload".to_string())?;
     let seq = store
         .write_tx(|tx| {
-            tx.put_entity(1, 9, b"optimistic")?;
+            tx.put_entity(1, 9, b"optimistic", Some((1, 8)))?;
             yomi_outbox::OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, 11)
         })
         .map_err(|err| format!("fail outbox write {err:?}"))?;
     let entity = store
         .read_tx(|rx| rx.entity_bytes(1, 9))
         .map_err(|err| format!("fail outbox read {err:?}"))?;
+    let parent = store
+        .read_tx(|rx| rx.entity_parent(1, 9))
+        .map_err(|err| format!("fail outbox parent {err:?}"))?;
+    if parent != Some((1, 8)) {
+        return Err("fail outbox parent".to_string());
+    }
     let row = store
         .read_tx(|rx| rx.outbox_row(seq))
         .map_err(|err| format!("fail outbox row {err:?}"))?;

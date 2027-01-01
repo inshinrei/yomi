@@ -44,7 +44,10 @@ fn unrelated_kind_marks_zero_bits_and_emits_zero_notes() {
     let ws = WorkingSet::new();
     let rows = MemRows { fail: None };
     engine
-        .subscribe(QuerySpec::List { kind: ITEM })
+        .subscribe(QuerySpec::List {
+            kind: ITEM,
+            parent: None,
+        })
         .expect("list");
     engine
         .subscribe(QuerySpec::Key { key: key(ITEM, 1) })
@@ -52,7 +55,10 @@ fn unrelated_kind_marks_zero_bits_and_emits_zero_notes() {
     drain(&mut engine, &ws, &rows);
 
     engine.mark_dirty(&[key(OTHER, 1), key(OTHER, 9)]);
-    engine.note_ops(&[DbOp::Delete { key: key(OTHER, 2) }]);
+    engine.note_ops(&[DbOp::Delete {
+        key: key(OTHER, 2),
+        parent: None,
+    }]);
     assert!(drain(&mut engine, &ws, &rows).is_empty());
 }
 
@@ -64,13 +70,19 @@ fn burst_of_500_events_emits_one_note_per_affected_query() {
     let watched = key(ITEM, 1);
     ws.upsert(watched, CachedRow::from_slice(b"v"));
     let list = engine
-        .subscribe(QuerySpec::List { kind: LIST })
+        .subscribe(QuerySpec::List {
+            kind: LIST,
+            parent: None,
+        })
         .expect("list");
     let keyed = engine
         .subscribe(QuerySpec::Key { key: watched })
         .expect("key");
     let idle = engine
-        .subscribe(QuerySpec::List { kind: OTHER })
+        .subscribe(QuerySpec::List {
+            kind: OTHER,
+            parent: None,
+        })
         .expect("idle");
     drain(&mut engine, &ws, &rows);
 
@@ -79,11 +91,15 @@ fn burst_of_500_events_emits_one_note_per_affected_query() {
         if i % 2 == 0 {
             ops.push(DbOp::Put {
                 key: key(LIST, i as u64),
+                parent: None,
+                previous_parent: None,
                 bytes: b"row".to_vec(),
             });
         } else {
             ops.push(DbOp::Put {
                 key: watched,
+                parent: None,
+                previous_parent: None,
                 bytes: b"v".to_vec(),
             });
         }
@@ -104,14 +120,20 @@ fn reused_bit_does_not_inherit_stale_dirty_or_interest() {
     let ws = WorkingSet::new();
     let rows = MemRows { fail: None };
     let stale = engine
-        .subscribe(QuerySpec::List { kind: ITEM })
+        .subscribe(QuerySpec::List {
+            kind: ITEM,
+            parent: None,
+        })
         .expect("stale");
     drain(&mut engine, &ws, &rows);
     engine.mark_dirty(&[key(ITEM, 1)]);
     engine.unsubscribe(stale);
 
     let live = engine
-        .subscribe(QuerySpec::List { kind: OTHER })
+        .subscribe(QuerySpec::List {
+            kind: OTHER,
+            parent: None,
+        })
         .expect("live");
     let first = drain(&mut engine, &ws, &rows);
     assert_eq!(first.len(), 1);
@@ -153,7 +175,10 @@ fn list_query_is_notified_by_kind() {
     let ws = WorkingSet::new();
     let rows = MemRows { fail: None };
     let list = engine
-        .subscribe(QuerySpec::List { kind: LIST })
+        .subscribe(QuerySpec::List {
+            kind: LIST,
+            parent: None,
+        })
         .expect("list");
     drain(&mut engine, &ws, &rows);
 
@@ -177,6 +202,7 @@ fn indexes_are_empty_after_every_query_unsubscribes() {
             engine
                 .subscribe(QuerySpec::List {
                     kind: EntityKind(10 + i),
+                    parent: None,
                 })
                 .expect("list"),
         );
@@ -261,6 +287,7 @@ fn full_capacity_kind_and_key_lookup_survives_middle_removes() {
             engine
                 .subscribe(QuerySpec::List {
                     kind: EntityKind(i as u16),
+                    parent: None,
                 })
                 .expect("list cap")
         })
@@ -328,6 +355,7 @@ fn filling_the_query_cap_still_works_after_index_rebuild() {
         engine
             .subscribe(QuerySpec::List {
                 kind: EntityKind(i as u16),
+                parent: None,
             })
             .expect("refill");
     }

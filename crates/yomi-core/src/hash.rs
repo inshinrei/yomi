@@ -52,6 +52,13 @@ pub(crate) fn mix_key(hash: u64, key: EntityKey) -> u64 {
     mix(mix(hash, u64::from(key.kind.0)), key.local_raw)
 }
 
+fn mix_parent(hash: u64, parent: Option<EntityKey>) -> u64 {
+    match parent {
+        Some(key) => mix_key(mix(hash, 1), key),
+        None => mix(hash, 0),
+    }
+}
+
 pub(crate) fn mix_lifecycle(mut hash: u64, state: LifecycleState) -> u64 {
     hash = mix(hash, u64::from(state.online()));
     hash = mix(hash, u64::from(state.visible()));
@@ -103,14 +110,22 @@ pub(crate) fn mix_effect(mut hash: u64, effect: &Effect) -> u64 {
 
 fn mix_op(mut hash: u64, op: &DbOp) -> u64 {
     match op {
-        DbOp::Put { key, bytes } => {
+        DbOp::Put {
+            key,
+            parent,
+            previous_parent,
+            bytes,
+        } => {
             hash = mix(hash, 1);
             hash = mix_key(hash, *key);
+            hash = mix_parent(hash, *parent);
+            hash = mix_parent(hash, *previous_parent);
             mix_bytes(hash, bytes)
         }
-        DbOp::Delete { key } => {
+        DbOp::Delete { key, parent } => {
             hash = mix(hash, 2);
-            mix_key(hash, *key)
+            hash = mix_key(hash, *key);
+            mix_parent(hash, *parent)
         }
     }
 }

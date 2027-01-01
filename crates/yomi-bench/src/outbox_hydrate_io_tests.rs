@@ -98,11 +98,20 @@ impl IdWrite for FailTx<'_> {
 }
 
 impl StorageTx for FailTx<'_> {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
-        self.tx.put_entity(kind, local, bytes)
+    fn put_entity(
+        &mut self,
+        kind: u16,
+        local: u64,
+        bytes: &[u8],
+        parent: Option<(u16, u64)>,
+    ) -> Result<(), StorageError> {
+        self.tx.put_entity(kind, local, bytes, parent)
     }
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
         self.tx.entity_bytes(kind, local)
+    }
+    fn entity_parent(&mut self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError> {
+        self.tx.entity_parent(kind, local)
     }
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
         self.tx.insert_outbox(row)
