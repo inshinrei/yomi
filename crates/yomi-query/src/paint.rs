@@ -13,17 +13,20 @@ use crate::spec::QuerySpec;
 /// that prefix evicts the current tail.
 pub const MEMBERSHIP_CAP: usize = 256;
 
+const WS_STAMP: u64 = 1 << 63;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Painted {
     pub(crate) primed: bool,
     pub(crate) ids: Vec<u64>,
-    bytes: Vec<Vec<u8>>,
+    stamps: Vec<u64>,
     by_local: Vec<(u64, usize)>,
 }
 
 #[derive(Clone)]
 pub(crate) struct LiveRow {
     pub(crate) local: u64,
+    pub(crate) stamp: u64,
     pub(crate) bytes: Vec<u8>,
 }
 
@@ -39,18 +42,18 @@ impl Painted {
     pub(crate) fn clear(&mut self) {
         self.primed = false;
         self.ids.clear();
-        self.bytes.clear();
+        self.stamps.clear();
         self.by_local.clear();
     }
 
     pub(crate) fn commit(&mut self, live: &[LiveRow]) {
         self.primed = true;
         self.ids.clear();
-        self.bytes.clear();
+        self.stamps.clear();
         self.by_local.clear();
         for (index, row) in live.iter().enumerate() {
             self.ids.push(row.local);
-            self.bytes.push(row.bytes.clone());
+            self.stamps.push(row.stamp);
             self.by_local.push((row.local, index));
         }
         self.by_local.sort_unstable_by_key(|(local, _)| *local);
@@ -109,7 +112,7 @@ pub(crate) fn diff_delta(
     }
     for row in &scratch.live {
         match painted.index_of(row.local) {
-            Some(index) if painted.bytes[index] == row.bytes => {}
+            Some(index) if painted.stamps[index] == row.stamp => {}
             _ => upserted.push(Row {
                 local: row.local,
                 value: row.bytes.clone(),
@@ -160,17 +163,23 @@ fn load_keyed(
     key: EntityKey,
     scratch: &mut DrainScratch,
 ) -> Result<(), StorageError> {
-    let bytes = if let Some(row) = ws.get(key) {
-        Some(row.payload().to_vec())
-    } else {
-        rows.entity_bytes(key)?
-    };
-    if let Some(bytes) = bytes {
+    if let Some(row) = ws.get(key) {
         scratch.live.push(LiveRow {
             local: key.local_raw,
-            bytes,
+            stamp: row.rev() | WS_STAMP,
+            bytes: row.payload().to_vec(),
         });
+        return Ok(());
     }
+    let Some(bytes) = rows.entity_bytes(key)? else {
+        return Ok(());
+    };
+    let rev = rows.entity_rev(key)?.unwrap_or(0);
+    scratch.live.push(LiveRow {
+        local: key.local_raw,
+        stamp: rev,
+        bytes,
+    });
     Ok(())
 }
 
@@ -181,19 +190,28 @@ fn load_list(
     parent: Option<EntityKey>,
     scratch: &mut DrainScratch,
 ) -> Result<(), StorageError> {
+    // A cached row can lead storage: core step upserts the WorkingSet before
+    // the host applies the write. Overlay bytes use the WorkingSet rev, which
+    // is a different stamp space from `entity.rev`.
     let listed = rows.list_entities(kind, parent, MEMBERSHIP_CAP as u32)?;
-    for mut row in listed {
+    for row in listed {
         let key = EntityKey {
             kind,
             local_raw: row.local,
         };
         if let Some(cached) = ws.get(key) {
-            row.bytes = cached.payload().to_vec();
+            scratch.live.push(LiveRow {
+                local: row.local,
+                stamp: cached.rev() | WS_STAMP,
+                bytes: cached.payload().to_vec(),
+            });
+        } else {
+            scratch.live.push(LiveRow {
+                local: row.local,
+                stamp: row.rev,
+                bytes: row.bytes,
+            });
         }
-        scratch.live.push(LiveRow {
-            local: row.local,
-            bytes: row.bytes,
-        });
     }
     Ok(())
 }

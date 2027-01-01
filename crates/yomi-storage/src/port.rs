@@ -44,12 +44,14 @@ pub struct EntityListRow {
     pub local: u64,
     pub parent: Option<(u16, u64)>,
     pub rank: u64,
+    pub rev: u64,
     pub bytes: Vec<u8>,
 }
 
 pub trait StoreRead: IdRead {
     fn entity_bytes(&self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
     fn entity_parent(&self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError>;
+    fn entity_rev(&self, kind: u16, local: u64) -> Result<Option<u64>, StorageError>;
     /// Bounded list scan in `(rank, local)` order. `limit` is the painted cap.
     fn list_entities(
         &self,

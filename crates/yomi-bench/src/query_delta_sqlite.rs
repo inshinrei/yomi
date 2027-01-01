@@ -75,6 +75,10 @@ impl yomi_query::QueryRows for StoreRows<'_> {
         self.0.entity_bytes(key.kind.0, key.local_raw)
     }
 
+    fn entity_rev(&self, key: EntityKey) -> Result<Option<u64>, yomi_storage::StorageError> {
+        self.0.entity_rev(key.kind.0, key.local_raw)
+    }
+
     fn list_entities(
         &self,
         kind: yomi_id::EntityKind,
@@ -173,7 +177,8 @@ fn native_sqlite_list_deltas_cover_edit_reorder_delete_and_parent() {
     );
     let reorder = drain(&mut engine, &store);
     assert!(reorder.iter().any(|delta| {
-        delta.order.as_deref() == Some([2, 1].as_slice()) && delta.upserted.is_empty()
+        delta.order.as_deref() == Some([2, 1].as_slice())
+            && delta.upserted.iter().any(|row| row.local == 1)
     }));
 
     apply(
@@ -203,5 +208,24 @@ fn native_sqlite_list_deltas_cover_edit_reorder_delete_and_parent() {
             |delta| delta.query_id == scoped && delta.upserted.iter().any(|row| row.local == 3)
         )
     );
+    apply(
+        &mut store,
+        &mut engine,
+        EntityWriteOp::Put {
+            kind: 1,
+            local: 1,
+            parent: EntityParentWrite::Keep,
+            rank: EntityRankWrite::Keep,
+            bytes: b"z",
+        },
+        ParentWrite::Keep,
+    );
+    let same_len = drain(&mut engine, &store);
+    assert!(same_len.iter().any(|delta| {
+        delta
+            .upserted
+            .iter()
+            .any(|row| row.value.as_slice() == b"z")
+    }));
     let _ = RankWrite::Keep;
 }

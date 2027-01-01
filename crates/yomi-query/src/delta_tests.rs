@@ -37,6 +37,23 @@ fn in_place_edit_emits_one_upsert_and_no_order() {
 }
 
 #[test]
+fn same_length_edit_is_detected() {
+    let mut engine = QueryEngine::new();
+    let ws = WorkingSet::new();
+    let mut rows = MemRows::new();
+    rows.put(key(LIST, 1), b"aa");
+    engine.subscribe(list_spec()).expect("list");
+    drain(&mut engine, &ws, &rows);
+
+    rows.put(key(LIST, 1), b"bb");
+    engine.mark_dirty(&[key(LIST, 1)]);
+    let delta = only(&drain(&mut engine, &ws, &rows)).clone();
+    assert_eq!(delta.upserted.len(), 1);
+    assert_eq!(delta.upserted[0].value.as_slice(), b"bb");
+    assert!(delta.order.is_none());
+}
+
+#[test]
 fn reorder_emits_painted_ids() {
     let mut engine = QueryEngine::new();
     let ws = WorkingSet::new();
@@ -51,7 +68,8 @@ fn reorder_emits_painted_ids() {
     engine.mark_dirty(&[key(LIST, 1)]);
     let delta = only(&drain(&mut engine, &ws, &rows)).clone();
     assert_eq!(delta.order.as_deref(), Some([2, 3, 1].as_slice()));
-    assert!(delta.upserted.is_empty());
+    assert_eq!(delta.upserted.len(), 1);
+    assert_eq!(delta.upserted[0].local, 1);
     assert!(delta.removed.is_empty());
 }
 

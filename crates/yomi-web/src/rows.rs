@@ -4,16 +4,14 @@ use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params
 use yomi_storage::{
     COUNT_ENTITY_SQL, COUNT_OUTBOX_SQL, DELETE_ENTITY_SQL, EntityListRow, INSERT_OUTBOX_SQL,
     LIST_ENTITY_KIND_SQL, LIST_ENTITY_PARENT_SQL, OutboxInsert, OutboxRow,
-    SELECT_ENTITY_PARENT_SQL, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, StorageError,
-    UPDATE_ENTITY_PARENT_SQL, UPDATE_ENTITY_RANK_SQL, UPSERT_ENTITY_SQL, put_u64, take_u16,
-    take_u64,
+    SELECT_ENTITY_PARENT_SQL, SELECT_ENTITY_REV_SQL, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL,
+    StorageError, UPSERT_ENTITY_SQL, put_order_u64, put_u64, take_order_u64, take_u16, take_u64,
 };
 
 use crate::sql::{map_err, map_row_err};
 
 pub(crate) struct DomainWrite<'conn> {
     conn: &'conn Connection,
-    put_entity: CachedStatement<'conn>,
     entity: CachedStatement<'conn>,
     insert_outbox: CachedStatement<'conn>,
     outbox: CachedStatement<'conn>,
@@ -31,7 +29,6 @@ impl<'conn> DomainWrite<'conn> {
     pub(crate) fn prepare(conn: &'conn Connection) -> Result<Self, StorageError> {
         Ok(Self {
             conn,
-            put_entity: conn.prepare_cached(UPSERT_ENTITY_SQL).map_err(map_err)?,
             entity: conn.prepare_cached(SELECT_ENTITY_SQL).map_err(map_err)?,
             insert_outbox: conn.prepare_cached(INSERT_OUTBOX_SQL).map_err(map_err)?,
             outbox: conn.prepare_cached(SELECT_OUTBOX_SQL).map_err(map_err)?,
@@ -46,54 +43,32 @@ impl<'conn> DomainWrite<'conn> {
         parent: yomi_storage::EntityParentWrite,
         rank: yomi_storage::EntityRankWrite,
     ) -> Result<(), StorageError> {
-        let existed = fetch_entity(&mut self.entity, kind, local)?.is_some();
-        self.put_entity
-            .execute(params![i64::from(kind), put_u64(local), bytes])
-            .map_err(map_err)?;
-        match parent {
-            yomi_storage::EntityParentWrite::Keep => {}
+        let (parent_mode, parent_kind, parent_local) = match parent {
+            yomi_storage::EntityParentWrite::Keep => (0_i64, None, None),
             yomi_storage::EntityParentWrite::Set {
                 kind: parent_kind,
                 local: parent_local,
-            } => {
-                let (parent_kind, parent_local) = parent_sql(Some((parent_kind, parent_local)));
-                self.conn
-                    .prepare_cached(UPDATE_ENTITY_PARENT_SQL)
-                    .map_err(map_err)?
-                    .execute(params![
-                        i64::from(kind),
-                        put_u64(local),
-                        parent_kind,
-                        parent_local
-                    ])
-                    .map_err(map_err)?;
-            }
-            yomi_storage::EntityParentWrite::Clear => {
-                let (parent_kind, parent_local) = parent_sql(None);
-                self.conn
-                    .prepare_cached(UPDATE_ENTITY_PARENT_SQL)
-                    .map_err(map_err)?
-                    .execute(params![
-                        i64::from(kind),
-                        put_u64(local),
-                        parent_kind,
-                        parent_local
-                    ])
-                    .map_err(map_err)?;
-            }
-        }
-        let rank = match rank {
-            yomi_storage::EntityRankWrite::Set(rank) => Some(rank),
-            yomi_storage::EntityRankWrite::Keep if !existed => Some(local),
-            yomi_storage::EntityRankWrite::Keep => None,
+            } => (1, Some(i64::from(parent_kind)), Some(put_u64(parent_local))),
+            yomi_storage::EntityParentWrite::Clear => (2, None, None),
         };
-        if let Some(rank) = rank {
-            self.conn
-                .prepare_cached(UPDATE_ENTITY_RANK_SQL)
-                .map_err(map_err)?
-                .execute(params![i64::from(kind), put_u64(local), put_u64(rank)])
-                .map_err(map_err)?;
-        }
+        let (rank_mode, rank_value) = match rank {
+            yomi_storage::EntityRankWrite::Keep => (0_i64, put_order_u64(local)),
+            yomi_storage::EntityRankWrite::Set(rank) => (1, put_order_u64(rank)),
+        };
+        self.conn
+            .prepare_cached(UPSERT_ENTITY_SQL)
+            .map_err(map_err)?
+            .execute(params![
+                i64::from(kind),
+                put_u64(local),
+                bytes,
+                parent_kind,
+                parent_local,
+                rank_value,
+                parent_mode,
+                rank_mode
+            ])
+            .map_err(map_err)?;
         Ok(())
     }
 
@@ -177,6 +152,14 @@ impl<'conn> DomainRead<'conn> {
         fetch_parent(&mut stmt, kind, local)
     }
 
+    pub(crate) fn entity_rev(&self, kind: u16, local: u64) -> Result<Option<u64>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(SELECT_ENTITY_REV_SQL)
+            .map_err(map_err)?;
+        fetch_rev(&mut stmt, kind, local)
+    }
+
     pub(crate) fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         let mut stmt = self.outbox.try_borrow_mut().map_err(|_| StorageError::Io)?;
         fetch_outbox(&mut stmt, seq_id)
@@ -208,13 +191,6 @@ fn fetch_entity(
     stmt.query_row(params![i64::from(kind), put_u64(local)], |row| row.get(0))
         .optional()
         .map_err(map_row_err)
-}
-
-fn parent_sql(parent: Option<(u16, u64)>) -> (Option<i64>, Option<i64>) {
-    match parent {
-        Some((kind, local)) => (Some(i64::from(kind)), Some(put_u64(local))),
-        None => (None, None),
-    }
 }
 
 fn fetch_parent(
@@ -306,8 +282,9 @@ fn read_list_row(row: &rusqlite::Row<'_>) -> Result<EntityListRow, StorageError>
     let local = take_u64(row.get::<_, i64>(0).map_err(map_row_err)?);
     let parent_kind = row.get::<_, Option<i64>>(1).map_err(map_row_err)?;
     let parent_local = row.get::<_, Option<i64>>(2).map_err(map_row_err)?;
-    let rank = take_u64(row.get::<_, i64>(3).map_err(map_row_err)?);
-    let bytes = row.get::<_, Vec<u8>>(4).map_err(map_row_err)?;
+    let rank = take_order_u64(row.get::<_, i64>(3).map_err(map_row_err)?);
+    let rev = take_u64(row.get::<_, i64>(4).map_err(map_row_err)?);
+    let bytes = row.get::<_, Vec<u8>>(5).map_err(map_row_err)?;
     let parent = match (parent_kind, parent_local) {
         (None, None) => None,
         (Some(kind), Some(local)) => Some((take_u16(kind)?, take_u64(local))),
@@ -317,8 +294,19 @@ fn read_list_row(row: &rusqlite::Row<'_>) -> Result<EntityListRow, StorageError>
         local,
         parent,
         rank,
+        rev,
         bytes,
     })
+}
+
+fn fetch_rev(stmt: &mut Statement<'_>, kind: u16, local: u64) -> Result<Option<u64>, StorageError> {
+    let found = stmt
+        .query_row(params![i64::from(kind), put_u64(local)], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(map_row_err)?;
+    Ok(found.map(take_u64))
 }
 
 fn count(stmt: &RefCell<CachedStatement<'_>>) -> Result<u64, StorageError> {

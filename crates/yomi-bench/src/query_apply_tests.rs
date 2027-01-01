@@ -46,6 +46,10 @@ impl yomi_query::QueryRows for StoreRows<'_> {
         self.0.entity_bytes(key.kind.0, key.local_raw)
     }
 
+    fn entity_rev(&self, key: EntityKey) -> Result<Option<u64>, yomi_storage::StorageError> {
+        self.0.entity_rev(key.kind.0, key.local_raw)
+    }
+
     fn list_entities(
         &self,
         kind: yomi_id::EntityKind,

@@ -237,6 +237,32 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
     Ok(())
 }
 
+fn web_rank_order(store: &mut yomi_web::WebStore) -> Result<(), String> {
+    let ranks = [0_u64, 1, (1 << 63) - 1, 1 << 63, u64::MAX];
+    store
+        .write_tx(|tx| {
+            for (index, rank) in ranks.iter().enumerate() {
+                tx.put_entity(
+                    2,
+                    index as u64 + 1,
+                    b"r",
+                    yomi_storage::EntityParentWrite::Keep,
+                    yomi_storage::EntityRankWrite::Set(*rank),
+                )?;
+            }
+            Ok(())
+        })
+        .map_err(|err| format!("fail web rank write {err:?}"))?;
+    let rows = store
+        .read_tx(|rx| rx.list_entities(2, None, 8))
+        .map_err(|err| format!("fail web rank scan {err:?}"))?;
+    let got: Vec<u64> = rows.iter().map(|row| row.rank).collect();
+    if got != ranks {
+        return Err("fail web rank order".to_string());
+    }
+    Ok(())
+}
+
 fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
     use yomi_core::{DbOp, ParentWrite, RankWrite};
     use yomi_id::{EntityKey, EntityKind};
@@ -272,6 +298,7 @@ fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
     if scanned.len() != 1 || scanned[0].local != 9 || scanned[0].rank != 9 {
         return Err("fail web list scan".to_string());
     }
+    web_rank_order(store)?;
 
     let mut engine = QueryEngine::new();
     let list_a = engine
@@ -415,6 +442,13 @@ impl yomi_query::QueryRows for StoreRows<'_> {
         key: yomi_id::EntityKey,
     ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
         self.0.entity_bytes(key.kind.0, key.local_raw)
+    }
+
+    fn entity_rev(
+        &self,
+        key: yomi_id::EntityKey,
+    ) -> Result<Option<u64>, yomi_storage::StorageError> {
+        self.0.entity_rev(key.kind.0, key.local_raw)
     }
 
     fn list_entities(

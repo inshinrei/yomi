@@ -38,8 +38,7 @@ pub use yomi_prim::{FairScheduler, Lane};
 
 const _: () = {
     use core::mem::{align_of, size_of};
-    assert!(size_of::<CachedRow>() == size_of::<Vec<u8>>());
-    assert!(align_of::<CachedRow>() == align_of::<Vec<u8>>());
+    assert!(align_of::<CachedRow>() == 8);
     assert!(size_of::<ScratchFull>() == 0);
     assert!(align_of::<ScratchFull>() == 1);
     assert!(size_of::<CoreError>() == 1 && align_of::<CoreError>() == 1);
@@ -49,7 +48,8 @@ const _: () = {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use core::mem::{align_of, size_of};
-    assert!(size_of::<WorkingSet>() == 200 && align_of::<WorkingSet>() == 8);
+    assert!(size_of::<CachedRow>() == 32 && align_of::<CachedRow>() == 8);
+    assert!(size_of::<WorkingSet>() == 208 && align_of::<WorkingSet>() == 8);
     assert!(size_of::<BatchScratch>() == 40 && align_of::<BatchScratch>() == 8);
     assert!(size_of::<CappedInterner>() == 152 && align_of::<CappedInterner>() == 8);
     assert!(size_of::<VocabSymbol>() == 24 && align_of::<VocabSymbol>() == 8);
@@ -66,14 +66,15 @@ const _: () = {
     assert!(size_of::<DirtyKeys>() == 144 && align_of::<DirtyKeys>() == 8);
     assert!(size_of::<StepCtx<'_>>() == 120 && align_of::<StepCtx<'_>>() == 8);
     assert!(
-        size_of::<CoreEngine<NoopReducer>>() == 656 && align_of::<CoreEngine<NoopReducer>>() == 8
+        size_of::<CoreEngine<NoopReducer>>() == 664 && align_of::<CoreEngine<NoopReducer>>() == 8
     );
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     use core::mem::{align_of, size_of};
-    assert!(size_of::<WorkingSet>() == 144 && align_of::<WorkingSet>() == 8);
+    assert!(size_of::<CachedRow>() == 24 && align_of::<CachedRow>() == 8);
+    assert!(size_of::<WorkingSet>() == 152 && align_of::<WorkingSet>() == 8);
     assert!(size_of::<BatchScratch>() == 24 && align_of::<BatchScratch>() == 8);
     assert!(size_of::<CappedInterner>() == 96 && align_of::<CappedInterner>() == 8);
     assert!(size_of::<VocabSymbol>() == 12 && align_of::<VocabSymbol>() == 4);
@@ -90,7 +91,7 @@ const _: () = {
     assert!(size_of::<DirtyKeys>() == 144 && align_of::<DirtyKeys>() == 8);
     assert!(size_of::<StepCtx<'_>>() == 72 && align_of::<StepCtx<'_>>() == 8);
     assert!(
-        size_of::<CoreEngine<NoopReducer>>() == 432 && align_of::<CoreEngine<NoopReducer>>() == 8
+        size_of::<CoreEngine<NoopReducer>>() == 440 && align_of::<CoreEngine<NoopReducer>>() == 8
     );
 };
 

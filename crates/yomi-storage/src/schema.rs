@@ -283,9 +283,7 @@ pub const OUTBOX_PAYLOAD_SQL: &str = "SELECT payload FROM outbox";
 
 pub const WRITE_PAYLOAD_SQL: &str = "UPDATE outbox SET payload = ?2 WHERE seq_id = ?1";
 
-pub const UPSERT_ENTITY_SQL: &str = "\
-INSERT INTO entity (kind, local, bytes) VALUES (?1, ?2, ?3)
-ON CONFLICT(kind, local) DO UPDATE SET bytes = excluded.bytes";
+pub use crate::schema_rank::UPSERT_ENTITY_SQL;
 
 pub const SELECT_ENTITY_SQL: &str = "SELECT bytes FROM entity WHERE kind = ?1 AND local = ?2";
 

@@ -4,8 +4,16 @@ use yomi_storage::StorageError;
 
 use crate::{Delta, ListedRow, QueryEngine, QueryRows};
 
+struct MemRow {
+    key: EntityKey,
+    parent: Option<EntityKey>,
+    rank: u64,
+    rev: u64,
+    bytes: Vec<u8>,
+}
+
 pub(crate) struct MemRows {
-    rows: Vec<(EntityKey, Option<EntityKey>, u64, Vec<u8>)>,
+    rows: Vec<MemRow>,
     fail: Option<EntityKey>,
     fail_list: Option<EntityKind>,
 }
@@ -30,17 +38,24 @@ impl MemRows {
         rank: u64,
         bytes: &[u8],
     ) {
-        if let Some(slot) = self.rows.iter_mut().find(|(held, _, _, _)| *held == key) {
-            slot.1 = parent;
-            slot.2 = rank;
-            slot.3 = bytes.to_vec();
+        if let Some(slot) = self.rows.iter_mut().find(|row| row.key == key) {
+            slot.parent = parent;
+            slot.rank = rank;
+            slot.rev = slot.rev.saturating_add(1);
+            slot.bytes = bytes.to_vec();
             return;
         }
-        self.rows.push((key, parent, rank, bytes.to_vec()));
+        self.rows.push(MemRow {
+            key,
+            parent,
+            rank,
+            rev: 1,
+            bytes: bytes.to_vec(),
+        });
     }
 
     pub(crate) fn delete(&mut self, key: EntityKey) {
-        self.rows.retain(|(held, _, _, _)| *held != key);
+        self.rows.retain(|row| row.key != key);
     }
 
     pub(crate) fn fail_key(&mut self, key: EntityKey) {
@@ -65,8 +80,19 @@ impl QueryRows for MemRows {
         Ok(self
             .rows
             .iter()
-            .find(|(held, _, _, _)| *held == key)
-            .map(|(_, _, _, bytes)| bytes.clone()))
+            .find(|row| row.key == key)
+            .map(|row| row.bytes.clone()))
+    }
+
+    fn entity_rev(&self, key: EntityKey) -> Result<Option<u64>, StorageError> {
+        if self.fail == Some(key) {
+            return Err(StorageError::Io);
+        }
+        Ok(self
+            .rows
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.rev))
     }
 
     fn list_entities(
@@ -81,14 +107,15 @@ impl QueryRows for MemRows {
         let mut rows: Vec<ListedRow> = self
             .rows
             .iter()
-            .filter(|(key, held_parent, _, _)| {
-                key.kind == kind && parent.is_none_or(|wanted| *held_parent == Some(wanted))
+            .filter(|row| {
+                row.key.kind == kind && parent.is_none_or(|wanted| row.parent == Some(wanted))
             })
-            .map(|(key, held_parent, rank, bytes)| ListedRow {
-                local: key.local_raw,
-                parent: *held_parent,
-                rank: *rank,
-                bytes: bytes.clone(),
+            .map(|row| ListedRow {
+                local: row.key.local_raw,
+                parent: row.parent,
+                rank: row.rank,
+                rev: row.rev,
+                bytes: row.bytes.clone(),
             })
             .collect();
         rows.sort_by_key(|row| (row.rank, row.local));

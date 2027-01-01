@@ -34,4 +34,32 @@ fn sqlite_v9_upgrades_to_entity_rank() {
     assert_eq!(rows[0].local, 7);
     assert_eq!(rows[0].rank, 7);
     assert_eq!(rows[0].bytes.as_slice(), b"old");
+    assert_eq!(rows[0].rev, 1);
+}
+
+#[test]
+fn sqlite_rank_order_follows_u64() {
+    let path = scratch("order");
+    let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    let ranks = [0_u64, 1, (1 << 63) - 1, 1 << 63, u64::MAX];
+    store
+        .write_tx(|tx| {
+            for (index, rank) in ranks.iter().enumerate() {
+                tx.put_entity(
+                    1,
+                    index as u64 + 1,
+                    b"r",
+                    yomi_storage::EntityParentWrite::Keep,
+                    yomi_storage::EntityRankWrite::Set(*rank),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let rows = store.read_tx(|rx| rx.list_entities(1, None, 8)).unwrap();
+    let got: Vec<u64> = rows.iter().map(|row| row.rank).collect();
+    assert_eq!(got, ranks);
 }

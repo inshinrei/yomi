@@ -49,6 +49,10 @@ impl StoreRead for MemOutbox {
         Ok(None)
     }
 
+    fn entity_rev(&self, _kind: u16, _local: u64) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+
     fn list_entities(
         &self,
         _kind: u16,

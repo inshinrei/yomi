@@ -173,6 +173,10 @@ impl StoreRead for Reader<'_> {
         self.domain()?.entity_parent(kind, local)
     }
 
+    fn entity_rev(&self, kind: u16, local: u64) -> Result<Option<u64>, StorageError> {
+        self.domain()?.entity_rev(kind, local)
+    }
+
     fn list_entities(
         &self,
         kind: u16,
