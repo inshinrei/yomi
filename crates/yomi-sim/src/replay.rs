@@ -224,6 +224,7 @@ fn apply_bytes(
                 ops: vec![DbOp::Put {
                     key,
                     parent: yomi_core::ParentWrite::Keep,
+                    rank: yomi_core::RankWrite::Keep,
                     bytes: bytes.to_vec(),
                 }],
             })?;

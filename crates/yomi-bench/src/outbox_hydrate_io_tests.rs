@@ -104,8 +104,9 @@ impl StorageTx for FailTx<'_> {
         local: u64,
         bytes: &[u8],
         parent: yomi_storage::EntityParentWrite,
+        _rank: yomi_storage::EntityRankWrite,
     ) -> Result<(), StorageError> {
-        self.tx.put_entity(kind, local, bytes, parent)
+        self.tx.put_entity(kind, local, bytes, parent, _rank)
     }
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
         self.tx.entity_bytes(kind, local)

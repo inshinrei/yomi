@@ -178,39 +178,58 @@ impl StoreRead for Reader<'_> {
     fn entity_bytes(&self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
         self.domain()?.entity_bytes(kind, local)
     }
-
     fn entity_parent(&self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError> {
         self.domain()?.entity_parent(kind, local)
     }
-
+    fn entity_rev(&self, kind: u16, local: u64) -> Result<Option<u64>, StorageError> {
+        self.domain()?.entity_rev(kind, local)
+    }
+    fn list_entities(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+    ) -> Result<Vec<yomi_storage::EntityListRow>, StorageError> {
+        self.domain()?.list_entities(kind, parent, limit)
+    }
+    fn entity_row_into(
+        &self,
+        kind: u16,
+        local: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        self.domain()?.entity_row_into(kind, local, out)
+    }
+    fn visit_entities(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        self.domain()?.visit_entities(kind, parent, limit, visit)
+    }
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         self.domain()?.outbox_row(seq_id)
     }
-
     fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError> {
         self.outbox()?.state(seq_id)
     }
-
     fn outbox_count(&self) -> Result<u64, StorageError> {
         self.domain()?.outbox_count()
     }
-
     fn entity_count(&self) -> Result<u64, StorageError> {
         self.domain()?.entity_count()
     }
-
     fn ack_marker(&self, kind: u16, local: u64) -> Result<Option<String>, StorageError> {
         OutboxRead::ack_marker(self.conn, kind, local)
     }
-
     fn poll_url(&self) -> Result<Option<String>, StorageError> {
         super::sql_poll::poll_url(self.conn)
     }
-
     fn upload_row(&self, upload_id: u64) -> Result<Option<yomi_storage::UploadRow>, StorageError> {
         super::sql_upload::upload_row(self.conn, upload_id)
     }
-
     fn active_uploads(&self) -> Result<Vec<yomi_storage::UploadRow>, StorageError> {
         super::sql_upload::active_uploads(self.conn)
     }
@@ -462,12 +481,13 @@ pub(crate) fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> 
 }
 
 fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
-    conn.prepare_cached(SELECT_ALIAS_SQL)
+    let found = conn
+        .prepare_cached(SELECT_ALIAS_SQL)
         .map_err(map_err)?
         .query_row(params![i64::from(kind), put_u64(dropped)], |row| {
             row.get::<_, i64>(0)
         })
         .optional()
-        .map_err(map_row_err)
-        .map(|found| found.map(take_u64))
+        .map_err(map_row_err)?;
+    Ok(found.map(take_u64))
 }

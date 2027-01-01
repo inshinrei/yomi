@@ -62,3 +62,6 @@ mod tests_upload;
 
 #[cfg(test)]
 mod tests_parent;
+
+#[cfg(test)]
+mod tests_rank;

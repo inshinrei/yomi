@@ -12,9 +12,10 @@ impl StorageTx for Writer<'_> {
         local: u64,
         bytes: &[u8],
         parent: yomi_storage::EntityParentWrite,
+        rank: yomi_storage::EntityRankWrite,
     ) -> Result<(), StorageError> {
         IdWrite::note_local(self, local)?;
-        self.domain()?.put_entity(kind, local, bytes, parent)
+        self.domain()?.put_entity(kind, local, bytes, parent, rank)
     }
 
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {

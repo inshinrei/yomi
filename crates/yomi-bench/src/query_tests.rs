@@ -1,9 +1,75 @@
 use yomi_core::DbOp;
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::DirtyBitset;
-use yomi_query::{MAX_QUERIES, QueryEngine, QuerySpec};
+use yomi_query::{ListedRow, MAX_QUERIES, QueryEngine, QueryRows, QuerySpec};
+use yomi_storage::StorageError;
 
 use crate::alloc::NoAllocGuard;
+
+struct BenchRows {
+    key: EntityKey,
+    rev: u64,
+    bytes: Vec<u8>,
+}
+
+impl QueryRows for BenchRows {
+    fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
+        if key == self.key {
+            Ok(Some(self.bytes.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn entity_rev(&self, key: EntityKey) -> Result<Option<u64>, StorageError> {
+        Ok((key == self.key).then_some(self.rev))
+    }
+
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        _parent: Option<EntityKey>,
+        _limit: u32,
+    ) -> Result<Vec<ListedRow>, StorageError> {
+        if kind == self.key.kind {
+            Ok(vec![ListedRow {
+                local: self.key.local_raw,
+                parent: None,
+                rank: self.key.local_raw,
+                rev: self.rev,
+                bytes: self.bytes.clone(),
+            }])
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn entity_row_into(
+        &self,
+        key: EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        if key != self.key {
+            return Ok(None);
+        }
+        out.clear();
+        out.extend_from_slice(&self.bytes);
+        Ok(Some(self.rev))
+    }
+
+    fn visit_entities(
+        &self,
+        kind: EntityKind,
+        _parent: Option<EntityKey>,
+        _limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        if kind == self.key.kind {
+            visit(self.key.local_raw, self.rev, &self.bytes);
+        }
+        Ok(())
+    }
+}
 
 fn query_mark_dirty_mutation_site() {}
 
@@ -53,17 +119,20 @@ fn mark_dirty_allocates_nothing() {
         DbOp::Put {
             key: key(0, 1),
             parent: yomi_core::ParentWrite::Keep,
+            rank: yomi_core::RankWrite::Keep,
             bytes: b"a".to_vec(),
         },
         DbOp::Put {
             key: key(1, 4),
             parent: yomi_core::ParentWrite::Set(key(9, 2)),
+            rank: yomi_core::RankWrite::Keep,
             bytes: b"move".to_vec(),
         },
         DbOp::Delete { key: key(1_000, 0) },
         DbOp::Put {
             key: key(2_000, 1),
             parent: yomi_core::ParentWrite::Keep,
+            rank: yomi_core::RankWrite::Keep,
             bytes: b"b".to_vec(),
         },
     ];
@@ -80,5 +149,29 @@ fn mark_dirty_allocates_nothing() {
             engine.note_ops(&ops);
             assert!(left.intersects(&right));
         }
+    }
+}
+
+/// Engine-only proof. `BenchRows` fills caller buffers and does not stand in
+/// for the SQLite stores.
+#[test]
+fn bench_rows_steady_state_drain_allocates_nothing() {
+    let watched = key(1, 7);
+    let rows = BenchRows {
+        key: watched,
+        rev: 1,
+        bytes: b"same".to_vec(),
+    };
+    let mut engine = QueryEngine::new();
+    engine.subscribe(QuerySpec::Key { key: watched }).unwrap();
+    let mut deltas = Vec::with_capacity(4);
+    engine.drain_deltas(&rows, &mut deltas).unwrap();
+    engine.mark_dirty(&[watched]);
+    engine.drain_deltas(&rows, &mut deltas).unwrap();
+    {
+        let _guard = NoAllocGuard::new();
+        engine.mark_dirty(&[watched]);
+        engine.drain_deltas(&rows, &mut deltas).unwrap();
+        assert!(deltas.is_empty());
     }
 }

@@ -326,6 +326,7 @@ fn decode_rebind_case(cold: bool) {
                     dropped.raw(),
                     b"chat",
                     yomi_storage::EntityParentWrite::Keep,
+                    yomi_storage::EntityRankWrite::Keep,
                 )
             })
             .unwrap();

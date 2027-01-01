@@ -1,7 +1,7 @@
 use yomi_id::EntityKey;
 use yomi_prim::Lane;
 
-use crate::effect::{BlobEffect, DbOp, Effect, ParentWrite, ReadSpec};
+use crate::effect::{BlobEffect, DbOp, Effect, ParentWrite, RankWrite, ReadSpec};
 use crate::lifecycle::LifecycleState;
 use crate::work::PendingWork;
 
@@ -50,6 +50,13 @@ pub(crate) fn mix_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
 
 pub(crate) fn mix_key(hash: u64, key: EntityKey) -> u64 {
     mix(mix(hash, u64::from(key.kind.0)), key.local_raw)
+}
+
+fn mix_rank_write(hash: u64, rank: RankWrite) -> u64 {
+    match rank {
+        RankWrite::Keep => mix(hash, 0),
+        RankWrite::Set(value) => mix(mix(hash, 1), value),
+    }
 }
 
 fn mix_parent_write(hash: u64, parent: ParentWrite) -> u64 {
@@ -111,10 +118,16 @@ pub(crate) fn mix_effect(mut hash: u64, effect: &Effect) -> u64 {
 
 fn mix_op(mut hash: u64, op: &DbOp) -> u64 {
     match op {
-        DbOp::Put { key, parent, bytes } => {
+        DbOp::Put {
+            key,
+            parent,
+            rank,
+            bytes,
+        } => {
             hash = mix(hash, 1);
             hash = mix_key(hash, *key);
             hash = mix_parent_write(hash, *parent);
+            hash = mix_rank_write(hash, *rank);
             mix_bytes(hash, bytes)
         }
         DbOp::Delete { key } => {

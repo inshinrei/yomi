@@ -49,6 +49,19 @@ impl StoreRead for MemOutbox {
         Ok(None)
     }
 
+    fn entity_rev(&self, _kind: u16, _local: u64) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+
+    fn list_entities(
+        &self,
+        _kind: u16,
+        _parent: Option<(u16, u64)>,
+        _limit: u32,
+    ) -> Result<Vec<yomi_storage::EntityListRow>, StorageError> {
+        Ok(Vec::new())
+    }
+
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         Ok(self
             .rows

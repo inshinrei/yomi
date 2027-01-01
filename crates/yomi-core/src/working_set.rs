@@ -39,6 +39,7 @@ pub struct WorkingSet {
     budget: usize,
     evictions: u64,
     hook: Rc<Cell<u64>>,
+    next_rev: u64,
 }
 
 impl Default for WorkingSet {
@@ -67,6 +68,7 @@ impl WorkingSet {
             budget: max_bytes,
             evictions: 0,
             hook,
+            next_rev: 0,
         }
     }
 
@@ -102,7 +104,9 @@ impl WorkingSet {
         self.cache.get(&key)
     }
 
-    pub fn upsert(&mut self, key: EntityKey, row: CachedRow) {
+    pub fn upsert(&mut self, key: EntityKey, mut row: CachedRow) {
+        self.next_rev = self.next_rev.saturating_add(1);
+        row.set_rev(self.next_rev);
         let weight = row.estimated_bytes().max(1);
         if self.budget == 0 || weight > self.admission_limit() {
             return;

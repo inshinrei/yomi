@@ -14,6 +14,46 @@ use yomi_storage::{
 
 const ITEM: EntityKind = EntityKind(1);
 
+struct StoreRows<'a>(&'a dyn yomi_storage::StoreRead);
+
+impl yomi_query::QueryRows for StoreRows<'_> {
+    fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
+        self.0.entity_bytes(key.kind.0, key.local_raw)
+    }
+
+    fn entity_rev(&self, key: EntityKey) -> Result<Option<u64>, StorageError> {
+        self.0.entity_rev(key.kind.0, key.local_raw)
+    }
+
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<yomi_query::ListedRow>, StorageError> {
+        yomi_query::QueryRows::list_entities(self.0, kind, parent, limit)
+    }
+
+    fn entity_row_into(
+        &self,
+        key: EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        self.0.entity_row_into(key.kind.0, key.local_raw, out)
+    }
+
+    fn visit_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        self.0.visit_entities(kind.0, parent, limit, visit)
+    }
+}
+
 fn key(local: u64) -> EntityKey {
     EntityKey {
         kind: ITEM,
@@ -39,7 +79,12 @@ fn open_migrated(path: &Path) -> NativeStore {
 
 fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
     match op {
-        DbOp::Put { key, parent, bytes } => EntityWriteOp::Put {
+        DbOp::Put {
+            key,
+            parent,
+            rank,
+            bytes,
+        } => EntityWriteOp::Put {
             kind: key.kind.0,
             local: key.local_raw,
             parent: match parent {
@@ -49,6 +94,10 @@ fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
                     local: parent.local_raw,
                 },
                 ParentWrite::Clear => EntityParentWrite::Clear,
+            },
+            rank: match rank {
+                yomi_core::RankWrite::Keep => yomi_storage::EntityRankWrite::Keep,
+                yomi_core::RankWrite::Set(rank) => yomi_storage::EntityRankWrite::Set(*rank),
             },
             bytes,
         },
@@ -129,6 +178,7 @@ fn crash_between_apply_and_enqueue_leaves_neither_row() {
             kind: EntityKind(1),
             local_raw: 8,
         }),
+        rank: yomi_core::RankWrite::Keep,
         bytes: b"row".to_vec(),
     };
     store
@@ -150,28 +200,82 @@ fn apply_and_enqueue_commit_together() {
             parent: None,
         })
         .unwrap();
-    let mut notes = Vec::new();
-    let ws = yomi_core::WorkingSet::new();
-    struct Rows;
-    impl yomi_query::QueryRows for Rows {
-        fn entity_bytes(&self, _key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
-            Ok(None)
-        }
-    }
-    engine.drain_notes(&ws, &Rows, &mut notes).unwrap();
+    let mut deltas = Vec::new();
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
     let op = DbOp::Put {
         key: key(9),
         parent: ParentWrite::Set(EntityKey {
             kind: EntityKind(1),
             local_raw: 8,
         }),
+        rank: yomi_core::RankWrite::Keep,
         bytes: b"row".to_vec(),
     };
     store
         .write_tx(|tx| compose(tx, &mut engine, &op, false))
         .unwrap();
     assert_eq!(seen(&store), (true, true));
-    engine.drain_notes(&ws, &Rows, &mut notes).unwrap();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, list);
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].query_id, list);
+}
+
+#[test]
+fn keyed_and_list_see_a_row_only_after_commit() {
+    let path = scratch("drain-order");
+    let mut store = open_migrated(&path);
+    let mut engine = QueryEngine::new();
+    let list = engine
+        .subscribe(QuerySpec::List {
+            kind: ITEM,
+            parent: None,
+        })
+        .unwrap();
+    let keyed = engine.subscribe(QuerySpec::Key { key: key(9) }).unwrap();
+    let mut deltas = Vec::new();
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
+    let op = DbOp::Put {
+        key: key(9),
+        parent: ParentWrite::Set(EntityKey {
+            kind: EntityKind(1),
+            local_raw: 8,
+        }),
+        rank: yomi_core::RankWrite::Keep,
+        bytes: b"row".to_vec(),
+    };
+    engine.mark_dirty(&[key(9)]);
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(deltas.is_empty());
+    store
+        .write_tx(|tx| compose(tx, &mut engine, &op, false))
+        .unwrap();
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(deltas.len(), 2);
+    assert!(deltas.iter().any(|delta| delta.query_id == list));
+    assert!(deltas.iter().any(|delta| delta.query_id == keyed));
 }

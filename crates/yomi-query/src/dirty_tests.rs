@@ -1,48 +1,22 @@
-use yomi_core::{CachedRow, DbOp, WorkingSet};
-use yomi_id::{EntityKey, EntityKind};
+use yomi_core::DbOp;
+use yomi_id::EntityKind;
 use yomi_storage::StorageError;
 
-use crate::{MAX_QUERIES, QueryEngine, QueryNote, QueryRows, QuerySpec};
+use crate::test_rows::{MemRows, drain, key};
+use crate::{MAX_QUERIES, QueryEngine, QuerySpec};
 
 const ITEM: EntityKind = EntityKind(1);
 const OTHER: EntityKind = EntityKind(2);
 const LIST: EntityKind = EntityKind(3);
 
-struct MemRows {
-    fail: Option<EntityKey>,
-}
-
-impl QueryRows for MemRows {
-    fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
-        if self.fail == Some(key) {
-            return Err(StorageError::Io);
-        }
-        Ok(None)
-    }
-}
-
-fn key(kind: EntityKind, id: u64) -> EntityKey {
-    EntityKey {
-        kind,
-        local_raw: id,
-    }
-}
-
-fn drain(engine: &mut QueryEngine, ws: &WorkingSet, rows: &MemRows) -> Vec<QueryNote> {
-    let mut notes = Vec::new();
-    engine.drain_notes(ws, rows, &mut notes).expect("drain");
-    notes
-}
-
-fn ids(notes: &[QueryNote]) -> Vec<crate::QueryId> {
-    notes.iter().map(|note| note.id).collect()
+fn ids(deltas: &[crate::Delta]) -> Vec<crate::QueryId> {
+    deltas.iter().map(|delta| delta.query_id).collect()
 }
 
 #[test]
 fn unrelated_kind_marks_zero_bits_and_emits_zero_notes() {
     let mut engine = QueryEngine::new();
-    let ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let rows = MemRows::new();
     engine
         .subscribe(QuerySpec::List {
             kind: ITEM,
@@ -52,20 +26,19 @@ fn unrelated_kind_marks_zero_bits_and_emits_zero_notes() {
     engine
         .subscribe(QuerySpec::Key { key: key(ITEM, 1) })
         .expect("key");
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
 
     engine.mark_dirty(&[key(OTHER, 1), key(OTHER, 9)]);
     engine.note_ops(&[DbOp::Delete { key: key(OTHER, 2) }]);
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    assert!(drain(&mut engine, &rows).is_empty());
 }
 
 #[test]
 fn burst_of_500_events_emits_one_note_per_affected_query() {
     let mut engine = QueryEngine::new();
-    let mut ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let mut rows = MemRows::new();
     let watched = key(ITEM, 1);
-    ws.upsert(watched, CachedRow::from_slice(b"v"));
+    rows.put(watched, b"v");
     let list = engine
         .subscribe(QuerySpec::List {
             kind: LIST,
@@ -81,46 +54,50 @@ fn burst_of_500_events_emits_one_note_per_affected_query() {
             parent: None,
         })
         .expect("idle");
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
 
     let mut ops = Vec::new();
     for i in 0..500 {
         if i % 2 == 0 {
+            let row = key(LIST, i as u64);
+            rows.put(row, b"row");
             ops.push(DbOp::Put {
-                key: key(LIST, i as u64),
+                key: row,
                 parent: yomi_core::ParentWrite::Keep,
+                rank: yomi_core::RankWrite::Keep,
                 bytes: b"row".to_vec(),
             });
         } else {
+            rows.put(watched, b"v2");
             ops.push(DbOp::Put {
                 key: watched,
                 parent: yomi_core::ParentWrite::Keep,
-                bytes: b"v".to_vec(),
+                rank: yomi_core::RankWrite::Keep,
+                bytes: b"v2".to_vec(),
             });
         }
     }
     engine.note_ops(&ops);
-    let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 2);
-    let got = ids(&notes);
+    let deltas = drain(&mut engine, &rows);
+    assert_eq!(deltas.len(), 2);
+    let got = ids(&deltas);
     assert!(got.contains(&list));
     assert!(got.contains(&keyed));
     assert!(!got.contains(&idle));
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    assert!(drain(&mut engine, &rows).is_empty());
 }
 
 #[test]
 fn reused_bit_does_not_inherit_stale_dirty_or_interest() {
     let mut engine = QueryEngine::new();
-    let ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let mut rows = MemRows::new();
     let stale = engine
         .subscribe(QuerySpec::List {
             kind: ITEM,
             parent: None,
         })
         .expect("stale");
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
     engine.mark_dirty(&[key(ITEM, 1)]);
     engine.unsubscribe(stale);
 
@@ -130,67 +107,67 @@ fn reused_bit_does_not_inherit_stale_dirty_or_interest() {
             parent: None,
         })
         .expect("live");
-    let first = drain(&mut engine, &ws, &rows);
+    let first = drain(&mut engine, &rows);
     assert_eq!(first.len(), 1);
-    assert_eq!(first[0].id, live);
+    assert_eq!(first[0].query_id, live);
 
     engine.mark_dirty(&[key(ITEM, 1)]);
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    assert!(drain(&mut engine, &rows).is_empty());
 
+    rows.put(key(OTHER, 4), b"o");
     engine.mark_dirty(&[key(OTHER, 4)]);
-    let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, live);
+    let deltas = drain(&mut engine, &rows);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].query_id, live);
 }
 
 #[test]
 fn keyed_query_is_notified_only_for_its_key() {
     let mut engine = QueryEngine::new();
-    let mut ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let mut rows = MemRows::new();
     let watched = key(ITEM, 1);
-    ws.upsert(watched, CachedRow::from_slice(b"a"));
+    rows.put(watched, b"a");
     let id = engine
         .subscribe(QuerySpec::Key { key: watched })
         .expect("key");
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
 
     engine.mark_dirty(&[key(ITEM, 2), key(OTHER, 1)]);
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    assert!(drain(&mut engine, &rows).is_empty());
 
+    rows.put(watched, b"b");
     engine.mark_dirty(&[watched]);
-    let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, id);
+    let deltas = drain(&mut engine, &rows);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].query_id, id);
 }
 
 #[test]
 fn list_query_is_notified_by_kind() {
     let mut engine = QueryEngine::new();
-    let ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let mut rows = MemRows::new();
     let list = engine
         .subscribe(QuerySpec::List {
             kind: LIST,
             parent: None,
         })
         .expect("list");
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
 
     engine.mark_dirty(&[key(OTHER, 1)]);
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    assert!(drain(&mut engine, &rows).is_empty());
 
+    rows.put(key(LIST, 8), b"n");
     engine.mark_dirty(&[key(LIST, 8)]);
-    let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, list);
+    let deltas = drain(&mut engine, &rows);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].query_id, list);
 }
 
 #[test]
 fn indexes_are_empty_after_every_query_unsubscribes() {
     let mut engine = QueryEngine::new();
-    let ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let rows = MemRows::new();
     let mut live = Vec::new();
     for i in 0..8 {
         live.push(
@@ -209,73 +186,73 @@ fn indexes_are_empty_after_every_query_unsubscribes() {
                 .expect("key"),
         );
     }
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
     for id in live {
         engine.unsubscribe(id);
     }
     engine.mark_dirty(&[key(ITEM, 0), key(LIST, 1)]);
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    assert!(drain(&mut engine, &rows).is_empty());
     assert!(engine.indexes_are_empty());
 }
 
 #[test]
 fn interest_indexes_stay_bounded_across_unique_key_churn() {
     let mut engine = QueryEngine::new();
-    let mut ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let mut rows = MemRows::new();
     for i in 0..1_000 {
         let watched = key(ITEM, i);
         let id = engine
             .subscribe(QuerySpec::Key { key: watched })
             .expect("churn");
-        drain(&mut engine, &ws, &rows);
+        drain(&mut engine, &rows);
         engine.unsubscribe(id);
         assert!(engine.indexes_are_empty());
     }
     let watched = key(ITEM, 7);
-    ws.upsert(watched, CachedRow::from_slice(b"live"));
+    rows.put(watched, b"live");
     let id = engine
         .subscribe(QuerySpec::Key { key: watched })
         .expect("live");
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
+    rows.put(watched, b"next");
     engine.mark_dirty(&[watched]);
-    let notes = drain(&mut engine, &ws, &rows);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, id);
-    assert_eq!(notes[0].bytes.as_deref(), Some(b"live".as_slice()));
+    let deltas = drain(&mut engine, &rows);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].query_id, id);
+    assert_eq!(deltas[0].upserted[0].value.as_slice(), b"next");
 }
 
 #[test]
 fn drain_error_keeps_dirty_queries_pending() {
     let mut engine = QueryEngine::new();
-    let ws = WorkingSet::new();
-    let mut rows = MemRows { fail: None };
+    let mut rows = MemRows::new();
     let first = key(ITEM, 1);
     let second = key(ITEM, 2);
     let id_a = engine.subscribe(QuerySpec::Key { key: first }).expect("a");
     let id_b = engine.subscribe(QuerySpec::Key { key: second }).expect("b");
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
+    rows.put(first, b"a2");
+    rows.put(second, b"b2");
     engine.mark_dirty(&[first, second]);
-    rows.fail = Some(second);
-    let mut notes = Vec::new();
+    rows.fail_key(second);
+    let mut deltas = Vec::new();
     assert_eq!(
-        engine.drain_notes(&ws, &rows, &mut notes),
+        engine.drain_deltas(&rows, &mut deltas),
         Err(StorageError::Io)
     );
-    assert!(notes.is_empty());
+    assert!(deltas.is_empty());
 
-    rows.fail = None;
-    engine.drain_notes(&ws, &rows, &mut notes).expect("retry");
-    assert_eq!(notes.len(), 2);
-    assert!(notes.iter().any(|note| note.id == id_a));
-    assert!(notes.iter().any(|note| note.id == id_b));
+    rows.clear_fail();
+    engine.drain_deltas(&rows, &mut deltas).expect("retry");
+    assert_eq!(deltas.len(), 2);
+    assert!(deltas.iter().any(|delta| delta.query_id == id_a));
+    assert!(deltas.iter().any(|delta| delta.query_id == id_b));
 }
 
 #[test]
 fn full_capacity_kind_and_key_lookup_survives_middle_removes() {
     let mut engine = QueryEngine::new();
-    let ws = WorkingSet::new();
-    let rows = MemRows { fail: None };
+    let mut rows = MemRows::new();
 
     let lists: Vec<_> = (0..MAX_QUERIES)
         .map(|i| {
@@ -287,20 +264,26 @@ fn full_capacity_kind_and_key_lookup_survives_middle_removes() {
                 .expect("list cap")
         })
         .collect();
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
     for (i, id) in lists.iter().enumerate() {
+        rows.put(key(EntityKind(i as u16), 1), b"x");
         engine.mark_dirty(&[key(EntityKind(i as u16), 1)]);
-        let notes = drain(&mut engine, &ws, &rows);
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].id, *id);
+        let deltas = drain(&mut engine, &rows);
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].query_id, *id);
     }
     engine.unsubscribe(lists[MAX_QUERIES / 2]);
     engine.mark_dirty(&[key(EntityKind((MAX_QUERIES / 2) as u16), 1)]);
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
-    engine.mark_dirty(&[key(EntityKind(0), 1)]);
-    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, lists[0]);
-    engine.mark_dirty(&[key(EntityKind((MAX_QUERIES - 1) as u16), 1)]);
-    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, lists[MAX_QUERIES - 1]);
+    assert!(drain(&mut engine, &rows).is_empty());
+    rows.put(key(EntityKind(0), 2), b"y");
+    engine.mark_dirty(&[key(EntityKind(0), 2)]);
+    assert_eq!(drain(&mut engine, &rows)[0].query_id, lists[0]);
+    rows.put(key(EntityKind((MAX_QUERIES - 1) as u16), 2), b"z");
+    engine.mark_dirty(&[key(EntityKind((MAX_QUERIES - 1) as u16), 2)]);
+    assert_eq!(
+        drain(&mut engine, &rows)[0].query_id,
+        lists[MAX_QUERIES - 1]
+    );
     for id in lists {
         engine.unsubscribe(id);
     }
@@ -314,20 +297,26 @@ fn full_capacity_kind_and_key_lookup_survives_middle_removes() {
                 .expect("key cap")
         })
         .collect();
-    drain(&mut engine, &ws, &rows);
+    drain(&mut engine, &rows);
     for (i, id) in keyed.iter().enumerate() {
+        rows.put(key(ITEM, i as u64), b"k");
         engine.mark_dirty(&[key(ITEM, i as u64)]);
-        let notes = drain(&mut engine, &ws, &rows);
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].id, *id);
+        let deltas = drain(&mut engine, &rows);
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].query_id, *id);
     }
     engine.unsubscribe(keyed[MAX_QUERIES / 2]);
     engine.mark_dirty(&[key(ITEM, (MAX_QUERIES / 2) as u64)]);
-    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    assert!(drain(&mut engine, &rows).is_empty());
+    rows.put(key(ITEM, 0), b"k2");
     engine.mark_dirty(&[key(ITEM, 0)]);
-    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, keyed[0]);
+    assert_eq!(drain(&mut engine, &rows)[0].query_id, keyed[0]);
+    rows.put(key(ITEM, (MAX_QUERIES - 1) as u64), b"k3");
     engine.mark_dirty(&[key(ITEM, (MAX_QUERIES - 1) as u64)]);
-    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, keyed[MAX_QUERIES - 1]);
+    assert_eq!(
+        drain(&mut engine, &rows)[0].query_id,
+        keyed[MAX_QUERIES - 1]
+    );
 }
 
 #[test]

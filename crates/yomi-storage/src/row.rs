@@ -73,6 +73,16 @@ pub fn take_u64(value: i64) -> u64 {
     value as u64
 }
 
+/// Order-preserving `u64` encoding for SQLite INTEGER sort keys.
+/// `value ^ (1 << 63)` keeps unsigned order under signed `ORDER BY`.
+pub fn put_order_u64(value: u64) -> i64 {
+    (value ^ (1 << 63)) as i64
+}
+
+pub fn take_order_u64(value: i64) -> u64 {
+    (value as u64) ^ (1 << 63)
+}
+
 pub fn take_u16(value: i64) -> Result<u16, crate::StorageError> {
     u16::try_from(value).map_err(|_| crate::StorageError::Corrupt)
 }

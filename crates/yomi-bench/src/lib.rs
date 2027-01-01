@@ -71,6 +71,12 @@ mod query_tests;
 #[cfg(test)]
 mod query_apply_tests;
 
+#[cfg(test)]
+mod query_delta_sqlite;
+
+#[cfg(test)]
+mod query_drain_alloc;
+
 use size_asserts::layout::{
     BudgetAuthState, BudgetBlobId, BudgetCancelGen, BudgetDeltaHeader, BudgetDirtyBitset4,
     BudgetEntityKey, BudgetFrameHeader, BudgetLocalId, BudgetOutboxEntryMeta, BudgetRemoteId,
@@ -88,3 +94,16 @@ const _: [usize; 10] = [
     core::mem::size_of::<BudgetDeltaHeader>(),
     core::mem::size_of::<BudgetAuthState>(),
 ];
+
+const _: () = {
+    assert!(core::mem::size_of::<yomi_query::DeltaHeader>() == 24);
+    assert!(core::mem::align_of::<yomi_query::DeltaHeader>() == 8);
+    assert!(
+        core::mem::size_of::<yomi_query::DeltaHeader>()
+            == core::mem::size_of::<BudgetDeltaHeader>()
+    );
+    assert!(
+        core::mem::align_of::<yomi_query::DeltaHeader>()
+            == core::mem::align_of::<BudgetDeltaHeader>()
+    );
+};

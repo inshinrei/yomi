@@ -19,15 +19,6 @@ pub enum QuerySpec {
     },
 }
 
-impl QuerySpec {
-    pub(crate) fn keyed_key(self) -> Option<EntityKey> {
-        match self {
-            Self::Key { key } => Some(key),
-            Self::List { .. } => None,
-        }
-    }
-}
-
 pub(crate) fn op_key(op: &DbOp) -> EntityKey {
     match op {
         DbOp::Put { key, .. } | DbOp::Delete { key, .. } => *key,
