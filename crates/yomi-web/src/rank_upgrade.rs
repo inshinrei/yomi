@@ -7,7 +7,14 @@ use yomi_storage::{
 use crate::store::WebStore;
 
 /// v10 → v11 upgrade check for the web-store probe.
+///
+/// Refuses any store whose `user_version` is not 0, so it cannot migrate a
+/// real database.
+#[doc(hidden)]
 pub fn v10_upgrades_to_covering_rank_indexes(store: &mut WebStore) -> Result<(), String> {
+    if user_version(store)? != 0 {
+        return Err("fail rank store not fresh".to_string());
+    }
     store
         .run_migrations(10, &ID_MIGRATIONS[..10])
         .map_err(|err| format!("fail rank migrate v10 {err:?}"))?;

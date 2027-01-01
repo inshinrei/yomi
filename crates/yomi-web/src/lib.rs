@@ -12,7 +12,7 @@ mod open_db;
 mod outbox;
 #[cfg(target_arch = "wasm32")]
 mod probe;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "test-harness"))]
 mod rank_upgrade;
 #[cfg(target_arch = "wasm32")]
 mod rows;
@@ -39,7 +39,8 @@ pub use choice::{
 
 #[cfg(target_arch = "wasm32")]
 pub use blob::WebBlobs;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "test-harness"))]
+#[doc(hidden)]
 pub use rank_upgrade::v10_upgrades_to_covering_rank_indexes;
 #[cfg(target_arch = "wasm32")]
 pub use store::WebStore;
