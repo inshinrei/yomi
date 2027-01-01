@@ -2,12 +2,14 @@ use yomi_prim::DirtyBitset;
 
 use crate::spec::MAX_QUERIES;
 
-/// Fixed-capacity map from an interest key to the queries that watch it.
+/// Sorted fixed-capacity map from an interest key to the queries that watch it.
+/// Lookup is `O(log n)` and never allocates after `with_capacity`. Insert and
+/// remove shift to keep the order; those paths are subscribe and unsubscribe.
 pub(crate) struct InterestTable<K> {
     entries: Vec<(K, DirtyBitset<4>)>,
 }
 
-impl<K: Copy + Eq> InterestTable<K> {
+impl<K: Copy + Ord> InterestTable<K> {
     pub(crate) fn with_capacity() -> Self {
         Self {
             entries: Vec::with_capacity(MAX_QUERIES),
@@ -15,31 +17,33 @@ impl<K: Copy + Eq> InterestTable<K> {
     }
 
     pub(crate) fn get(&self, key: K) -> Option<DirtyBitset<4>> {
-        self.entries
-            .iter()
-            .find(|(held, _)| *held == key)
-            .map(|(_, bits)| *bits)
+        self.find(key).ok().map(|index| self.entries[index].1)
     }
 
     pub(crate) fn insert_bit(&mut self, key: K, bit: usize) {
-        if let Some((_, bits)) = self.entries.iter_mut().find(|(held, _)| *held == key) {
-            bits.mark(bit);
-            return;
+        match self.find(key) {
+            Ok(index) => self.entries[index].1.mark(bit),
+            Err(index) => {
+                debug_assert!(self.entries.len() < MAX_QUERIES);
+                let mut bits = DirtyBitset::default();
+                bits.mark(bit);
+                self.entries.insert(index, (key, bits));
+            }
         }
-        debug_assert!(self.entries.len() < MAX_QUERIES);
-        let mut bits = DirtyBitset::default();
-        bits.mark(bit);
-        self.entries.push((key, bits));
     }
 
     pub(crate) fn remove_bit(&mut self, key: K, bit: usize) {
-        let Some(index) = self.entries.iter().position(|(held, _)| *held == key) else {
+        let Ok(index) = self.find(key) else {
             return;
         };
         self.entries[index].1.clear(bit);
         if self.entries[index].1.iter_ones().next().is_none() {
-            self.entries.swap_remove(index);
+            self.entries.remove(index);
         }
+    }
+
+    fn find(&self, key: K) -> Result<usize, usize> {
+        self.entries.binary_search_by_key(&key, |(held, _)| *held)
     }
 
     #[cfg(test)]

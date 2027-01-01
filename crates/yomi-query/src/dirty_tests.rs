@@ -251,6 +251,64 @@ fn drain_error_keeps_dirty_queries_pending() {
 }
 
 #[test]
+fn full_capacity_kind_and_key_lookup_survives_middle_removes() {
+    let mut engine = QueryEngine::new();
+    let ws = WorkingSet::new();
+    let rows = MemRows { fail: None };
+
+    let lists: Vec<_> = (0..MAX_QUERIES)
+        .map(|i| {
+            engine
+                .subscribe(QuerySpec::List {
+                    kind: EntityKind(i as u16),
+                })
+                .expect("list cap")
+        })
+        .collect();
+    drain(&mut engine, &ws, &rows);
+    for (i, id) in lists.iter().enumerate() {
+        engine.mark_dirty(&[key(EntityKind(i as u16), 1)]);
+        let notes = drain(&mut engine, &ws, &rows);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, *id);
+    }
+    engine.unsubscribe(lists[MAX_QUERIES / 2]);
+    engine.mark_dirty(&[key(EntityKind((MAX_QUERIES / 2) as u16), 1)]);
+    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    engine.mark_dirty(&[key(EntityKind(0), 1)]);
+    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, lists[0]);
+    engine.mark_dirty(&[key(EntityKind((MAX_QUERIES - 1) as u16), 1)]);
+    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, lists[MAX_QUERIES - 1]);
+    for id in lists {
+        engine.unsubscribe(id);
+    }
+
+    let keyed: Vec<_> = (0..MAX_QUERIES)
+        .map(|i| {
+            engine
+                .subscribe(QuerySpec::Key {
+                    key: key(ITEM, i as u64),
+                })
+                .expect("key cap")
+        })
+        .collect();
+    drain(&mut engine, &ws, &rows);
+    for (i, id) in keyed.iter().enumerate() {
+        engine.mark_dirty(&[key(ITEM, i as u64)]);
+        let notes = drain(&mut engine, &ws, &rows);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, *id);
+    }
+    engine.unsubscribe(keyed[MAX_QUERIES / 2]);
+    engine.mark_dirty(&[key(ITEM, (MAX_QUERIES / 2) as u64)]);
+    assert!(drain(&mut engine, &ws, &rows).is_empty());
+    engine.mark_dirty(&[key(ITEM, 0)]);
+    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, keyed[0]);
+    engine.mark_dirty(&[key(ITEM, (MAX_QUERIES - 1) as u64)]);
+    assert_eq!(drain(&mut engine, &ws, &rows)[0].id, keyed[MAX_QUERIES - 1]);
+}
+
+#[test]
 fn filling_the_query_cap_still_works_after_index_rebuild() {
     let mut engine = QueryEngine::new();
     let ids: Vec<_> = (0..MAX_QUERIES)

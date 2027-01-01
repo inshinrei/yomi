@@ -1,6 +1,7 @@
 use yomi_core::DbOp;
 use yomi_id::{EntityKey, EntityKind};
-use yomi_query::{QueryEngine, QuerySpec};
+use yomi_prim::DirtyBitset;
+use yomi_query::{MAX_QUERIES, QueryEngine, QuerySpec};
 
 use crate::alloc::NoAllocGuard;
 
@@ -16,44 +17,49 @@ fn key(kind: u16, id: u64) -> EntityKey {
 #[test]
 fn mark_dirty_allocates_nothing() {
     let mut engine = QueryEngine::new();
-    for i in 0..8 {
+    let half = MAX_QUERIES / 2;
+    for i in 0..half {
         engine
             .subscribe(QuerySpec::List {
-                kind: EntityKind(1),
+                kind: EntityKind(i as u16),
             })
             .unwrap();
-        engine.subscribe(QuerySpec::Key { key: key(1, i) }).unwrap();
         engine
-            .subscribe(QuerySpec::List {
-                kind: EntityKind(2),
+            .subscribe(QuerySpec::Key {
+                key: key(1_000, i as u64),
             })
             .unwrap();
     }
     let keys = [
-        key(1, 0),
-        key(1, 3),
-        key(1, 99),
-        key(2, 1),
-        key(3, 1),
-        key(9, 9),
+        key(0, 1),
+        key(7, 3),
+        key(1_000, 0),
+        key(1_000, 9),
+        key(2_000, 1),
     ];
     let ops = [
         DbOp::Put {
-            key: key(1, 0),
+            key: key(0, 1),
             bytes: b"a".to_vec(),
         },
-        DbOp::Delete { key: key(2, 1) },
+        DbOp::Delete { key: key(1_000, 0) },
         DbOp::Put {
-            key: key(3, 7),
+            key: key(2_000, 1),
             bytes: b"b".to_vec(),
         },
     ];
+    let mut left = DirtyBitset::<4>::default();
+    let mut right = DirtyBitset::<4>::default();
+    left.mark(0);
+    left.mark(255);
+    right.mark(255);
     {
         let _guard = NoAllocGuard::new();
         query_mark_dirty_mutation_site();
         for _ in 0..500 {
             engine.mark_dirty(&keys);
             engine.note_ops(&ops);
+            assert!(left.intersects(&right));
         }
     }
 }

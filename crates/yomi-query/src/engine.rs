@@ -46,9 +46,6 @@ impl QueryEngine {
     /// Every new subscription starts pending so the first drain reports it.
     /// Keyed watches replay the current value. Lists report with empty bytes until F-029.
     pub fn subscribe(&mut self, spec: QuerySpec) -> Result<QueryId, QueryError> {
-        if self.slots.len() >= MAX_QUERIES {
-            return Err(QueryError::Full);
-        }
         let Some(bit) = self.bits.take() else {
             return Err(QueryError::Full);
         };
@@ -96,9 +93,11 @@ impl QueryEngine {
     ) -> Result<(), StorageError> {
         out.clear();
         for bit in self.dirty.iter_ones() {
+            debug_assert!(self.owners[bit].is_some(), "dirty bit without a live owner");
             let Some(key) = self.owners[bit] else {
                 continue;
             };
+            debug_assert!(self.slots.contains_key(key), "owner missing from slots");
             let Some(slot) = self.slots.get(key) else {
                 continue;
             };
@@ -125,10 +124,10 @@ impl QueryEngine {
 
     fn mark_key(&mut self, key: EntityKey) {
         if let Some(bits) = self.kinds.get(key.kind) {
-            mark_all(&mut self.dirty, bits);
+            self.dirty.union_with(&bits);
         }
         if let Some(bits) = self.keys.get(key) {
-            mark_all(&mut self.dirty, bits);
+            self.dirty.union_with(&bits);
         }
     }
 
@@ -153,12 +152,6 @@ impl QueryEngine {
             && self.bits.is_full()
             && self.dirty.iter_ones().next().is_none()
             && self.owners.iter().all(Option::is_none)
-    }
-}
-
-fn mark_all(dirty: &mut DirtyBitset<4>, interest: DirtyBitset<4>) {
-    for bit in interest.iter_ones() {
-        dirty.mark(bit);
     }
 }
 

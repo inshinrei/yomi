@@ -4,7 +4,7 @@ use yomi_id::{EntityKey, EntityKind};
 /// Live-query cap. Matches the inline `DirtyBitset<4>` width reserved for F-028.
 pub const MAX_QUERIES: usize = 256;
 
-/// Typed subscription. Dirty bits follow `EntityKind` for lists and `EntityKey` for keyed watches.
+/// Typed subscription. Sorted interest tables map `EntityKind` lists and `EntityKey` watches onto dirty bits.
 ///
 /// `Key` is the F-027 keyed watch. Item, counter, and KV/settings names wait
 /// until a later task gives them distinct storage or decode rules.
