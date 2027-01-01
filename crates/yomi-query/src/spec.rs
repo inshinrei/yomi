@@ -4,7 +4,7 @@ use yomi_id::{EntityKey, EntityKind};
 /// Live-query cap. Matches the inline `DirtyBitset<4>` width reserved for F-028.
 pub const MAX_QUERIES: usize = 256;
 
-/// Typed subscription. F-028 maps these onto dirty bits; F-029 materializes rows.
+/// Typed subscription. Dirty bits follow `EntityKind` for lists and `EntityKey` for keyed watches.
 ///
 /// `Key` is the F-027 keyed watch. Item, counter, and KV/settings names wait
 /// until a later task gives them distinct storage or decode rules.
@@ -19,13 +19,6 @@ impl QuerySpec {
         match self {
             Self::Key { key } => Some(key),
             Self::List { .. } => None,
-        }
-    }
-
-    pub(crate) fn hits(self, key: EntityKey) -> bool {
-        match self {
-            Self::List { kind } => key.kind == kind,
-            Self::Key { key: watched } => key == watched,
         }
     }
 }

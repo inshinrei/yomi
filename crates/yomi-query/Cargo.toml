@@ -9,6 +9,7 @@ publish.workspace = true
 slotmap = { version = "=1.1.1", default-features = false }
 yomi-core = { path = "../yomi-core" }
 yomi-id = { path = "../yomi-id" }
+yomi-prim = { path = "../yomi-prim" }
 yomi-storage = { path = "../yomi-storage" }
 
 [lints]

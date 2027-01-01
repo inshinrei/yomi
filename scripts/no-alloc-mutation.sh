@@ -8,26 +8,31 @@ file="crates/yomi-bench/src/alloc/mod.rs"
 tests="crates/yomi-bench/src/alloc/tests.rs"
 etag_tests="crates/yomi-bench/src/etag_tests.rs"
 flight_tests="crates/yomi-bench/src/flight_tests.rs"
+query_tests="crates/yomi-bench/src/query_tests.rs"
 marker="mutation_site();"
 etag_marker="etag_304_mutation_site();"
 flight_marker="flight_join_mutation_site();"
+query_marker="query_mark_dirty_mutation_site();"
 backup=$(mktemp)
 tests_backup=$(mktemp)
 etag_backup=$(mktemp)
 flight_backup=$(mktemp)
+query_backup=$(mktemp)
 mutated=$(mktemp)
 log=$(mktemp)
 cp "$file" "$backup"
 cp "$tests" "$tests_backup"
 cp "$etag_tests" "$etag_backup"
 cp "$flight_tests" "$flight_backup"
+cp "$query_tests" "$query_backup"
 
 restore() {
   cp "$backup" "$file"
   cp "$tests_backup" "$tests"
   cp "$etag_backup" "$etag_tests"
   cp "$flight_backup" "$flight_tests"
-  rm -f "$backup" "$tests_backup" "$etag_backup" "$flight_backup" "$mutated" "$log"
+  cp "$query_backup" "$query_tests"
+  rm -f "$backup" "$tests_backup" "$etag_backup" "$flight_backup" "$query_backup" "$mutated" "$log"
 }
 trap restore EXIT
 
@@ -73,6 +78,7 @@ reset() {
   cp "$tests_backup" "$tests"
   cp "$etag_backup" "$etag_tests"
   cp "$flight_backup" "$flight_tests"
+  cp "$query_backup" "$query_tests"
 }
 
 awk -v marker="$marker" '
@@ -157,6 +163,31 @@ if ! grep -F "NoAllocGuard saw an AllocTag::Ours allocation" "$log" >/dev/null; 
 fi
 
 reset
+query_matches=$(grep -c -F "$query_marker" "$query_tests" || true)
+if [[ "$query_matches" -ne 1 ]]; then
+  echo "expected 1 query_mark_dirty_mutation_site() call, found $query_matches" >&2
+  exit 1
+fi
+awk -v marker="$query_marker" '
+  index($0, marker) {
+    found = 1
+    print
+    match($0, /^[[:space:]]*/)
+    print substr($0, 1, RLENGTH) "let _injected = Box::new(1u32);"
+    next
+  }
+  { print }
+  END { if (!found) exit 2 }
+' "$query_tests" > "$mutated"
+mv "$mutated" "$query_tests"
+mutated=$(mktemp)
+
+expect_running_failure "query_tests::mark_dirty_allocates_nothing" "query mark_dirty"
+if ! grep -F "NoAllocGuard saw an AllocTag::Ours allocation" "$log" >/dev/null; then
+  fail_log "mutated query mark_dirty guard test failed without the guard panic"
+fi
+
+reset
 awk '{ gsub(/fetch_sub\(size as u64, Ordering::Relaxed\)/, "fetch_add(0, Ordering::Relaxed)"); print }' "$file" > "$mutated"
 mv "$mutated" "$file"
 mutated=$(mktemp)
@@ -190,4 +221,5 @@ expect_running_failure "alloc::tests::grown_vec_returns_its_live_bytes" "realloc
 echo "no-alloc mutation: guard failed as expected"
 echo "no-alloc mutation: 304 path failed as expected"
 echo "no-alloc mutation: flight join failed as expected"
+echo "no-alloc mutation: query mark_dirty failed as expected"
 echo "no-alloc mutation: live bytes, host prefix, and realloc failed as expected"

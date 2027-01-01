@@ -597,6 +597,7 @@ dependencies = [
  "yomi-net",
  "yomi-outbox",
  "yomi-prim",
+ "yomi-query",
  "yomi-storage",
  "yring",
 ]
@@ -668,6 +669,7 @@ dependencies = [
  "slotmap",
  "yomi-core",
  "yomi-id",
+ "yomi-prim",
  "yomi-storage",
 ]
 

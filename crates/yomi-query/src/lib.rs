@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+mod interest;
 mod note;
 mod spec;
 
@@ -31,15 +32,27 @@ const _: () = {
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<QueryNote>() == 56 && align_of::<QueryNote>() == 8);
-    assert!(size_of::<QueryEngine>() == 32 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 2424 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 24);
+    assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 8);
+    assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 24);
+    assert!(align_of::<interest::InterestTable<yomi_id::EntityKey>>() == 8);
+    assert!(size_of::<interest::BitPool>() == 264 && align_of::<interest::BitPool>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<QueryNote>() == 48 && align_of::<QueryNote>() == 8);
-    assert!(size_of::<QueryEngine>() == 20 && align_of::<QueryEngine>() == 4);
+    assert!(size_of::<QueryEngine>() == 2384 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 12);
+    assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 4);
+    assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 12);
+    assert!(align_of::<interest::InterestTable<yomi_id::EntityKey>>() == 4);
+    assert!(size_of::<interest::BitPool>() == 260 && align_of::<interest::BitPool>() == 4);
 };
 
+#[cfg(test)]
+mod dirty_tests;
 #[cfg(test)]
 mod tests;
