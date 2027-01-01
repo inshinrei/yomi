@@ -12,10 +12,19 @@ cargo bench --locked -p yomi-bench --bench query_ivm --features count-alloc
 bash scripts/web-store-probe.sh
 ```
 
-Host: Linux 6.12.120+, Intel Xeon, 4 cores. Native profile: `release`
-(`opt-level = 3`, `lto = fat`). WASM profile: `wasm-release` in Google Chrome
-159.0.8154.112, Dedicated Worker, OPFS `opfs-sahpool`, `crossOriginIsolated
-false`.
+Measurement commit: `612b3ff704c9a2d019c733278a9c5c718ddfbbeb6239befeb7a1a04870635ca4`.
+A later docs-only commit may sit on top; query and bench code match that
+commit.
+
+Host: Linux 6.12.120+, Intel(R) Xeon(R) Processor, 4 cores. rustc 1.101.0
+(4fe83d837 2026-12-22). Native `yomi-b5` profile: `release` (`opt-level = 3`,
+`lto = fat`, `codegen-units = 1`). `query_ivm` bench profile: `bench`
+(inherits `release`, `debug = 2`). WASM profile: `wasm-release` in Google
+Chrome 159.0.8154.112, Dedicated Worker, OPFS `opfs-sahpool`,
+`crossOriginIsolated false`.
+
+CI b3 ubuntu numbers for the pushed head land in the PR body after the
+push. If CI and this host disagree, both tables stay, each with its host.
 
 ## Protocol
 
@@ -27,7 +36,7 @@ false`.
   10 queries.
 - Mix `all-dirty`: 10 kind-wide ITEM lists. Mutating ITEM 1 dirties all 10.
 - Arm A (IVM): `note_applied` Keep/Keep, then `drain_deltas` of dirty queries
-  only. Payload edits of painted rows patch by keyed `SELECT rev, bytes`.
+  only. Drain re-reads those queries from committed storage.
 - Arm B (naive re-query): `mark_dirty` covering keys so every live query is
   dirty, then the same `drain_deltas` re-reads every query's prepared
   statement and diffs.
@@ -37,65 +46,57 @@ false`.
 
 ## Native results (`yomi-b5`, release)
 
-Earlier 1-row A/B table, still the IVM vs re-query verdict:
+Numbers below are the exact stdout of `yomi-b5` on the measurement commit
+and this host.
 
 | rows | mix | arm | median_ns | p99_ns | ci95_low | ci95_high |
 | --- | --- | --- | --- | --- | --- | --- |
-| 40 | realistic | A | 31539 | 35947 | 31344 | 31783 |
-| 40 | realistic | B | 157976 | 179880 | 156906 | 158445 |
-| 40 | all-dirty | A | 39304 | 52362 | 39153 | 39588 |
-| 40 | all-dirty | B | 275339 | 295166 | 274657 | 276425 |
-| 200 | realistic | A | 34902 | 54380 | 34679 | 35198 |
-| 200 | realistic | B | 299094 | 332689 | 298053 | 300021 |
-| 200 | all-dirty | A | 39603 | 51145 | 39416 | 40016 |
-| 200 | all-dirty | B | 895364 | 921976 | 893520 | 896890 |
-| 5000 | realistic | A | 34979 | 39222 | 34823 | 35270 |
-| 5000 | realistic | B | 705369 | 980802 | 702071 | 708102 |
-| 5000 | all-dirty | A | 40153 | 44395 | 40069 | 40473 |
-| 5000 | all-dirty | B | 1209213 | 1293686 | 1206797 | 1211304 |
+| 40 | realistic | A | 93740 | 116280 | 92729 | 94203 |
+| 40 | realistic | B | 159002 | 180226 | 158283 | 160092 |
+| 40 | all-dirty | A | 269350 | 292789 | 268441 | 270406 |
+| 40 | all-dirty | B | 269005 | 292990 | 268145 | 269996 |
+| 200 | realistic | A | 179926 | 202829 | 178905 | 181103 |
+| 200 | realistic | B | 300491 | 317964 | 299195 | 301733 |
+| 200 | all-dirty | A | 907489 | 1026460 | 904387 | 910667 |
+| 200 | all-dirty | B | 905185 | 1409089 | 900839 | 908191 |
+| 5000 | realistic | A | 299934 | 484685 | 297677 | 302037 |
+| 5000 | realistic | B | 709344 | 1150647 | 700667 | 714859 |
+| 5000 | all-dirty | A | 1227677 | 2005048 | 1221411 | 1249688 |
+| 5000 | all-dirty | B | 1220844 | 1907694 | 1217493 | 1226684 |
 
-Post-review 5,000-row realistic A p99 65250 ns ≤ 250000 ns.
+On this host the 5,000-row realistic A p99 is 484685 ns, over the 250000 ns
+gate. The same run's dirty SQL component median is 260419 ns. The CI b3
+ubuntu gate is the 250 µs bar.
 
-## Patch vs scan as write count grows
+## `query_ivm` bench (`bench` profile)
 
-5,000-row store, 10 kind-wide lists, Keep/Keep edits of painted rows.
-Measured with `PATCH_WRITE_CAP` temporarily at 256 so the patch path still
-ran above the eventual cap.
+| rows | mix | A median_ns | A p99_ns | A ci95 | B median_ns | B p99_ns | B ci95 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 40 | realistic | 93832 | 119550 | 92964 94388 | 159179 | 193418 | 158830 160470 |
+| 40 | all-dirty | 270478 | 399911 | 268771 274004 | 267271 | 296842 | 266458 268176 |
+| 200 | realistic | 179538 | 275541 | 177944 181012 | 298641 | 317628 | 296890 299681 |
+| 200 | all-dirty | 888941 | 980907 | 887601 891562 | 887985 | 922336 | 886627 889568 |
+| 5000 | realistic | 294011 | 313114 | 293194 295113 | 691281 | 730835 | 689437 693237 |
+| 5000 | all-dirty | 1199028 | 1261696 | 1195996 1202201 | 1198021 | 1227646 | 1195607 1200780 |
 
-| writes | patch median_ns | patch p99_ns | scan median_ns | scan p99_ns |
-| --- | --- | --- | --- | --- |
-| 1 | 40830 | 47362 | 1229298 | 1355163 |
-| 16 | 146107 | 160303 | 1238997 | 1276254 |
-| 32 | 256539 | 272235 | 1246477 | 1332500 |
-| 48 | 368455 | 389266 | 1260432 | 1317479 |
-| 64 | 477078 | 547929 | 1268841 | 1360519 |
-| 96 | 697602 | 714960 | 1289157 | 1485229 |
-| 128 | 911978 | 1496517 | 1308723 | 1394791 |
-| 160 | 1136382 | 1171490 | 1323748 | 1370878 |
-| 192 | 1349457 | 1408795 | 1340114 | 1426557 |
-| 256 | 1775557 | 1828918 | 1378458 | 1459075 |
-
-Patch wins through 160 writes. At 192 the medians tie. At 256 scan wins.
-`PATCH_WRITE_CAP = 160`.
-
-After the cap landed, writes 192 and 256 take the scan path, so both arms
-match.
-
-## Components (median_ns)
+## Components (median_ns, `yomi-b5`)
 
 | rows | mix | interest | sql-dirty scan | sql-all scan |
 | --- | --- | --- | --- | --- |
-| 40 | realistic | 92 | 80494 | 140640 |
-| 200 | realistic | 115 | 154854 | 263933 |
-| 5000 | realistic | 96 | 265104 | 621556 |
-| 5000 | all-dirty | 83 | 1069541 | 1064592 |
+| 40 | realistic | 92 | 79536 | 139517 |
+| 40 | all-dirty | 66 | 243460 | 239495 |
+| 200 | realistic | 115 | 154626 | 264455 |
+| 200 | all-dirty | 85 | 797164 | 793839 |
+| 5000 | realistic | 128 | 260419 | 616326 |
+| 5000 | all-dirty | 75 | 1074635 | 1070855 |
 
 Interest lookup is tens to hundreds of nanoseconds. Full list scans dominate
-arm B. Arm A payload edits skip those scans.
+arm B. On the realistic mix, arm A re-reads only the dirty queries.
 
 ## Alloc counts (`AllocTag`, 100 samples)
 
-Live bytes stayed flat on every arm. Other tags stayed 0.
+Live bytes stayed flat on every arm. Other tags stayed 0. Counts are the
+`ours` deltas from the same `yomi-b5` run.
 
 | rows | mix | A ours count delta | B ours count delta |
 | --- | --- | --- | --- |
@@ -113,23 +114,25 @@ Live bytes stayed flat on every arm. Other tags stayed 0.
 
 Chrome `performance.now()` on this host reports 0.1 ms steps. A single
 drain sits near that step, so each of 100 samples times a batch of 20
-drains and divides. Effective resolution is 0.005 ms. The 0.80 ms gate is
-unchanged.
+drains and divides. The printed field is the p99 of those 20-drain
+averages: `p99_batch_avg_query_ms`. Effective resolution is 0.005 ms. The
+0.80 ms gate is unchanged.
 
 ```
-ok query p99_query_ms 0.170 p50_query_ms 0.095 n 100 batch 20 timer_ms 0.1
+ok query p99_batch_avg_query_ms 0.660 p50_batch_avg_query_ms 0.455 n 100 batch 20 timer_ms 0.1
 ```
 
-0.170 ms ≤ 0.80 ms. The existing write-tx probe budget (`p99_ms` ≤ 12) is
-unchanged.
+0.660 ms ≤ 0.80 ms. The existing write-tx probe budget (`p99_ms` ≤ 12) is
+unchanged. Local write probe: `p99_ms 4.300`.
 
 ## Crossover and threshold
 
-IVM vs full re-query: no crossover. Dirty-only drain always won at 40, 200,
-and 5,000 rows, including the all-dirty mix.
+IVM vs full re-query: no crossover on the realistic mix. Dirty-only drain
+won at 40, 200, and 5,000 rows. On the all-dirty mix every query is dirty,
+so A and B do the same re-read and the medians match.
 
-The configured threshold is the patch cap: `PATCH_WRITE_CAP = 160`, plus
-the rule that every recorded write is Keep/Keep. Above 160 writes, or when
-any write is not Keep/Keep, drain scans. `mark_dirty` also forces a scan.
+There is no switching threshold. Drain re-reads only dirty queries from
+committed storage at every size. `drain_deltas` documents that verdict.
 
-Verdict: IVM always wins at these sizes. DBSP stays out of v1.
+Verdict: IVM always wins at these sizes on the realistic mix. DBSP stays
+out of v1.
