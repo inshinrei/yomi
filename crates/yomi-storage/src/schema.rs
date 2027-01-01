@@ -285,6 +285,8 @@ ON CONFLICT(kind, local) DO UPDATE SET bytes = excluded.bytes";
 
 pub const SELECT_ENTITY_SQL: &str = "SELECT bytes FROM entity WHERE kind = ?1 AND local = ?2";
 
+pub const DELETE_ENTITY_SQL: &str = "DELETE FROM entity WHERE kind = ?1 AND local = ?2";
+
 pub const INSERT_OUTBOX_SQL: &str = "\
 INSERT INTO outbox (
     target_kind, target_local, waiting_kind, waiting_local, op_kind, payload,

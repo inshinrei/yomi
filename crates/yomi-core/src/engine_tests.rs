@@ -59,7 +59,6 @@ impl DomainReducer for Probe {
                 ops: vec![DbOp::Put {
                     key: key(1),
                     parent: None,
-                    previous_parent: None,
                     bytes: cmd.to_vec(),
                 }],
             })?;

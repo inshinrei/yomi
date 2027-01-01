@@ -53,13 +53,11 @@ fn mark_dirty_allocates_nothing() {
         DbOp::Put {
             key: key(0, 1),
             parent: None,
-            previous_parent: None,
             bytes: b"a".to_vec(),
         },
         DbOp::Put {
             key: key(1, 4),
             parent: Some(key(9, 2)),
-            previous_parent: Some(key(9, 1)),
             bytes: b"move".to_vec(),
         },
         DbOp::Delete {
@@ -69,7 +67,6 @@ fn mark_dirty_allocates_nothing() {
         DbOp::Put {
             key: key(2_000, 1),
             parent: None,
-            previous_parent: None,
             bytes: b"b".to_vec(),
         },
     ];

@@ -6,7 +6,7 @@ use yomi_storage::StorageError;
 
 use crate::interest::{BitPool, InterestTable};
 use crate::note::{QueryNote, QueryRows};
-use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parents};
+use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent};
 use crate::{QueryError, QueryId};
 
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +23,7 @@ pub struct QueryEngine {
     dirty: DirtyBitset<4>,
     kinds: InterestTable<EntityKind>,
     parents: InterestTable<(EntityKind, EntityKey)>,
+    parent_kinds: InterestTable<EntityKind>,
     keys: InterestTable<EntityKey>,
 }
 
@@ -41,6 +42,7 @@ impl QueryEngine {
             dirty: DirtyBitset::default(),
             kinds: InterestTable::with_capacity(),
             parents: InterestTable::with_capacity(),
+            parent_kinds: InterestTable::with_capacity(),
             keys: InterestTable::with_capacity(),
         }
     }
@@ -69,20 +71,36 @@ impl QueryEngine {
         self.bits.give(slot.bit);
     }
 
-    /// Map `EntityKey` writes onto kind-wide lists and keyed watches.
-    /// Parent-scoped lists need the write parent, so they use `note_ops`.
+    /// Map `EntityKey` writes onto matching queries.
+    ///
+    /// A key alone does not name a parent, so every parent-scoped list of that
+    /// kind is marked. Kind-wide lists and keyed watches stay exact.
     pub fn mark_dirty(&mut self, keys: &[EntityKey]) {
         for key in keys {
-            self.mark_write(*key, None, None);
+            self.mark_write(*key, None, None, true);
         }
     }
 
     /// Mark queries hit by core `DbOp`s through the dirty-bit indexes.
+    ///
+    /// A missing parent over-approximates: every parent-scoped list of that
+    /// kind is marked. A `Put` through this path also over-approximates,
+    /// because the old parent is unknown until [`crate::apply_and_note`]
+    /// reads the stored row.
     pub fn note_ops(&mut self, ops: &[DbOp]) {
         for op in ops {
-            let (parent, previous) = op_parents(op);
-            self.mark_write(op_key(op), parent, previous);
+            let unknown_previous = matches!(op, DbOp::Put { .. });
+            self.mark_write(op_key(op), op_parent(op), None, unknown_previous);
         }
+    }
+
+    pub(crate) fn note_applied(
+        &mut self,
+        key: EntityKey,
+        parent: Option<EntityKey>,
+        previous_parent: Option<EntityKey>,
+    ) {
+        self.mark_write(key, parent, previous_parent, false);
     }
 
     /// Drain pending notes into `out`, which the engine clears first.
@@ -131,20 +149,27 @@ impl QueryEngine {
         key: EntityKey,
         parent: Option<EntityKey>,
         previous_parent: Option<EntityKey>,
+        unknown_previous: bool,
     ) {
         if let Some(bits) = self.kinds.get(key.kind) {
             self.dirty.union_with(&bits);
         }
-        if let Some(parent) = parent
-            && let Some(bits) = self.parents.get((key.kind, parent))
-        {
-            self.dirty.union_with(&bits);
-        }
-        if let Some(previous) = previous_parent
-            && Some(previous) != parent
-            && let Some(bits) = self.parents.get((key.kind, previous))
-        {
-            self.dirty.union_with(&bits);
+        if parent.is_none() || unknown_previous {
+            if let Some(bits) = self.parent_kinds.get(key.kind) {
+                self.dirty.union_with(&bits);
+            }
+        } else {
+            if let Some(parent) = parent
+                && let Some(bits) = self.parents.get((key.kind, parent))
+            {
+                self.dirty.union_with(&bits);
+            }
+            if let Some(previous) = previous_parent
+                && Some(previous) != parent
+                && let Some(bits) = self.parents.get((key.kind, previous))
+            {
+                self.dirty.union_with(&bits);
+            }
         }
         if let Some(bits) = self.keys.get(key) {
             self.dirty.union_with(&bits);
@@ -156,7 +181,10 @@ impl QueryEngine {
             QuerySpec::List {
                 kind,
                 parent: Some(parent),
-            } => self.parents.insert_bit((kind, parent), bit),
+            } => {
+                self.parents.insert_bit((kind, parent), bit);
+                self.parent_kinds.insert_bit(kind, bit);
+            }
             QuerySpec::List { kind, parent: None } => self.kinds.insert_bit(kind, bit),
             QuerySpec::Key { key } => self.keys.insert_bit(key, bit),
         }
@@ -167,7 +195,10 @@ impl QueryEngine {
             QuerySpec::List {
                 kind,
                 parent: Some(parent),
-            } => self.parents.remove_bit((kind, parent), bit),
+            } => {
+                self.parents.remove_bit((kind, parent), bit);
+                self.parent_kinds.remove_bit(kind, bit);
+            }
             QuerySpec::List { kind, parent: None } => self.kinds.remove_bit(kind, bit),
             QuerySpec::Key { key } => self.keys.remove_bit(key, bit),
         }
@@ -177,6 +208,7 @@ impl QueryEngine {
     pub(crate) fn indexes_are_empty(&self) -> bool {
         self.kinds.is_empty()
             && self.parents.is_empty()
+            && self.parent_kinds.is_empty()
             && self.keys.is_empty()
             && self.bits.is_full()
             && self.dirty.iter_ones().next().is_none()

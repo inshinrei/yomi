@@ -92,14 +92,12 @@ fn burst_of_500_events_emits_one_note_per_affected_query() {
             ops.push(DbOp::Put {
                 key: key(LIST, i as u64),
                 parent: None,
-                previous_parent: None,
                 bytes: b"row".to_vec(),
             });
         } else {
             ops.push(DbOp::Put {
                 key: watched,
                 parent: None,
-                previous_parent: None,
                 bytes: b"v".to_vec(),
             });
         }

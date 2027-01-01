@@ -24,6 +24,10 @@ impl StorageTx for CountTx<'_> {
         self.bump();
         self.tx.entity_parent(kind, local)
     }
+    fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError> {
+        self.bump();
+        self.tx.delete_entity(kind, local)
+    }
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
         self.bump();
         self.tx.insert_outbox(row)

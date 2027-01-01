@@ -25,6 +25,10 @@ impl StorageTx for Writer<'_> {
         self.domain()?.entity_parent(kind, local)
     }
 
+    fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError> {
+        self.domain()?.delete_entity(kind, local)
+    }
+
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
         IdWrite::note_local(self, row.target_local)?;
         self.domain()?.insert_outbox(row)

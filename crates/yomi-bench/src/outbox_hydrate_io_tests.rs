@@ -113,6 +113,9 @@ impl StorageTx for FailTx<'_> {
     fn entity_parent(&mut self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError> {
         self.tx.entity_parent(kind, local)
     }
+    fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError> {
+        self.tx.delete_entity(kind, local)
+    }
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
         self.tx.insert_outbox(row)
     }

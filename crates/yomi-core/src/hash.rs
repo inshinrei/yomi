@@ -110,16 +110,10 @@ pub(crate) fn mix_effect(mut hash: u64, effect: &Effect) -> u64 {
 
 fn mix_op(mut hash: u64, op: &DbOp) -> u64 {
     match op {
-        DbOp::Put {
-            key,
-            parent,
-            previous_parent,
-            bytes,
-        } => {
+        DbOp::Put { key, parent, bytes } => {
             hash = mix(hash, 1);
             hash = mix_key(hash, *key);
             hash = mix_parent(hash, *parent);
-            hash = mix_parent(hash, *previous_parent);
             mix_bytes(hash, bytes)
         }
         DbOp::Delete { key, parent } => {

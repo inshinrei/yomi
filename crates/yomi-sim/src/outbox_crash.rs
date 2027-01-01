@@ -180,6 +180,14 @@ impl StorageTx for MemTxStore {
         Ok(None)
     }
 
+    fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError> {
+        if kind != target().kind.0 || local != target().local_raw {
+            return Err(StorageError::Constraint);
+        }
+        self.entity = None;
+        Ok(())
+    }
+
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
         self.next_seq = self.next_seq.saturating_add(1);
         self.outbox = Some(row.payload.to_vec());

@@ -57,7 +57,6 @@ fn put_op(key: EntityKey, bytes: &[u8]) -> DbOp {
     DbOp::Put {
         key,
         parent: None,
-        previous_parent: None,
         bytes: bytes.to_vec(),
     }
 }
@@ -426,7 +425,6 @@ impl DomainReducer for Writer {
             ops: vec![DbOp::Put {
                 key: watched,
                 parent: None,
-                previous_parent: None,
                 bytes: cmd.to_vec(),
             }],
         })?;

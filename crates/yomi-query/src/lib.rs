@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod apply;
 mod engine;
 mod interest;
 mod note;
 mod spec;
 
+pub use apply::{EntityRows, apply_and_note};
 pub use engine::QueryEngine;
 pub use note::{QueryNote, QueryRows};
 pub use spec::{MAX_QUERIES, QuerySpec};
@@ -32,7 +34,7 @@ const _: () = {
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<QueryNote>() == 64 && align_of::<QueryNote>() == 8);
-    assert!(size_of::<QueryEngine>() == 2448 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 2472 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 24);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 24);
@@ -46,7 +48,7 @@ const _: () = {
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<QueryNote>() == 56 && align_of::<QueryNote>() == 8);
-    assert!(size_of::<QueryEngine>() == 2400 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 2408 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 12);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 4);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 12);
@@ -58,6 +60,8 @@ const _: () = {
 
 #[cfg(test)]
 mod dirty_tests;
+#[cfg(test)]
+mod parent_store;
 #[cfg(test)]
 mod parent_tests;
 #[cfg(test)]

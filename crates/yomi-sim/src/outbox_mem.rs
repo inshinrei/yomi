@@ -138,6 +138,10 @@ impl StorageTx for MemOutbox {
         Ok(None)
     }
 
+    fn delete_entity(&mut self, _kind: u16, _local: u64) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
         self.high = self.high.max(row.target_local);
         self.next_seq = self.next_seq.saturating_add(1);

@@ -34,13 +34,8 @@ pub(crate) fn op_key(op: &DbOp) -> EntityKey {
     }
 }
 
-pub(crate) fn op_parents(op: &DbOp) -> (Option<EntityKey>, Option<EntityKey>) {
+pub(crate) fn op_parent(op: &DbOp) -> Option<EntityKey> {
     match op {
-        DbOp::Put {
-            parent,
-            previous_parent,
-            ..
-        } => (*parent, *previous_parent),
-        DbOp::Delete { parent, .. } => (*parent, None),
+        DbOp::Put { parent, .. } | DbOp::Delete { parent, .. } => *parent,
     }
 }

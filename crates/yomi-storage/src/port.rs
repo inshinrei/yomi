@@ -60,6 +60,7 @@ pub trait StorageTx: IdWrite {
         bytes: &[u8],
         parent: Option<(u16, u64)>,
     ) -> Result<(), StorageError>;
+    fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError>;
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
     fn entity_parent(&mut self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError>;
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError>;

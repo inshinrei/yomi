@@ -5,8 +5,6 @@ pub enum DbOp {
     Put {
         key: EntityKey,
         parent: Option<EntityKey>,
-        /// Parent before this write. A move sets this so both parent lists dirty.
-        previous_parent: Option<EntityKey>,
         bytes: Vec<u8>,
     },
     Delete {

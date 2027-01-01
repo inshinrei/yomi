@@ -2,8 +2,8 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    COUNT_ENTITY_SQL, COUNT_OUTBOX_SQL, INSERT_OUTBOX_SQL, OutboxInsert, OutboxRow,
-    SELECT_ENTITY_PARENT_SQL, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, StorageError,
+    COUNT_ENTITY_SQL, COUNT_OUTBOX_SQL, DELETE_ENTITY_SQL, INSERT_OUTBOX_SQL, OutboxInsert,
+    OutboxRow, SELECT_ENTITY_PARENT_SQL, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, StorageError,
     UPDATE_ENTITY_PARENT_SQL, UPSERT_ENTITY_SQL, put_u64, take_u16, take_u64,
 };
 
@@ -78,6 +78,15 @@ impl<'conn> DomainWrite<'conn> {
             .prepare_cached(SELECT_ENTITY_PARENT_SQL)
             .map_err(map_err)?;
         fetch_parent(&mut stmt, kind, local)
+    }
+
+    pub(crate) fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError> {
+        self.conn
+            .prepare_cached(DELETE_ENTITY_SQL)
+            .map_err(map_err)?
+            .execute(params![i64::from(kind), put_u64(local)])
+            .map_err(map_err)?;
+        Ok(())
     }
 
     pub(crate) fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {
