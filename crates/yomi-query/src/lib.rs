@@ -14,7 +14,7 @@ pub use delta::{Delta, DeltaHeader, Row};
 pub use engine::QueryEngine;
 pub use paint::MEMBERSHIP_CAP;
 pub use rows::{ListedRow, QueryRows};
-pub use spec::{IVM_FULL_REQUERY_DIRTY_PERCENT, MAX_QUERIES, QuerySpec};
+pub use spec::{MAX_QUERIES, PATCH_WRITE_CAP, QuerySpec};
 
 /// Packed live-query handle. `query.md` names this `u32`.
 ///
@@ -75,7 +75,7 @@ const _: () = {
     assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
     assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
     assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
-    assert!(size_of::<QueryEngine>() == 5792 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 5816 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 24);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 24);
@@ -93,7 +93,7 @@ const _: () = {
     assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
     assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
     assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
-    assert!(size_of::<QueryEngine>() == 5608 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 5616 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 12);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 4);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 12);

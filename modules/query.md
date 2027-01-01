@@ -106,4 +106,4 @@ The result is emitted as the existing `Delta<Row>` (`order`, `upserted`, `remove
 - `mark_dirty` and `DirtyBitset::intersects` pass `NoAllocGuard` (0 `AllocTag::Ours` allocs).
 - Two-phase projection: phase 1 over `hot_slice()` passes `NoAllocGuard`, using the preallocated `scratch_slots` / `SortScratch` buffer; phase 2 builds at most `painted_cap` AoS rows per delta.
 - Target: 1 mutated row across 10 active queries (5,000-row store) ≤ 0.25 ms p99 native / ≤ 0.80 ms p99 WASM.
-- B5 (`docs/b5-query-ivm.md`): dirty-only drain beat full re-query at 40/200/5,000 rows. `IVM_FULL_REQUERY_DIRTY_PERCENT = 100` (never switch). Payload Keep/Keep edits of painted rows patch by keyed read instead of rescanning the membership cap.
+- B5 (`docs/b5-query-ivm.md`): IVM vs full re-query has no crossover; dirty-only drain always won at 40/200/5,000 rows. The configured threshold is `PATCH_WRITE_CAP = 160` plus the Keep/Keep rule. Payload edits of painted rows patch by keyed read while the write count stays at or under that cap.

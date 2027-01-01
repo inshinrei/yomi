@@ -12,8 +12,6 @@ cargo bench --locked -p yomi-bench --bench query_ivm --features count-alloc
 bash scripts/web-store-probe.sh
 ```
 
-Commit: `ef5b4fad7ba3b3d0d45cf1851d9d5b9c76d88a956bdf1d1b95d314c526ec4fb5` (measurement run; this SHA line landed in the follow-up commit).
-
 Host: Linux 6.12.120+, Intel Xeon, 4 cores. Native profile: `release`
 (`opt-level = 3`, `lto = fat`). WASM profile: `wasm-release` in Google Chrome
 159.0.8154.112, Dedicated Worker, OPFS `opfs-sahpool`, `crossOriginIsolated
@@ -39,6 +37,8 @@ false`.
 
 ## Native results (`yomi-b5`, release)
 
+Earlier 1-row A/B table, still the IVM vs re-query verdict:
+
 | rows | mix | arm | median_ns | p99_ns | ci95_low | ci95_high |
 | --- | --- | --- | --- | --- | --- | --- |
 | 40 | realistic | A | 31539 | 35947 | 31344 | 31783 |
@@ -54,9 +54,34 @@ false`.
 | 5000 | all-dirty | A | 40153 | 44395 | 40069 | 40473 |
 | 5000 | all-dirty | B | 1209213 | 1293686 | 1206797 | 1211304 |
 
-Gate: 5,000-row realistic A p99 39222 ns ≤ 250000 ns.
+Post-review 5,000-row realistic A p99 65250 ns ≤ 250000 ns.
 
-## Components (median_ns, same run)
+## Patch vs scan as write count grows
+
+5,000-row store, 10 kind-wide lists, Keep/Keep edits of painted rows.
+Measured with `PATCH_WRITE_CAP` temporarily at 256 so the patch path still
+ran above the eventual cap.
+
+| writes | patch median_ns | patch p99_ns | scan median_ns | scan p99_ns |
+| --- | --- | --- | --- | --- |
+| 1 | 40830 | 47362 | 1229298 | 1355163 |
+| 16 | 146107 | 160303 | 1238997 | 1276254 |
+| 32 | 256539 | 272235 | 1246477 | 1332500 |
+| 48 | 368455 | 389266 | 1260432 | 1317479 |
+| 64 | 477078 | 547929 | 1268841 | 1360519 |
+| 96 | 697602 | 714960 | 1289157 | 1485229 |
+| 128 | 911978 | 1496517 | 1308723 | 1394791 |
+| 160 | 1136382 | 1171490 | 1323748 | 1370878 |
+| 192 | 1349457 | 1408795 | 1340114 | 1426557 |
+| 256 | 1775557 | 1828918 | 1378458 | 1459075 |
+
+Patch wins through 160 writes. At 192 the medians tie. At 256 scan wins.
+`PATCH_WRITE_CAP = 160`.
+
+After the cap landed, writes 192 and 256 take the scan path, so both arms
+match.
+
+## Components (median_ns)
 
 | rows | mix | interest | sql-dirty scan | sql-all scan |
 | --- | --- | --- | --- | --- |
@@ -81,32 +106,30 @@ Live bytes stayed flat on every arm. Other tags stayed 0.
 | 5000 | realistic | 2400 | 3100 |
 | 5000 | all-dirty | 4500 | 4500 |
 
-Per sample that is 24 allocs on realistic A and 31 on realistic B. The extra
-B allocs are the additional dirty-query drains.
-
 ## WASM
 
 `scripts/web-store-probe.sh` seeds 5,000 rows, 10 realistic queries, mutates
-1 row, and times note + drain for 100 samples after 8 warmups.
+1 row, and times note + drain.
+
+Chrome `performance.now()` on this host reports 0.1 ms steps. A single
+drain sits near that step, so each of 100 samples times a batch of 20
+drains and divides. Effective resolution is 0.005 ms. The 0.80 ms gate is
+unchanged.
 
 ```
-ok query p99_query_ms 0.200 p50_query_ms 0.100 n 100
+ok query p99_query_ms 0.170 p50_query_ms 0.095 n 100 batch 20 timer_ms 0.1
 ```
 
-0.200 ms ≤ 0.80 ms. Chrome `performance.now()` on this host reports 0.1 ms
-steps, so the WASM p99 is quantized. The existing write-tx probe budget
-(`p99_ms` ≤ 12) is unchanged.
+0.170 ms ≤ 0.80 ms. The existing write-tx probe budget (`p99_ms` ≤ 12) is
+unchanged.
 
 ## Crossover and threshold
 
-A beat B at every measured size, including 40-row stores and the all-dirty
-mix. Interest bookkeeping never approached SQL re-read cost. A dirty-fraction
-cutoff and a row-count full-replace cutoff would add drain branches without
-a measured win.
+IVM vs full re-query: no crossover. Dirty-only drain always won at 40, 200,
+and 5,000 rows, including the all-dirty mix.
 
-Configured constant: `IVM_FULL_REQUERY_DIRTY_PERCENT = 100`. Drain never
-switches to a full re-query. `QueryEngine::set_requery_dirty_percent` clamps
-to `1..=100`. The field is stored; drain stays dirty-only because 100 means
-the switch never fires.
+The configured threshold is the patch cap: `PATCH_WRITE_CAP = 160`, plus
+the rule that every recorded write is Keep/Keep. Above 160 writes, or when
+any write is not Keep/Keep, drain scans. `mark_dirty` also forces a scan.
 
 Verdict: IVM always wins at these sizes. DBSP stays out of v1.

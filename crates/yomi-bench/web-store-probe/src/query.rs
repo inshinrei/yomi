@@ -15,6 +15,7 @@ const ROWS: u64 = 5_000;
 const QUERIES: usize = 10;
 const WARMUP: u64 = 8;
 const SAMPLES: usize = 100;
+const BATCH: u64 = 20;
 const P99_LIMIT_MS: f64 = 0.80;
 
 pub(crate) async fn query_line() -> Result<String, String> {
@@ -33,13 +34,19 @@ pub(crate) async fn query_line() -> Result<String, String> {
         drain(&store, &mut engine, &mut deltas)?;
     }
     let mut samples = Vec::with_capacity(SAMPLES);
-    for tick in 1..=SAMPLES as u64 {
-        mutate(&mut store, tick + WARMUP)?;
-        let start = now_ms();
-        note(&mut engine);
-        drain(&store, &mut engine, &mut deltas)?;
-        samples.push(now_ms() - start);
-        let _ = deltas.len();
+    let mut tick = WARMUP;
+    for _ in 0..SAMPLES {
+        let mut acc = 0.0;
+        for _ in 0..BATCH {
+            tick += 1;
+            mutate(&mut store, tick)?;
+            let start = now_ms();
+            note(&mut engine);
+            drain(&store, &mut engine, &mut deltas)?;
+            acc += now_ms() - start;
+            let _ = deltas.len();
+        }
+        samples.push(acc / BATCH as f64);
     }
     let _ = store.quiesce(5_000);
     let Some(p99) = percentile_ms(&samples, 99) else {
@@ -54,7 +61,7 @@ pub(crate) async fn query_line() -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "ok query p99_query_ms {p99:.3} p50_query_ms {p50:.3} n {}",
+        "ok query p99_query_ms {p99:.3} p50_query_ms {p50:.3} n {} batch {BATCH} timer_ms 0.1",
         samples.len()
     ))
 }

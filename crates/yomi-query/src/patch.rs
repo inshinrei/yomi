@@ -15,8 +15,11 @@ pub(crate) struct PendingWrite {
     pub(crate) patch: bool,
 }
 
-/// Cap on recorded writes before drain falls back to a full dirty scan.
-pub(crate) const PENDING_WRITE_CAP: usize = 256;
+pub(crate) use crate::spec::PATCH_WRITE_CAP;
+
+/// Stamp updates held until commit. 10 dirty lists × 160 writes = 1600, so
+/// 2048 covers the B5 patch-cap cases. A query whose stamps do not fit scans.
+pub(crate) const PATCH_STAMP_CAP: usize = 2048;
 
 pub(crate) enum PatchDrain {
     Scan,

@@ -4,23 +4,15 @@ use yomi_id::{EntityKey, EntityKind};
 /// Live-query cap. Matches the inline `DirtyBitset<4>` width reserved for F-028.
 pub const MAX_QUERIES: usize = 256;
 
-/// Dirty-query percent above which drain would re-query every live query.
+/// Max Keep/Keep writes recorded before drain falls back to a full dirty scan.
 ///
-/// B5 measured no crossover at 40, 200, or 5,000 rows: interest lookup is
-/// tens of nanoseconds, and a full re-query never beat dirty-only drain.
-/// `100` means drain never switches. Values are clamped to `1..=100`.
-pub const IVM_FULL_REQUERY_DIRTY_PERCENT: u8 = 100;
-
-/// Clamp a dirty-percent cutoff to the B5 range.
-pub const fn clamp_ivm_dirty_percent(percent: u8) -> u8 {
-    if percent == 0 {
-        1
-    } else if percent > 100 {
-        100
-    } else {
-        percent
-    }
-}
+/// This is the drain threshold. B5 found no IVM vs full re-query crossover, so
+/// drain stays dirty-only. At 5,000 rows and 10 kind lists, patch beat scan
+/// through 160 writes (patch median 1.14 ms vs scan 1.32 ms). At 192 writes
+/// the medians tied (1.35 ms vs 1.34 ms). At 256 writes scan won (1.38 ms vs
+/// 1.78 ms). Above this cap, or when any write is not Keep/Keep, drain scans.
+/// Full table: `docs/b5-query-ivm.md`.
+pub const PATCH_WRITE_CAP: usize = 160;
 
 /// Typed subscription. Kind-wide lists, parent-scoped lists, and keyed watches map onto dirty bits.
 ///

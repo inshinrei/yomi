@@ -7,12 +7,11 @@ use yomi_storage::StorageError;
 use crate::delta::Delta;
 use crate::interest::{BitPool, InterestTable};
 use crate::paint::{DrainScratch, LiveRow, MEMBERSHIP_CAP, Painted, diff_delta, load_live};
-use crate::patch::{PENDING_WRITE_CAP, PatchArgs, PatchDrain, PendingWrite, patch_list};
-use crate::rows::QueryRows;
-use crate::spec::{
-    IVM_FULL_REQUERY_DIRTY_PERCENT, MAX_QUERIES, QuerySpec, clamp_ivm_dirty_percent, op_key,
-    op_parent_write,
+use crate::patch::{
+    PATCH_STAMP_CAP, PATCH_WRITE_CAP, PatchArgs, PatchDrain, PendingWrite, patch_list,
 };
+use crate::rows::QueryRows;
+use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent_write};
 use crate::{QueryError, QueryId};
 
 const MAX_GENERATION: u32 = 0x00ff_ffff;
@@ -41,9 +40,9 @@ pub struct QueryEngine {
     pending: Vec<(usize, QueryId, Vec<LiveRow>)>,
     writes: Vec<PendingWrite>,
     write_overflow: bool,
-    requery_dirty_percent: u8,
     stamp_scratch: Vec<(u64, u64)>,
     patch_stamps: Vec<(usize, u64, u64)>,
+    patch_bits: Vec<usize>,
 }
 
 impl Default for QueryEngine {
@@ -68,22 +67,12 @@ impl QueryEngine {
             painted: vec![Painted::default(); MAX_QUERIES],
             scratch: DrainScratch::default(),
             pending: Vec::with_capacity(MAX_QUERIES),
-            writes: Vec::with_capacity(PENDING_WRITE_CAP),
+            writes: Vec::with_capacity(PATCH_WRITE_CAP),
             write_overflow: false,
-            requery_dirty_percent: IVM_FULL_REQUERY_DIRTY_PERCENT,
-            stamp_scratch: Vec::with_capacity(PENDING_WRITE_CAP),
-            patch_stamps: Vec::with_capacity(PENDING_WRITE_CAP.saturating_mul(4)),
+            stamp_scratch: Vec::with_capacity(PATCH_WRITE_CAP),
+            patch_stamps: Vec::with_capacity(PATCH_STAMP_CAP),
+            patch_bits: Vec::with_capacity(MAX_QUERIES),
         }
-    }
-
-    /// Clamp the dirty-percent cutoff at the boundary. B5 set the default to
-    /// 100, so drain keeps the dirty-only path.
-    pub fn set_requery_dirty_percent(&mut self, percent: u8) {
-        self.requery_dirty_percent = clamp_ivm_dirty_percent(percent);
-    }
-
-    pub fn requery_dirty_percent(&self) -> u8 {
-        self.requery_dirty_percent
     }
 
     /// Every new subscription starts pending so the first drain reports it.
@@ -172,7 +161,7 @@ impl QueryEngine {
     }
 
     fn record_write(&mut self, write: PendingWrite) {
-        if self.writes.len() == PENDING_WRITE_CAP {
+        if self.writes.len() == PATCH_WRITE_CAP {
             self.write_overflow = true;
             return;
         }
@@ -213,8 +202,8 @@ impl QueryEngine {
         out.clear();
         let patch = self.patch_batch();
         let mut used = 0;
-        let mut patched = [false; MAX_QUERIES];
         self.patch_stamps.clear();
+        self.patch_bits.clear();
         for bit in self.dirty.iter_ones() {
             debug_assert!(self.owners[bit].is_some(), "dirty bit without a live owner");
             let Some(key) = self.owners[bit] else {
@@ -240,19 +229,25 @@ impl QueryEngine {
                         }) {
                             Ok(PatchDrain::Scan) => {}
                             Ok(PatchDrain::Idle) => {
-                                patched[bit] = true;
                                 continue;
                             }
                             Ok(PatchDrain::Delta(delta)) => {
-                                for (local, rev) in self.stamp_scratch.iter().copied() {
-                                    if self.patch_stamps.len() == self.patch_stamps.capacity() {
-                                        break;
+                                if self
+                                    .patch_stamps
+                                    .len()
+                                    .saturating_add(self.stamp_scratch.len())
+                                    > self.patch_stamps.capacity()
+                                {
+                                    // Stamps do not fit. Scan this query so
+                                    // painted revs cannot go stale.
+                                } else {
+                                    for (local, rev) in self.stamp_scratch.iter().copied() {
+                                        self.patch_stamps.push((bit, local, rev));
                                     }
-                                    self.patch_stamps.push((bit, local, rev));
+                                    self.patch_bits.push(bit);
+                                    out.push(delta);
+                                    continue;
                                 }
-                                patched[bit] = true;
-                                out.push(delta);
-                                continue;
                             }
                             Err(err) => {
                                 out.clear();
@@ -298,15 +293,14 @@ impl QueryEngine {
             }
             self.painted[*bit].commit(live);
         }
-        for (bit, flag) in patched.iter().enumerate() {
-            if *flag && out.iter().any(|delta| delta.query_id.bit() as usize == bit) {
-                self.versions[bit] = self.versions[bit].saturating_add(1);
-            }
+        for bit in self.patch_bits.iter().copied() {
+            self.versions[bit] = self.versions[bit].saturating_add(1);
         }
         for (bit, local, rev) in self.patch_stamps.iter().copied() {
             self.painted[bit].set_stamp(local, rev);
         }
         self.patch_stamps.clear();
+        self.patch_bits.clear();
         self.dirty.clear_all();
         self.writes.clear();
         self.write_overflow = false;

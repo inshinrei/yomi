@@ -42,6 +42,7 @@ fn native() -> Result<(), i32> {
             }
         }
     }
+    yomi_bench::query_ivm_patch::run_patch_cap()?;
     println!("b5 gate p99_ns {gate_p99} limit {P99_LIMIT_NS}");
     if !cfg!(debug_assertions) && gate_p99 > P99_LIMIT_NS {
         eprintln!("b5 p99_ns {gate_p99} over {P99_LIMIT_NS}");

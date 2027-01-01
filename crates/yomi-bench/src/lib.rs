@@ -81,6 +81,9 @@ mod query_drain_alloc;
 pub mod query_ivm;
 
 #[cfg(all(not(target_arch = "wasm32"), not(miri)))]
+pub mod query_ivm_patch;
+
+#[cfg(all(not(target_arch = "wasm32"), not(miri)))]
 mod query_ivm_store;
 
 use size_asserts::layout::{
