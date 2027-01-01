@@ -12,7 +12,7 @@ cargo bench --locked -p yomi-bench --bench query_ivm --features count-alloc
 bash scripts/web-store-probe.sh
 ```
 
-Commit: recorded on the PR head after this file landed.
+Commit: `ef5b4fad7ba3b3d0d45cf1851d9d5b9c76d88a956bdf1d1b95d314c526ec4fb5` (measurement run; this SHA line landed in the follow-up commit).
 
 Host: Linux 6.12.120+, Intel Xeon, 4 cores. Native profile: `release`
 (`opt-level = 3`, `lto = fat`). WASM profile: `wasm-release` in Google Chrome
