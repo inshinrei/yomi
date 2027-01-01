@@ -183,6 +183,15 @@ impl StoreRead for Reader<'_> {
         self.domain()?.entity_parent(kind, local)
     }
 
+    fn list_entities(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+    ) -> Result<Vec<yomi_storage::EntityListRow>, StorageError> {
+        self.domain()?.list_entities(kind, parent, limit)
+    }
+
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         self.domain()?.outbox_row(seq_id)
     }

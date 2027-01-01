@@ -141,7 +141,13 @@ impl Drive<'_> {
         self.poller
             .on_finish(&finish, now, |_, _, body| {
                 store.write_tx(|tx| {
-                    tx.put_entity(1, 1, body, yomi_storage::EntityParentWrite::Keep)
+                    tx.put_entity(
+                        1,
+                        1,
+                        body,
+                        yomi_storage::EntityParentWrite::Keep,
+                        yomi_storage::EntityRankWrite::Keep,
+                    )
                 })?;
                 dirty.mark(1);
                 Ok::<(), StorageError>(())

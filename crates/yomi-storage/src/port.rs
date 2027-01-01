@@ -38,9 +38,25 @@ pub trait IdWrite {
     fn evict_alias(&mut self) -> Result<(), StorageError>;
 }
 
+/// One scanned list member. `rank` is the persisted sort key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntityListRow {
+    pub local: u64,
+    pub parent: Option<(u16, u64)>,
+    pub rank: u64,
+    pub bytes: Vec<u8>,
+}
+
 pub trait StoreRead: IdRead {
     fn entity_bytes(&self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
     fn entity_parent(&self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError>;
+    /// Bounded list scan in `(rank, local)` order. `limit` is the painted cap.
+    fn list_entities(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+    ) -> Result<Vec<crate::EntityListRow>, StorageError>;
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
     fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;
     fn outbox_count(&self) -> Result<u64, StorageError>;
@@ -59,6 +75,7 @@ pub trait StorageTx: IdWrite {
         local: u64,
         bytes: &[u8],
         parent: crate::EntityParentWrite,
+        rank: crate::EntityRankWrite,
     ) -> Result<(), StorageError>;
     fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError>;
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;

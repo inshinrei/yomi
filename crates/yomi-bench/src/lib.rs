@@ -71,6 +71,9 @@ mod query_tests;
 #[cfg(test)]
 mod query_apply_tests;
 
+#[cfg(test)]
+mod query_delta_sqlite;
+
 use size_asserts::layout::{
     BudgetAuthState, BudgetBlobId, BudgetCancelGen, BudgetDeltaHeader, BudgetDirtyBitset4,
     BudgetEntityKey, BudgetFrameHeader, BudgetLocalId, BudgetOutboxEntryMeta, BudgetRemoteId,

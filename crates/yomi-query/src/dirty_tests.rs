@@ -67,6 +67,7 @@ fn burst_of_500_events_emits_one_note_per_affected_query() {
             ops.push(DbOp::Put {
                 key: row,
                 parent: yomi_core::ParentWrite::Keep,
+                rank: yomi_core::RankWrite::Keep,
                 bytes: b"row".to_vec(),
             });
         } else {
@@ -75,6 +76,7 @@ fn burst_of_500_events_emits_one_note_per_affected_query() {
             ops.push(DbOp::Put {
                 key: watched,
                 parent: yomi_core::ParentWrite::Keep,
+                rank: yomi_core::RankWrite::Keep,
                 bytes: b"v2".to_vec(),
             });
         }

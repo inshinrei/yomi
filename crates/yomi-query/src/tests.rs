@@ -16,6 +16,7 @@ fn put_op(key: yomi_id::EntityKey, bytes: &[u8]) -> DbOp {
     DbOp::Put {
         key,
         parent: yomi_core::ParentWrite::Keep,
+        rank: yomi_core::RankWrite::Keep,
         bytes: bytes.to_vec(),
     }
 }
@@ -393,6 +394,7 @@ impl DomainReducer for Writer {
             ops: vec![DbOp::Put {
                 key: watched,
                 parent: yomi_core::ParentWrite::Keep,
+                rank: yomi_core::RankWrite::Keep,
                 bytes: cmd.to_vec(),
             }],
         })?;

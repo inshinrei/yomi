@@ -230,6 +230,7 @@ fn shared_interest_keeps_the_remaining_subscriber() {
     engine.note_ops(&[DbOp::Put {
         key: watched,
         parent: yomi_core::ParentWrite::Keep,
+        rank: yomi_core::RankWrite::Keep,
         bytes: b"x".to_vec(),
     }]);
     let deltas = drain_rows(&mut engine, &rows);
@@ -248,6 +249,7 @@ fn shared_interest_keeps_the_remaining_subscriber() {
     engine.note_ops(&[DbOp::Put {
         key: watched,
         parent: yomi_core::ParentWrite::Keep,
+        rank: yomi_core::RankWrite::Keep,
         bytes: b"y".to_vec(),
     }]);
     let deltas = drain_rows(&mut engine, &rows);

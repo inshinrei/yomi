@@ -6,7 +6,7 @@ use yomi_storage::StorageError;
 
 use crate::delta::Delta;
 use crate::interest::{BitPool, InterestTable};
-use crate::paint::{Painted, diff_delta, load_live};
+use crate::paint::{DrainScratch, LiveRow, Painted, diff_delta, load_live};
 use crate::rows::QueryRows;
 use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent_write};
 use crate::{QueryError, QueryId};
@@ -33,6 +33,8 @@ pub struct QueryEngine {
     generations: [u32; MAX_QUERIES],
     versions: [u64; MAX_QUERIES],
     painted: Vec<Painted>,
+    scratch: DrainScratch,
+    pending: Vec<(usize, QueryId, Vec<LiveRow>)>,
 }
 
 impl Default for QueryEngine {
@@ -55,6 +57,8 @@ impl QueryEngine {
             generations: [0; MAX_QUERIES],
             versions: [0; MAX_QUERIES],
             painted: vec![Painted::default(); MAX_QUERIES],
+            scratch: DrainScratch::default(),
+            pending: Vec::with_capacity(MAX_QUERIES),
         }
     }
 
@@ -133,7 +137,7 @@ impl QueryEngine {
         out: &mut Vec<Delta>,
     ) -> Result<(), StorageError> {
         out.clear();
-        let mut pending = Vec::new();
+        self.pending.clear();
         for bit in self.dirty.iter_ones() {
             debug_assert!(self.owners[bit].is_some(), "dirty bit without a live owner");
             let Some(key) = self.owners[bit] else {
@@ -143,22 +147,22 @@ impl QueryEngine {
             let Some(slot) = self.slots.get(key) else {
                 continue;
             };
-            let live = match load_live(slot.spec, ws, rows) {
-                Ok(live) => live,
-                Err(err) => {
-                    out.clear();
-                    return Err(err);
-                }
-            };
-            pending.push((bit, slot.id, live));
+            if let Err(err) = load_live(slot.spec, ws, rows, &mut self.scratch) {
+                out.clear();
+                self.pending.clear();
+                return Err(err);
+            }
+            let live = core::mem::take(&mut self.scratch.live);
+            self.pending.push((bit, slot.id, live));
         }
-        for (bit, id, live) in &pending {
+        for (bit, id, live) in &self.pending {
+            self.scratch.live.clone_from(live);
             let version = self.versions[*bit].saturating_add(1);
-            if let Some(delta) = diff_delta(*id, version, &self.painted[*bit], live) {
+            if let Some(delta) = diff_delta(*id, version, &self.painted[*bit], &mut self.scratch) {
                 out.push(delta);
             }
         }
-        for (bit, _, live) in pending {
+        for (bit, _, live) in self.pending.drain(..) {
             if out.iter().any(|delta| delta.query_id.bit() as usize == bit) {
                 self.versions[bit] = self.versions[bit].saturating_add(1);
             }

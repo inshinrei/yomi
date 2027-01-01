@@ -14,6 +14,23 @@ use yomi_storage::{
 
 const ITEM: EntityKind = EntityKind(1);
 
+struct StoreRows<'a>(&'a dyn yomi_storage::StoreRead);
+
+impl yomi_query::QueryRows for StoreRows<'_> {
+    fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
+        self.0.entity_bytes(key.kind.0, key.local_raw)
+    }
+
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<yomi_query::ListedRow>, StorageError> {
+        yomi_query::QueryRows::list_entities(self.0, kind, parent, limit)
+    }
+}
+
 fn key(local: u64) -> EntityKey {
     EntityKey {
         kind: ITEM,
@@ -39,7 +56,12 @@ fn open_migrated(path: &Path) -> NativeStore {
 
 fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
     match op {
-        DbOp::Put { key, parent, bytes } => EntityWriteOp::Put {
+        DbOp::Put {
+            key,
+            parent,
+            rank,
+            bytes,
+        } => EntityWriteOp::Put {
             kind: key.kind.0,
             local: key.local_raw,
             parent: match parent {
@@ -49,6 +71,10 @@ fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
                     local: parent.local_raw,
                 },
                 ParentWrite::Clear => EntityParentWrite::Clear,
+            },
+            rank: match rank {
+                yomi_core::RankWrite::Keep => yomi_storage::EntityRankWrite::Keep,
+                yomi_core::RankWrite::Set(rank) => yomi_storage::EntityRankWrite::Set(*rank),
             },
             bytes,
         },
@@ -129,6 +155,7 @@ fn crash_between_apply_and_enqueue_leaves_neither_row() {
             kind: EntityKind(1),
             local_raw: 8,
         }),
+        rank: yomi_core::RankWrite::Keep,
         bytes: b"row".to_vec(),
     };
     store
@@ -152,38 +179,11 @@ fn apply_and_enqueue_commit_together() {
         .unwrap();
     let mut deltas = Vec::new();
     let ws = yomi_core::WorkingSet::new();
-    struct Rows<'a> {
-        store: &'a NativeStore,
-    }
-    impl yomi_query::QueryRows for Rows<'_> {
-        fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
-            self.store
-                .read_tx(|rx| rx.entity_bytes(key.kind.0, key.local_raw))
-        }
-
-        fn list_kind(
-            &self,
-            kind: yomi_id::EntityKind,
-        ) -> Result<Vec<yomi_query::ListedRow>, StorageError> {
-            let bytes = self.store.read_tx(|rx| rx.entity_bytes(kind.0, 9))?;
-            let parent = self.store.read_tx(|rx| rx.entity_parent(kind.0, 9))?;
-            Ok(bytes
-                .map(|bytes| {
-                    vec![yomi_query::ListedRow {
-                        local: 9,
-                        parent: parent.map(|(kind, local)| EntityKey {
-                            kind: EntityKind(kind),
-                            local_raw: local,
-                        }),
-                        rank: 9,
-                        bytes,
-                    }]
-                })
-                .unwrap_or_default())
-        }
-    }
-    engine
-        .drain_deltas(&ws, &Rows { store: &store }, &mut deltas)
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
         .unwrap();
     let op = DbOp::Put {
         key: key(9),
@@ -191,14 +191,18 @@ fn apply_and_enqueue_commit_together() {
             kind: EntityKind(1),
             local_raw: 8,
         }),
+        rank: yomi_core::RankWrite::Keep,
         bytes: b"row".to_vec(),
     };
     store
         .write_tx(|tx| compose(tx, &mut engine, &op, false))
         .unwrap();
     assert_eq!(seen(&store), (true, true));
-    engine
-        .drain_deltas(&ws, &Rows { store: &store }, &mut deltas)
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
         .unwrap();
     assert_eq!(deltas.len(), 1);
     assert_eq!(deltas[0].query_id, list);

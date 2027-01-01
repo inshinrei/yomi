@@ -63,7 +63,13 @@ fn v2_rows_survive_the_outbox_migration() {
     );
     store
         .write_tx(|tx| {
-            tx.put_entity(1, 7, b"row", yomi_storage::EntityParentWrite::Keep)?;
+            tx.put_entity(
+                1,
+                7,
+                b"row",
+                yomi_storage::EntityParentWrite::Keep,
+                yomi_storage::EntityRankWrite::Keep,
+            )?;
             Ok(())
         })
         .unwrap();
@@ -315,7 +321,13 @@ fn epoch_enqueue_round_trips_sqlite_and_meta() {
     let payload = LocalPayload::encode(1, target, &[]).unwrap();
     let seq = store
         .write_tx(|tx| {
-            tx.put_entity(1, 9, b"optimistic", yomi_storage::EntityParentWrite::Keep)?;
+            tx.put_entity(
+                1,
+                9,
+                b"optimistic",
+                yomi_storage::EntityParentWrite::Keep,
+                yomi_storage::EntityRankWrite::Keep,
+            )?;
             OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, EPOCH_MS)
         })
         .unwrap();
@@ -353,7 +365,13 @@ fn quiesce_after_enqueue_releases_fcntl_locks() {
     let payload = LocalPayload::encode(1, target, &[]).unwrap();
     store
         .write_tx(|tx| {
-            tx.put_entity(1, 4, b"row", yomi_storage::EntityParentWrite::Keep)?;
+            tx.put_entity(
+                1,
+                4,
+                b"row",
+                yomi_storage::EntityParentWrite::Keep,
+                yomi_storage::EntityRankWrite::Keep,
+            )?;
             OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, EPOCH_MS).map(|_| ())
         })
         .unwrap();

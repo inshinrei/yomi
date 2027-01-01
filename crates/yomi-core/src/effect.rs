@@ -12,11 +12,22 @@ pub enum ParentWrite {
     Clear,
 }
 
+/// How a `Put` changes the stored list rank.
+///
+/// Keep preserves the stored rank. A new row with Keep defaults to `local`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RankWrite {
+    #[default]
+    Keep,
+    Set(u64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DbOp {
     Put {
         key: EntityKey,
         parent: ParentWrite,
+        rank: RankWrite,
         bytes: Vec<u8>,
     },
     /// Apply reads the stored parent. The op itself carries no parent field.

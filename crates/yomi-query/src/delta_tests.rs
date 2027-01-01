@@ -221,6 +221,33 @@ fn membership_cap_keeps_the_sorted_prefix() {
     assert_eq!(delta.removed.as_slice(), &[0]);
     assert_eq!(delta.upserted.len(), 1);
     assert_eq!(delta.upserted[0].local, MEMBERSHIP_CAP as u64);
+
+    rows.put_ranked(key(LIST, 1_000), None, 0, b"early");
+    engine.mark_dirty(&[key(LIST, 1_000)]);
+    let evict = only(&drain(&mut engine, &ws, &rows)).clone();
+    assert_eq!(evict.upserted[0].local, 1_000);
+    assert!(evict.removed.contains(&(MEMBERSHIP_CAP as u64)));
+}
+
+#[test]
+fn mixed_upsert_remove_reorder_at_cap() {
+    let mut engine = QueryEngine::new();
+    let ws = WorkingSet::new();
+    let mut rows = MemRows::new();
+    for i in 0..MEMBERSHIP_CAP as u64 {
+        rows.put(key(LIST, i), b"r");
+    }
+    engine.subscribe(list_spec()).expect("list");
+    drain(&mut engine, &ws, &rows);
+
+    rows.put(key(LIST, 3), b"edit");
+    rows.delete(key(LIST, 4));
+    rows.put_ranked(key(LIST, 5), None, 0, b"r");
+    engine.mark_dirty(&[key(LIST, 3), key(LIST, 4), key(LIST, 5)]);
+    let delta = only(&drain(&mut engine, &ws, &rows)).clone();
+    assert!(delta.upserted.iter().any(|row| row.local == 3));
+    assert_eq!(delta.removed.as_slice(), &[4]);
+    assert_eq!(delta.order.as_ref().map(|ids| ids[1]), Some(5));
 }
 
 #[test]

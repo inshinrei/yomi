@@ -13,6 +13,15 @@ pub enum EntityParentWrite {
     Clear,
 }
 
+/// How a stored entity rank changes. Keep preserves the stored rank.
+/// A new row with Keep defaults to `local`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EntityRankWrite {
+    #[default]
+    Keep,
+    Set(u64),
+}
+
 /// Storage-level write. `yomi-storage` cannot see core `DbOp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityWriteOp<'a> {
@@ -20,6 +29,7 @@ pub enum EntityWriteOp<'a> {
         kind: u16,
         local: u64,
         parent: EntityParentWrite,
+        rank: EntityRankWrite,
         bytes: &'a [u8],
     },
     Delete {
@@ -54,8 +64,9 @@ pub fn apply_entity_ops(
                 kind,
                 local,
                 parent,
+                rank,
                 bytes,
-            } => tx.put_entity(kind, local, bytes, parent)?,
+            } => tx.put_entity(kind, local, bytes, parent, rank)?,
             EntityWriteOp::Delete { kind, local } => tx.delete_entity(kind, local)?,
         }
         note(op, StoredParent { previous });

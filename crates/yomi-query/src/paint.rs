@@ -8,37 +8,68 @@ use crate::delta::{Delta, Row};
 use crate::rows::QueryRows;
 use crate::spec::QuerySpec;
 
-/// Painted membership cap until F-031 windows. At the cap the engine keeps the
-/// first `MEMBERSHIP_CAP` rows in `(rank, local)` order and drops the rest.
-/// A later row enters only when a kept row leaves.
+/// Painted membership cap until F-031 windows. The painted set is the first
+/// `MEMBERSHIP_CAP` rows in `(rank, local)` order. A new row that sorts inside
+/// that prefix evicts the current tail.
 pub const MEMBERSHIP_CAP: usize = 256;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Painted {
     pub(crate) primed: bool,
     pub(crate) ids: Vec<u64>,
-    hashes: Vec<u64>,
+    bytes: Vec<Vec<u8>>,
+    by_local: Vec<(u64, usize)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct LiveRow {
     pub(crate) local: u64,
-    hash: u64,
-    bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct DrainScratch {
+    pub(crate) live: Vec<LiveRow>,
+    live_by_local: Vec<(u64, usize)>,
+    survivors_prev: Vec<u64>,
+    survivors_new: Vec<u64>,
 }
 
 impl Painted {
     pub(crate) fn clear(&mut self) {
         self.primed = false;
         self.ids.clear();
-        self.hashes.clear();
+        self.bytes.clear();
+        self.by_local.clear();
     }
 
     pub(crate) fn commit(&mut self, live: &[LiveRow]) {
         self.primed = true;
         self.ids.clear();
-        self.hashes.clear();
-        self.ids.extend(live.iter().map(|row| row.local));
-        self.hashes.extend(live.iter().map(|row| row.hash));
+        self.bytes.clear();
+        self.by_local.clear();
+        for (index, row) in live.iter().enumerate() {
+            self.ids.push(row.local);
+            self.bytes.push(row.bytes.clone());
+            self.by_local.push((row.local, index));
+        }
+        self.by_local.sort_unstable_by_key(|(local, _)| *local);
+    }
+
+    fn index_of(&self, local: u64) -> Option<usize> {
+        self.by_local
+            .binary_search_by_key(&local, |(held, _)| *held)
+            .ok()
+            .map(|slot| self.by_local[slot].1)
+    }
+}
+
+impl DrainScratch {
+    fn reset(&mut self) {
+        self.live.clear();
+        self.live_by_local.clear();
+        self.survivors_prev.clear();
+        self.survivors_new.clear();
     }
 }
 
@@ -46,10 +77,12 @@ pub(crate) fn load_live(
     spec: QuerySpec,
     ws: &WorkingSet,
     rows: &dyn QueryRows,
-) -> Result<Vec<LiveRow>, StorageError> {
+    scratch: &mut DrainScratch,
+) -> Result<(), StorageError> {
+    scratch.reset();
     match spec {
-        QuerySpec::Key { key } => load_keyed(ws, rows, key),
-        QuerySpec::List { kind, parent } => load_list(ws, rows, kind, parent),
+        QuerySpec::Key { key } => load_keyed(ws, rows, key, scratch),
+        QuerySpec::List { kind, parent } => load_list(ws, rows, kind, parent, scratch),
     }
 }
 
@@ -57,43 +90,51 @@ pub(crate) fn diff_delta(
     query_id: QueryId,
     version: u64,
     painted: &Painted,
-    live: &[LiveRow],
+    scratch: &mut DrainScratch,
 ) -> Option<Delta> {
+    scratch.live_by_local.clear();
+    for (index, row) in scratch.live.iter().enumerate() {
+        scratch.live_by_local.push((row.local, index));
+    }
+    scratch
+        .live_by_local
+        .sort_unstable_by_key(|(local, _)| *local);
+
     let mut upserted = Vec::new();
     let mut removed = SmallVec::<[u64; 8]>::new();
     for id in &painted.ids {
-        if live.iter().all(|row| row.local != *id) {
+        if lookup(&scratch.live_by_local, *id).is_none() {
             removed.push(*id);
         }
     }
-    for row in live {
-        match painted.ids.iter().position(|id| *id == row.local) {
-            Some(index) if painted.hashes[index] == row.hash => {}
+    for row in &scratch.live {
+        match painted.index_of(row.local) {
+            Some(index) if painted.bytes[index] == row.bytes => {}
             _ => upserted.push(Row {
                 local: row.local,
                 value: row.bytes.clone(),
             }),
         }
     }
-    let survivors_prev: Vec<u64> = painted
-        .ids
-        .iter()
-        .copied()
-        .filter(|id| live.iter().any(|row| row.local == *id))
-        .collect();
-    let survivors_new: Vec<u64> = live
-        .iter()
-        .map(|row| row.local)
-        .filter(|id| painted.ids.contains(id))
-        .collect();
-    let order_changed = survivors_prev != survivors_new;
-    let live_ids: Vec<u64> = live.iter().map(|row| row.local).collect();
+    scratch.survivors_prev.clear();
+    for id in &painted.ids {
+        if lookup(&scratch.live_by_local, *id).is_some() {
+            scratch.survivors_prev.push(*id);
+        }
+    }
+    scratch.survivors_new.clear();
+    for row in &scratch.live {
+        if painted.index_of(row.local).is_some() {
+            scratch.survivors_new.push(row.local);
+        }
+    }
+    let order_changed = scratch.survivors_prev != scratch.survivors_new;
     let first = !painted.primed;
     if !first && upserted.is_empty() && removed.is_empty() && !order_changed {
         return None;
     }
-    let order = if order_changed || (first && !live_ids.is_empty()) {
-        Some(live_ids)
+    let order = if order_changed || (first && !scratch.live.is_empty()) {
+        Some(scratch.live.iter().map(|row| row.local).collect())
     } else {
         None
     };
@@ -106,24 +147,31 @@ pub(crate) fn diff_delta(
     })
 }
 
+fn lookup(index: &[(u64, usize)], local: u64) -> Option<usize> {
+    index
+        .binary_search_by_key(&local, |(held, _)| *held)
+        .ok()
+        .map(|slot| index[slot].1)
+}
+
 fn load_keyed(
     ws: &WorkingSet,
     rows: &dyn QueryRows,
     key: EntityKey,
-) -> Result<Vec<LiveRow>, StorageError> {
+    scratch: &mut DrainScratch,
+) -> Result<(), StorageError> {
     let bytes = if let Some(row) = ws.get(key) {
         Some(row.payload().to_vec())
     } else {
         rows.entity_bytes(key)?
     };
-    Ok(match bytes {
-        Some(bytes) => vec![LiveRow {
+    if let Some(bytes) = bytes {
+        scratch.live.push(LiveRow {
             local: key.local_raw,
-            hash: hash_bytes(&bytes),
             bytes,
-        }],
-        None => Vec::new(),
-    })
+        });
+    }
+    Ok(())
 }
 
 fn load_list(
@@ -131,14 +179,9 @@ fn load_list(
     rows: &dyn QueryRows,
     kind: EntityKind,
     parent: Option<EntityKey>,
-) -> Result<Vec<LiveRow>, StorageError> {
-    let mut listed = rows.list_kind(kind)?;
-    if let Some(parent) = parent {
-        listed.retain(|row| row.parent == Some(parent));
-    }
-    listed.sort_by_key(|row| (row.rank, row.local));
-    listed.truncate(MEMBERSHIP_CAP);
-    let mut live = Vec::with_capacity(listed.len());
+    scratch: &mut DrainScratch,
+) -> Result<(), StorageError> {
+    let listed = rows.list_entities(kind, parent, MEMBERSHIP_CAP as u32)?;
     for mut row in listed {
         let key = EntityKey {
             kind,
@@ -147,20 +190,10 @@ fn load_list(
         if let Some(cached) = ws.get(key) {
             row.bytes = cached.payload().to_vec();
         }
-        live.push(LiveRow {
+        scratch.live.push(LiveRow {
             local: row.local,
-            hash: hash_bytes(&row.bytes),
             bytes: row.bytes,
         });
     }
-    Ok(live)
-}
-
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash ^ (bytes.len() as u64)
+    Ok(())
 }

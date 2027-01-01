@@ -240,6 +240,7 @@ fn bind_commits_with_a_domain_write() {
                 chat.raw(),
                 b"chat",
                 yomi_storage::EntityParentWrite::Keep,
+                yomi_storage::EntityRankWrite::Keep,
             )
             .map_err(yomi_storage::map_err)?;
         Ok(())

@@ -69,21 +69,31 @@ impl QueryRows for MemRows {
             .map(|(_, _, _, bytes)| bytes.clone()))
     }
 
-    fn list_kind(&self, kind: EntityKind) -> Result<Vec<ListedRow>, StorageError> {
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<ListedRow>, StorageError> {
         if self.fail_list == Some(kind) {
             return Err(StorageError::Io);
         }
-        Ok(self
+        let mut rows: Vec<ListedRow> = self
             .rows
             .iter()
-            .filter(|(key, _, _, _)| key.kind == kind)
-            .map(|(key, parent, rank, bytes)| ListedRow {
+            .filter(|(key, held_parent, _, _)| {
+                key.kind == kind && parent.is_none_or(|wanted| *held_parent == Some(wanted))
+            })
+            .map(|(key, held_parent, rank, bytes)| ListedRow {
                 local: key.local_raw,
-                parent: *parent,
+                parent: *held_parent,
                 rank: *rank,
                 bytes: bytes.clone(),
             })
-            .collect())
+            .collect();
+        rows.sort_by_key(|row| (row.rank, row.local));
+        rows.truncate(limit as usize);
+        Ok(rows)
     }
 }
 

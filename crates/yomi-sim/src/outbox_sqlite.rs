@@ -16,6 +16,7 @@ fn write_pair(tx: &mut dyn StorageTx, now_ms: u64) -> Result<u64, yomi_storage::
         target().local_raw,
         b"optimistic",
         yomi_storage::EntityParentWrite::Keep,
+        yomi_storage::EntityRankWrite::Keep,
     )?;
     let payload = payload().map_err(|_| yomi_storage::StorageError::Constraint)?;
     OutboxWorker::enqueue_in_tx(tx, target(), 1, &payload, now_ms)
@@ -34,6 +35,7 @@ fn write_until(
                 target().local_raw,
                 b"optimistic",
                 yomi_storage::EntityParentWrite::Keep,
+                yomi_storage::EntityRankWrite::Keep,
             )?;
             Ok(())
         }

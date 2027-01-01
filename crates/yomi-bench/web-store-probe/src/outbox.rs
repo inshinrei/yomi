@@ -30,6 +30,7 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
                 9,
                 b"optimistic",
                 yomi_storage::EntityParentWrite::Set { kind: 1, local: 8 },
+                yomi_storage::EntityRankWrite::Keep,
             )?;
             yomi_outbox::OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, 11)
         })
@@ -44,7 +45,15 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
         return Err("fail outbox parent".to_string());
     }
     store
-        .write_tx(|tx| tx.put_entity(1, 9, b"kept", yomi_storage::EntityParentWrite::Keep))
+        .write_tx(|tx| {
+            tx.put_entity(
+                1,
+                9,
+                b"kept",
+                yomi_storage::EntityParentWrite::Keep,
+                yomi_storage::EntityRankWrite::Keep,
+            )
+        })
         .map_err(|err| format!("fail keep parent {err:?}"))?;
     let kept = store
         .read_tx(|rx| rx.entity_parent(1, 9))
@@ -59,6 +68,7 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
                 9,
                 b"moved",
                 yomi_storage::EntityParentWrite::Set { kind: 1, local: 7 },
+                yomi_storage::EntityRankWrite::Keep,
             )
         })
         .map_err(|err| format!("fail set parent {err:?}"))?;
@@ -69,7 +79,15 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
         return Err("fail set parent".to_string());
     }
     store
-        .write_tx(|tx| tx.put_entity(1, 9, b"cleared", yomi_storage::EntityParentWrite::Clear))
+        .write_tx(|tx| {
+            tx.put_entity(
+                1,
+                9,
+                b"cleared",
+                yomi_storage::EntityParentWrite::Clear,
+                yomi_storage::EntityRankWrite::Keep,
+            )
+        })
         .map_err(|err| format!("fail clear parent {err:?}"))?;
     let cleared = store
         .read_tx(|rx| rx.entity_parent(1, 9))
@@ -220,7 +238,7 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
 }
 
 fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
-    use yomi_core::{DbOp, ParentWrite};
+    use yomi_core::{DbOp, ParentWrite, RankWrite};
     use yomi_id::{EntityKey, EntityKind};
     use yomi_query::{QueryEngine, QuerySpec};
     use yomi_storage::EntityParentWrite;
@@ -238,8 +256,22 @@ fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
         local_raw: 7,
     };
     store
-        .write_tx(|tx| tx.put_entity(1, 9, b"seed", EntityParentWrite::Set { kind: 1, local: 8 }))
+        .write_tx(|tx| {
+            tx.put_entity(
+                1,
+                9,
+                b"seed",
+                EntityParentWrite::Set { kind: 1, local: 8 },
+                yomi_storage::EntityRankWrite::Keep,
+            )
+        })
         .map_err(|err| format!("fail web parent seed {err:?}"))?;
+    let scanned = store
+        .read_tx(|rx| rx.list_entities(1, Some((1, 8)), 8))
+        .map_err(|err| format!("fail web list scan {err:?}"))?;
+    if scanned.len() != 1 || scanned[0].local != 9 || scanned[0].rank != 9 {
+        return Err("fail web list scan".to_string());
+    }
 
     let mut engine = QueryEngine::new();
     let list_a = engine
@@ -262,6 +294,7 @@ fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
         &DbOp::Put {
             key: child,
             parent: ParentWrite::Keep,
+            rank: RankWrite::Keep,
             bytes: b"keep".to_vec(),
         },
     )?;
@@ -276,6 +309,7 @@ fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
         &DbOp::Put {
             key: child,
             parent: ParentWrite::Set(parent_b),
+            rank: RankWrite::Keep,
             bytes: b"set".to_vec(),
         },
     )?;
@@ -290,6 +324,7 @@ fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
         &DbOp::Put {
             key: child,
             parent: ParentWrite::Clear,
+            rank: RankWrite::Keep,
             bytes: b"clear".to_vec(),
         },
     )?;
@@ -313,7 +348,12 @@ fn apply_web(
     store
         .write_tx(|tx| {
             let storage = [match op {
-                DbOp::Put { key, parent, bytes } => EntityWriteOp::Put {
+                DbOp::Put {
+                    key,
+                    parent,
+                    rank,
+                    bytes,
+                } => EntityWriteOp::Put {
                     kind: key.kind.0,
                     local: key.local_raw,
                     parent: match parent {
@@ -323,6 +363,12 @@ fn apply_web(
                             local: parent.local_raw,
                         },
                         ParentWrite::Clear => EntityParentWrite::Clear,
+                    },
+                    rank: match rank {
+                        yomi_core::RankWrite::Keep => yomi_storage::EntityRankWrite::Keep,
+                        yomi_core::RankWrite::Set(rank) => {
+                            yomi_storage::EntityRankWrite::Set(*rank)
+                        }
                     },
                     bytes,
                 },
@@ -361,47 +407,37 @@ fn apply_web(
         .map_err(|err| format!("fail web parent apply {err:?}"))
 }
 
+struct StoreRows<'a>(&'a dyn yomi_storage::StoreRead);
+
+impl yomi_query::QueryRows for StoreRows<'_> {
+    fn entity_bytes(
+        &self,
+        key: yomi_id::EntityKey,
+    ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
+        self.0.entity_bytes(key.kind.0, key.local_raw)
+    }
+
+    fn list_entities(
+        &self,
+        kind: yomi_id::EntityKind,
+        parent: Option<yomi_id::EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<yomi_query::ListedRow>, yomi_storage::StorageError> {
+        yomi_query::QueryRows::list_entities(self.0, kind, parent, limit)
+    }
+}
+
 fn drain_web(
     store: &yomi_web::WebStore,
     engine: &mut yomi_query::QueryEngine,
 ) -> Result<Vec<yomi_query::QueryId>, String> {
-    struct Rows<'a> {
-        store: &'a yomi_web::WebStore,
-    }
-    impl yomi_query::QueryRows for Rows<'_> {
-        fn entity_bytes(
-            &self,
-            key: yomi_id::EntityKey,
-        ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
-            self.store
-                .read_tx(|rx| rx.entity_bytes(key.kind.0, key.local_raw))
-        }
-
-        fn list_kind(
-            &self,
-            kind: yomi_id::EntityKind,
-        ) -> Result<Vec<yomi_query::ListedRow>, yomi_storage::StorageError> {
-            let bytes = self.store.read_tx(|rx| rx.entity_bytes(kind.0, 9))?;
-            let parent = self.store.read_tx(|rx| rx.entity_parent(kind.0, 9))?;
-            Ok(bytes
-                .map(|bytes| {
-                    vec![yomi_query::ListedRow {
-                        local: 9,
-                        parent: parent.map(|(kind, local)| yomi_id::EntityKey {
-                            kind: yomi_id::EntityKind(kind),
-                            local_raw: local,
-                        }),
-                        rank: 9,
-                        bytes,
-                    }]
-                })
-                .unwrap_or_default())
-        }
-    }
     let ws = yomi_core::WorkingSet::new();
     let mut deltas = Vec::new();
-    engine
-        .drain_deltas(&ws, &Rows { store }, &mut deltas)
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
         .map_err(|err| format!("fail web parent drain {err:?}"))?;
     Ok(deltas.into_iter().map(|delta| delta.query_id).collect())
 }

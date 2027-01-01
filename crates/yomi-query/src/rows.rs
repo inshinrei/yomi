@@ -1,9 +1,8 @@
 use yomi_id::{EntityKey, EntityKind};
 use yomi_storage::{StorageError, StoreRead};
 
-/// One stored list member. `rank` is the sort key; the default order is
-/// `(rank, local)` ascending. Until F-031 adds window cursors, hosts that have
-/// no separate rank set `rank = local`.
+/// One stored list member. `rank` is the persisted sort key.
+/// Default order is `(rank, local)` ascending.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedRow {
     pub local: u64,
@@ -13,14 +12,15 @@ pub struct ListedRow {
 }
 
 /// Storage fallback when the WorkingSet does not hold the row.
-///
-/// `StoreRead` has no kind scan yet, so the blanket impl returns an empty list.
-/// Callers that materialize list queries supply `list_kind`. F-031 windows will
-/// read through a real store scan.
 pub trait QueryRows {
     fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError>;
 
-    fn list_kind(&self, kind: EntityKind) -> Result<Vec<ListedRow>, StorageError>;
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<ListedRow>, StorageError>;
 }
 
 impl<T: StoreRead + ?Sized> QueryRows for T {
@@ -28,7 +28,25 @@ impl<T: StoreRead + ?Sized> QueryRows for T {
         StoreRead::entity_bytes(self, key.kind.0, key.local_raw)
     }
 
-    fn list_kind(&self, _kind: EntityKind) -> Result<Vec<ListedRow>, StorageError> {
-        Ok(Vec::new())
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<ListedRow>, StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        let rows = StoreRead::list_entities(self, kind.0, parent, limit)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ListedRow {
+                local: row.local,
+                parent: row.parent.map(|(kind, local)| EntityKey {
+                    kind: EntityKind(kind),
+                    local_raw: local,
+                }),
+                rank: row.rank,
+                bytes: row.bytes,
+            })
+            .collect())
     }
 }

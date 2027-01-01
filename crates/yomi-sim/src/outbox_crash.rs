@@ -54,6 +54,7 @@ impl MemTxStore {
                 target().local_raw,
                 b"optimistic",
                 yomi_storage::EntityParentWrite::Keep,
+                yomi_storage::EntityRankWrite::Keep,
             )
             .is_err()
         {
@@ -162,6 +163,7 @@ impl StorageTx for MemTxStore {
         local: u64,
         bytes: &[u8],
         _parent: yomi_storage::EntityParentWrite,
+        _rank: yomi_storage::EntityRankWrite,
     ) -> Result<(), StorageError> {
         if kind != target().kind.0 || local != target().local_raw {
             return Err(StorageError::Constraint);

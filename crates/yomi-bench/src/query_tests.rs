@@ -53,17 +53,20 @@ fn mark_dirty_allocates_nothing() {
         DbOp::Put {
             key: key(0, 1),
             parent: yomi_core::ParentWrite::Keep,
+            rank: yomi_core::RankWrite::Keep,
             bytes: b"a".to_vec(),
         },
         DbOp::Put {
             key: key(1, 4),
             parent: yomi_core::ParentWrite::Set(key(9, 2)),
+            rank: yomi_core::RankWrite::Keep,
             bytes: b"move".to_vec(),
         },
         DbOp::Delete { key: key(1_000, 0) },
         DbOp::Put {
             key: key(2_000, 1),
             parent: yomi_core::ParentWrite::Keep,
+            rank: yomi_core::RankWrite::Keep,
             bytes: b"b".to_vec(),
         },
     ];

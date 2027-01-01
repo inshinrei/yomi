@@ -15,10 +15,13 @@ mod schema;
 mod schema_ack;
 mod schema_parent;
 mod schema_poll;
+mod schema_rank;
 mod schema_upload;
 mod upload;
 
-pub use apply::{EntityParentWrite, EntityWriteOp, StoredParent, apply_entity_ops};
+pub use apply::{
+    EntityParentWrite, EntityRankWrite, EntityWriteOp, StoredParent, apply_entity_ops,
+};
 pub use blob::{
     BlobHostHook, BlobId, BlobIndex, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql,
     blob_meta_from_sql, evict_blobs, recover_pending, remove_blob,
@@ -31,8 +34,8 @@ pub use error::{DurabilityMode, StorageError};
 pub use http_url::{http_origin, relative_path_ok, same_http_origin, url_bytes_ok};
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{
-    IdRead, IdWrite, LeaseAck, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert, OutboxPark,
-    OutboxRow, OutboxState, StoragePort, StorageTx, StoreRead,
+    EntityListRow, IdRead, IdWrite, LeaseAck, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert,
+    OutboxPark, OutboxRow, OutboxState, StoragePort, StorageTx, StoreRead,
 };
 pub use row::{IdRow, RemoteKey, RemoteShape, put_u64, remote_shape, take_u8, take_u16, take_u64};
 pub use schema::{
@@ -61,6 +64,10 @@ pub use schema_parent::{ENTITY_PARENT_SQL_V9, SELECT_ENTITY_PARENT_SQL, UPDATE_E
 pub use schema_poll::{
     DELETE_POLL_URL_SQL, POLL_CURSOR_SQL_V7, POLL_URL_MAX_BYTES, SELECT_POLL_URL_SQL,
     UPSERT_POLL_URL_SQL,
+};
+pub use schema_rank::{
+    ENTITY_RANK_SQL_V10, LIST_ENTITY_KIND_SQL, LIST_ENTITY_PARENT_SQL, SELECT_ENTITY_RANK_SQL,
+    UPDATE_ENTITY_RANK_SQL,
 };
 pub use schema_upload::{
     COUNT_UPLOAD_SQL, DELETE_UPLOAD_SQL, INSERT_UPLOAD_SQL, LIST_UPLOAD_SQL, MAX_OUTBOX_SEQ_SQL,

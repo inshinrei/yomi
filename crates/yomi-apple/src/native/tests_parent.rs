@@ -44,6 +44,7 @@ fn sqlite_v8_upgrades_to_entity_parent() {
                 7,
                 b"new",
                 yomi_storage::EntityParentWrite::Set { kind: 9, local: 3 },
+                yomi_storage::EntityRankWrite::Keep,
             )
         })
         .unwrap();

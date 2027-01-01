@@ -65,7 +65,10 @@ const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<Row>() == 32 && align_of::<Row>() == 8);
     assert!(size_of::<Delta>() == 144 && align_of::<Delta>() == 8);
-    assert!(size_of::<QueryEngine>() == 5568 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
+    assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
+    assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
+    assert!(size_of::<QueryEngine>() == 5688 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 24);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 24);
@@ -80,7 +83,10 @@ const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<Row>() == 24 && align_of::<Row>() == 8);
     assert!(size_of::<Delta>() == 120 && align_of::<Delta>() == 8);
-    assert!(size_of::<QueryEngine>() == 5496 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
+    assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
+    assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
+    assert!(size_of::<QueryEngine>() == 5552 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 12);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 4);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 12);

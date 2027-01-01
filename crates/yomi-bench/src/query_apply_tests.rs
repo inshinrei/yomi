@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use yomi_apple::NativeStore;
-use yomi_core::{DbOp, ParentWrite};
+use yomi_core::{DbOp, ParentWrite, RankWrite};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_query::{AppliedOp, QueryEngine, QuerySpec};
 use yomi_storage::{
@@ -28,50 +28,42 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn drain(engine: &mut QueryEngine, store: &NativeStore) -> Vec<yomi_query::Delta> {
-    struct Rows<'a> {
-        store: &'a NativeStore,
-    }
-    impl yomi_query::QueryRows for Rows<'_> {
-        fn entity_bytes(
-            &self,
-            key: EntityKey,
-        ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
-            self.store
-                .read_tx(|rx| rx.entity_bytes(key.kind.0, key.local_raw))
-        }
-
-        fn list_kind(
-            &self,
-            kind: yomi_id::EntityKind,
-        ) -> Result<Vec<yomi_query::ListedRow>, yomi_storage::StorageError> {
-            let bytes = self.store.read_tx(|rx| rx.entity_bytes(kind.0, 10))?;
-            let parent = self.store.read_tx(|rx| rx.entity_parent(kind.0, 10))?;
-            Ok(bytes
-                .map(|bytes| {
-                    vec![yomi_query::ListedRow {
-                        local: 10,
-                        parent: parent.map(|(kind, local)| EntityKey {
-                            kind: yomi_id::EntityKind(kind),
-                            local_raw: local,
-                        }),
-                        rank: 10,
-                        bytes,
-                    }]
-                })
-                .unwrap_or_default())
-        }
-    }
     let ws = yomi_core::WorkingSet::new();
     let mut deltas = Vec::new();
-    engine
-        .drain_deltas(&ws, &Rows { store }, &mut deltas)
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
         .expect("drain");
     deltas
 }
 
+struct StoreRows<'a>(&'a dyn yomi_storage::StoreRead);
+
+impl yomi_query::QueryRows for StoreRows<'_> {
+    fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
+        self.0.entity_bytes(key.kind.0, key.local_raw)
+    }
+
+    fn list_entities(
+        &self,
+        kind: yomi_id::EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<yomi_query::ListedRow>, yomi_storage::StorageError> {
+        yomi_query::QueryRows::list_entities(self.0, kind, parent, limit)
+    }
+}
+
 fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
     match op {
-        DbOp::Put { key, parent, bytes } => EntityWriteOp::Put {
+        DbOp::Put {
+            key,
+            parent,
+            rank,
+            bytes,
+        } => EntityWriteOp::Put {
             kind: key.kind.0,
             local: key.local_raw,
             parent: match parent {
@@ -81,6 +73,10 @@ fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
                     local: parent.local_raw,
                 },
                 ParentWrite::Clear => EntityParentWrite::Clear,
+            },
+            rank: match rank {
+                yomi_core::RankWrite::Keep => yomi_storage::EntityRankWrite::Keep,
+                yomi_core::RankWrite::Set(rank) => yomi_storage::EntityRankWrite::Set(*rank),
             },
             bytes,
         },
@@ -156,6 +152,7 @@ fn native_keep_clear_and_set_update_parent_lists() {
                     kind: parent_a.kind.0,
                     local: parent_a.local_raw,
                 },
+                yomi_storage::EntityRankWrite::Keep,
             )
         })
         .unwrap();
@@ -183,6 +180,7 @@ fn native_keep_clear_and_set_update_parent_lists() {
                 &[DbOp::Put {
                     key: child,
                     parent: ParentWrite::Keep,
+                    rank: RankWrite::Keep,
                     bytes: b"keep".to_vec(),
                 }],
             )
@@ -206,6 +204,7 @@ fn native_keep_clear_and_set_update_parent_lists() {
                 &[DbOp::Put {
                     key: child,
                     parent: ParentWrite::Set(parent_b),
+                    rank: RankWrite::Keep,
                     bytes: b"set".to_vec(),
                 }],
             )
@@ -224,6 +223,7 @@ fn native_keep_clear_and_set_update_parent_lists() {
                 &[DbOp::Put {
                     key: child,
                     parent: ParentWrite::Clear,
+                    rank: RankWrite::Keep,
                     bytes: b"clear".to_vec(),
                 }],
             )
