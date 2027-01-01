@@ -63,3 +63,65 @@ fn sqlite_rank_order_follows_u64() {
     let got: Vec<u64> = rows.iter().map(|row| row.rank).collect();
     assert_eq!(got, ranks);
 }
+
+#[test]
+fn sqlite_list_plans_use_the_rank_index() {
+    let path = scratch("plan");
+    let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    store
+        .write_tx(|tx| {
+            tx.put_entity(
+                1,
+                1,
+                b"a",
+                yomi_storage::EntityParentWrite::Set { kind: 9, local: 3 },
+                yomi_storage::EntityRankWrite::Keep,
+            )?;
+            tx.put_entity(
+                1,
+                2,
+                b"b",
+                yomi_storage::EntityParentWrite::Set { kind: 9, local: 3 },
+                yomi_storage::EntityRankWrite::Set(4),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let kind_plan = explain_list(&store, yomi_storage::LIST_ENTITY_KIND_SQL, &[1, 8]);
+    let parent_plan = explain_list(&store, yomi_storage::LIST_ENTITY_PARENT_SQL, &[1, 9, 3, 8]);
+    assert!(
+        kind_plan.contains("entity_kind_rank"),
+        "kind plan: {kind_plan}"
+    );
+    assert!(
+        parent_plan.contains("entity_parent_rank"),
+        "parent plan: {parent_plan}"
+    );
+    assert!(
+        !kind_plan.contains("USE TEMP B-TREE"),
+        "kind plan: {kind_plan}"
+    );
+    assert!(
+        !parent_plan.contains("USE TEMP B-TREE"),
+        "parent plan: {parent_plan}"
+    );
+}
+
+fn explain_list(store: &NativeStore, sql: &str, binds: &[i64]) -> String {
+    let conn = store.connection().unwrap();
+    let query = format!("EXPLAIN QUERY PLAN {sql}");
+    let mut stmt = conn.prepare(&query).unwrap();
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(binds.iter().copied()))
+        .unwrap();
+    let mut text = String::new();
+    while let Some(row) = rows.next().unwrap() {
+        let detail: String = row.get(3).unwrap();
+        text.push_str(&detail);
+        text.push('\n');
+    }
+    text
+}

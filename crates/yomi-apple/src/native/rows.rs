@@ -66,7 +66,8 @@ impl<'conn> DomainWrite<'conn> {
                 parent_local,
                 rank_value,
                 parent_mode,
-                rank_mode
+                rank_mode,
+                put_order_u64(local)
             ])
             .map_err(map_err)?;
         Ok(())
