@@ -153,9 +153,12 @@ impl QueryEngine {
     /// 4096-byte payloads.
     ///
     /// B5 (`docs/b5-query-ivm.md`) found no IVM vs full re-query crossover at
-    /// 40, 200, or 5,000 rows with 10 active queries. Drain re-reads only dirty
-    /// queries from committed storage at every size. List drain scans
-    /// `(local, rev)` first and fetches bytes only for new or changed rows.
+    /// 40, 200, or 5,000 rows with 10 active queries. In the realistic mix A
+    /// wins at every size. In the all-dirty mix the medians tie, and A's p99
+    /// is sometimes worse. [`crate::REQUERY_DIRTY_THRESHOLD`] is `None`, so
+    /// drain re-reads only dirty queries from committed storage at every size.
+    /// List drain scans `(local, rev)` first and fetches bytes only for new or
+    /// changed rows.
     pub fn drain_deltas<R: QueryRows + ?Sized>(
         &mut self,
         rows: &R,

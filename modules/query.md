@@ -99,11 +99,11 @@ The result is emitted as the existing `Delta<Row>` (`order`, `upserted`, `remove
 ## Left out
 
 - No arbitrary ad-hoc SQL strings exposed to UI components.
-- No full DBSP differential-dataflow join graph in v1. B5 measured IVM dirty-bitset drain against indexed SQLite re-query at 40, 200, and 5,000 rows with 10 active queries. IVM won at every size, including the all-dirty mix. DBSP is not needed.
+- No full DBSP differential-dataflow join graph in v1. B5 measured IVM dirty-bitset drain against indexed SQLite re-query at 40, 200, and 5,000 rows with 10 active queries. In the realistic mix A wins at every size. In the all-dirty mix the medians tie, and A's p99 is sometimes worse (tier1 200 rows: 519 vs 338 µs). DBSP is not needed.
 
 ## Performance & memory
 
 - `mark_dirty` and `DirtyBitset::intersects` pass `NoAllocGuard` (0 `AllocTag::Ours` allocs).
 - Two-phase projection: phase 1 over `hot_slice()` passes `NoAllocGuard`, using the preallocated `scratch_slots` / `SortScratch` buffer; phase 2 builds at most `painted_cap` AoS rows per delta.
 - Target: 1 mutated row across 10 active queries (5,000-row store) ≤ 0.25 ms p99 native / ≤ 0.80 ms p99 WASM.
-- B5 (`docs/b5-query-ivm.md`): IVM vs full re-query has no crossover; dirty-only drain always won at 40/200/5,000 rows. There is no switching threshold. Drain re-reads only dirty queries from committed storage at every size. List drain scans `(local, rev)` from the covering rank index, then fetches bytes only for new or changed rows.
+- B5 (`docs/b5-query-ivm.md`): IVM vs full re-query has no crossover. In the realistic mix A wins at every size. In the all-dirty mix the medians tie, and A's p99 is sometimes worse (tier1 200 rows: 519 vs 338 µs). `REQUERY_DIRTY_THRESHOLD` is `None`: dirty-only drain never switches to full re-query. Drain re-reads only dirty queries from committed storage at every size. List drain scans `(local, rev)` from the covering rank index, then fetches bytes only for new or changed rows.

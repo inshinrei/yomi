@@ -28,5 +28,8 @@ sqlite-wasm-vfs = { version = "=0.3.1", default-features = false, features = [
     "sahpool",
 ] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache"] }
+
 [lints]
 workspace = true

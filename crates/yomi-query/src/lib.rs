@@ -13,7 +13,7 @@ pub use delta::{Delta, DeltaHeader, Row};
 pub use engine::QueryEngine;
 pub use paint::MEMBERSHIP_CAP;
 pub use rows::{ListedRow, QueryRows};
-pub use spec::{MAX_QUERIES, QuerySpec};
+pub use spec::{MAX_QUERIES, QuerySpec, REQUERY_DIRTY_THRESHOLD};
 
 /// Packed live-query handle. `query.md` names this `u32`.
 ///
@@ -55,6 +55,8 @@ impl QueryId {
 pub enum QueryError {
     Full = 1,
 }
+
+const _: () = assert!(REQUERY_DIRTY_THRESHOLD.is_none());
 
 const _: () = {
     use core::mem::{align_of, size_of};

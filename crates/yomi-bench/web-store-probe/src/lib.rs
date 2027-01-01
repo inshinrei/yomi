@@ -135,6 +135,11 @@ async fn scenario() -> String {
         Err(line) => return line,
     }
 
+    match rank_upgrade_line().await {
+        Ok(()) => {}
+        Err(line) => return line,
+    }
+
     match bench_line().await {
         Ok(line) | Err(line) => line,
     }
@@ -325,6 +330,15 @@ async fn cipher_cmd() -> String {
     {
         "fail cipher feature".to_string()
     }
+}
+
+async fn rank_upgrade_line() -> Result<(), String> {
+    let mut store = open_profile("rankup")
+        .await
+        .map_err(|err| format!("fail open rankup {err:?}"))?;
+    let result = yomi_web::v10_upgrades_to_covering_rank_indexes(&mut store);
+    let _ = store.quiesce(5_000);
+    result
 }
 
 pub(crate) async fn open_profile(profile: &str) -> Result<WebStore, StorageError> {

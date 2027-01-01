@@ -14,8 +14,9 @@ bash scripts/web-store-probe.sh
 
 Measurement commit: `16ae7f3a035a3aab1fc072c1cdac99b593abcdcdfdd25e8217b8893a440e3f22`.
 CI commit: `00a9eb40809f16590b448cf369a69cb5ebcf01552051acf6c45560edaac95a8c`.
-The docs-only commit on top does not change query, storage, or bench code,
-so the measurement code equals the head.
+Later commits add docs, a named `REQUERY_DIRTY_THRESHOLD` const, and
+upgrade tests. They do not change drain, storage, or bench measurement
+code, so the measurement code equals the head.
 
 Local host: Linux 6.12.120+, Intel(R) Xeon(R) Processor, 4 cores. rustc
 1.101.0 (4fe83d837 2026-12-22). Native `yomi-b5` profile: `release`
@@ -286,4 +287,5 @@ medians 268697 vs 272942.
 
 There is no switching threshold. A dirty-fraction switch would only matter
 when everything is dirty, and there the medians tie. Dirty-only drain
-stays. DBSP stays out of v1.
+stays. `yomi_query::REQUERY_DIRTY_THRESHOLD` is `None`. DBSP stays out of
+v1.
