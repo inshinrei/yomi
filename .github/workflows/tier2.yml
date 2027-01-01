@@ -92,3 +92,5 @@ jobs:
         run: cargo run --release --locked -p yomi-bench --bin yomi-id-hit --features count-alloc
       - name: write tx
         run: cargo run --release --locked -p yomi-bench --bin yomi-write-tx
+      - name: b5 query ivm
+        run: cargo run --release --locked -p yomi-bench --bin yomi-b5 --features count-alloc

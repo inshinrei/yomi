@@ -129,13 +129,19 @@ fn compose(
             DbOp::Put { parent, .. } => *parent,
             DbOp::Delete { .. } => ParentWrite::Keep,
         };
+        let rank = match op {
+            DbOp::Put { rank, .. } => *rank,
+            DbOp::Delete { .. } => yomi_core::RankWrite::Keep,
+        };
         noted = Some(AppliedOp {
             key,
             write,
+            rank,
             previous: stored.previous.map(|(kind, local)| EntityKey {
                 kind: EntityKind(kind),
                 local_raw: local,
             }),
+            delete: matches!(op, DbOp::Delete { .. }),
         });
     })?;
     if crash_before_enqueue {

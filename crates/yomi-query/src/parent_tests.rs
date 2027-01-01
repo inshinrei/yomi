@@ -20,7 +20,9 @@ fn note_set(
     engine.note_applied(&[AppliedOp {
         key: child,
         write: ParentWrite::Set(parent),
+        rank: yomi_core::RankWrite::Keep,
         previous,
+        delete: false,
     }]);
 }
 
@@ -128,7 +130,9 @@ fn parent_scoped_list_sees_delete_of_its_child() {
     engine.note_applied(&[AppliedOp {
         key: child,
         write: ParentWrite::Keep,
+        rank: yomi_core::RankWrite::Keep,
         previous: Some(parent_a),
+        delete: true,
     }]);
     let deltas = drain_rows(&mut engine, &rows);
     assert_eq!(deltas.len(), 1);

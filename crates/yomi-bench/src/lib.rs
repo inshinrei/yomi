@@ -77,6 +77,12 @@ mod query_delta_sqlite;
 #[cfg(test)]
 mod query_drain_alloc;
 
+#[cfg(all(not(target_arch = "wasm32"), not(miri)))]
+pub mod query_ivm;
+
+#[cfg(all(not(target_arch = "wasm32"), not(miri)))]
+mod query_ivm_store;
+
 use size_asserts::layout::{
     BudgetAuthState, BudgetBlobId, BudgetCancelGen, BudgetDeltaHeader, BudgetDirtyBitset4,
     BudgetEntityKey, BudgetFrameHeader, BudgetLocalId, BudgetOutboxEntryMeta, BudgetRemoteId,
