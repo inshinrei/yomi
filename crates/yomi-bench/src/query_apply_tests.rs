@@ -7,7 +7,8 @@ use yomi_core::{DbOp, ParentWrite};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_query::{AppliedOp, QueryEngine, QuerySpec};
 use yomi_storage::{
-    EntityParentWrite, EntityWriteOp, ID_MIGRATIONS, SCHEMA_VERSION, StoragePort, apply_entity_ops,
+    EntityParentWrite, EntityWriteOp, ID_MIGRATIONS, SCHEMA_VERSION, StoragePort, StoreRead,
+    apply_entity_ops,
 };
 
 const ITEM: EntityKind = EntityKind(1);
@@ -27,20 +28,46 @@ fn scratch(tag: &str) -> PathBuf {
     path
 }
 
-fn drain(engine: &mut QueryEngine) -> Vec<yomi_query::QueryNote> {
-    struct Rows;
-    impl yomi_query::QueryRows for Rows {
+fn drain(engine: &mut QueryEngine, store: &NativeStore) -> Vec<yomi_query::Delta> {
+    struct Rows<'a> {
+        store: &'a NativeStore,
+    }
+    impl yomi_query::QueryRows for Rows<'_> {
         fn entity_bytes(
             &self,
-            _key: EntityKey,
+            key: EntityKey,
         ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
-            Ok(None)
+            self.store
+                .read_tx(|rx| rx.entity_bytes(key.kind.0, key.local_raw))
+        }
+
+        fn list_kind(
+            &self,
+            kind: yomi_id::EntityKind,
+        ) -> Result<Vec<yomi_query::ListedRow>, yomi_storage::StorageError> {
+            let bytes = self.store.read_tx(|rx| rx.entity_bytes(kind.0, 10))?;
+            let parent = self.store.read_tx(|rx| rx.entity_parent(kind.0, 10))?;
+            Ok(bytes
+                .map(|bytes| {
+                    vec![yomi_query::ListedRow {
+                        local: 10,
+                        parent: parent.map(|(kind, local)| EntityKey {
+                            kind: yomi_id::EntityKind(kind),
+                            local_raw: local,
+                        }),
+                        rank: 10,
+                        bytes,
+                    }]
+                })
+                .unwrap_or_default())
         }
     }
     let ws = yomi_core::WorkingSet::new();
-    let mut notes = Vec::new();
-    engine.drain_notes(&ws, &Rows, &mut notes).expect("drain");
-    notes
+    let mut deltas = Vec::new();
+    engine
+        .drain_deltas(&ws, &Rows { store }, &mut deltas)
+        .expect("drain");
+    deltas
 }
 
 fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
@@ -147,7 +174,7 @@ fn native_keep_clear_and_set_update_parent_lists() {
             parent: Some(parent_b),
         })
         .unwrap();
-    drain(&mut engine);
+    drain(&mut engine, &store);
 
     store
         .write_tx(|tx| {
@@ -168,9 +195,9 @@ fn native_keep_clear_and_set_update_parent_lists() {
             .unwrap(),
         Some((parent_a.kind.0, parent_a.local_raw))
     );
-    let notes = drain(&mut engine);
+    let notes = drain(&mut engine, &store);
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, list_a);
+    assert_eq!(notes[0].query_id, list_a);
 
     store
         .write_tx(|tx| {
@@ -185,10 +212,10 @@ fn native_keep_clear_and_set_update_parent_lists() {
             )
         })
         .unwrap();
-    let notes = drain(&mut engine);
+    let notes = drain(&mut engine, &store);
     assert_eq!(notes.len(), 2);
-    assert!(notes.iter().any(|note| note.id == list_a));
-    assert!(notes.iter().any(|note| note.id == list_b));
+    assert!(notes.iter().any(|note| note.query_id == list_a));
+    assert!(notes.iter().any(|note| note.query_id == list_b));
 
     store
         .write_tx(|tx| {
@@ -209,7 +236,7 @@ fn native_keep_clear_and_set_update_parent_lists() {
             .unwrap(),
         None
     );
-    let notes = drain(&mut engine);
+    let notes = drain(&mut engine, &store);
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, list_b);
+    assert_eq!(notes[0].query_id, list_b);
 }

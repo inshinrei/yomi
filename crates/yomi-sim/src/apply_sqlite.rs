@@ -9,7 +9,7 @@ use yomi_outbox::OutboxWorker;
 use yomi_query::{AppliedOp, QueryEngine, QuerySpec};
 use yomi_storage::{
     EntityParentWrite, EntityWriteOp, ID_MIGRATIONS, SCHEMA_VERSION, StorageError, StoragePort,
-    StorageTx, apply_entity_ops,
+    StorageTx, StoreRead, apply_entity_ops,
 };
 
 const ITEM: EntityKind = EntityKind(1);
@@ -150,15 +150,41 @@ fn apply_and_enqueue_commit_together() {
             parent: None,
         })
         .unwrap();
-    let mut notes = Vec::new();
+    let mut deltas = Vec::new();
     let ws = yomi_core::WorkingSet::new();
-    struct Rows;
-    impl yomi_query::QueryRows for Rows {
-        fn entity_bytes(&self, _key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
-            Ok(None)
+    struct Rows<'a> {
+        store: &'a NativeStore,
+    }
+    impl yomi_query::QueryRows for Rows<'_> {
+        fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
+            self.store
+                .read_tx(|rx| rx.entity_bytes(key.kind.0, key.local_raw))
+        }
+
+        fn list_kind(
+            &self,
+            kind: yomi_id::EntityKind,
+        ) -> Result<Vec<yomi_query::ListedRow>, StorageError> {
+            let bytes = self.store.read_tx(|rx| rx.entity_bytes(kind.0, 9))?;
+            let parent = self.store.read_tx(|rx| rx.entity_parent(kind.0, 9))?;
+            Ok(bytes
+                .map(|bytes| {
+                    vec![yomi_query::ListedRow {
+                        local: 9,
+                        parent: parent.map(|(kind, local)| EntityKey {
+                            kind: EntityKind(kind),
+                            local_raw: local,
+                        }),
+                        rank: 9,
+                        bytes,
+                    }]
+                })
+                .unwrap_or_default())
         }
     }
-    engine.drain_notes(&ws, &Rows, &mut notes).unwrap();
+    engine
+        .drain_deltas(&ws, &Rows { store: &store }, &mut deltas)
+        .unwrap();
     let op = DbOp::Put {
         key: key(9),
         parent: ParentWrite::Set(EntityKey {
@@ -171,7 +197,9 @@ fn apply_and_enqueue_commit_together() {
         .write_tx(|tx| compose(tx, &mut engine, &op, false))
         .unwrap();
     assert_eq!(seen(&store), (true, true));
-    engine.drain_notes(&ws, &Rows, &mut notes).unwrap();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, list);
+    engine
+        .drain_deltas(&ws, &Rows { store: &store }, &mut deltas)
+        .unwrap();
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].query_id, list);
 }

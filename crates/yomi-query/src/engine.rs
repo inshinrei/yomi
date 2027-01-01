@@ -4,15 +4,20 @@ use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::DirtyBitset;
 use yomi_storage::StorageError;
 
+use crate::delta::Delta;
 use crate::interest::{BitPool, InterestTable};
-use crate::note::{QueryNote, QueryRows};
+use crate::paint::{Painted, diff_delta, load_live};
+use crate::rows::QueryRows;
 use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent_write};
 use crate::{QueryError, QueryId};
+
+const MAX_GENERATION: u32 = 0x00ff_ffff;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct QuerySlot {
     spec: QuerySpec,
     bit: u8,
+    id: QueryId,
 }
 
 /// SlotMap registry of live list and keyed subscriptions.
@@ -25,6 +30,9 @@ pub struct QueryEngine {
     parents: InterestTable<(EntityKind, EntityKey)>,
     parent_kinds: InterestTable<EntityKind>,
     keys: InterestTable<EntityKey>,
+    generations: [u32; MAX_QUERIES],
+    versions: [u64; MAX_QUERIES],
+    painted: Vec<Painted>,
 }
 
 impl Default for QueryEngine {
@@ -44,30 +52,46 @@ impl QueryEngine {
             parents: InterestTable::with_capacity(),
             parent_kinds: InterestTable::with_capacity(),
             keys: InterestTable::with_capacity(),
+            generations: [0; MAX_QUERIES],
+            versions: [0; MAX_QUERIES],
+            painted: vec![Painted::default(); MAX_QUERIES],
         }
     }
 
     /// Every new subscription starts pending so the first drain reports it.
-    /// Keyed watches replay the current value. Lists report with empty bytes until F-029.
     pub fn subscribe(&mut self, spec: QuerySpec) -> Result<QueryId, QueryError> {
         let Some(bit) = self.bits.take() else {
             return Err(QueryError::Full);
         };
-        let key = self.slots.insert(QuerySlot { spec, bit });
-        self.owners[usize::from(bit)] = Some(key);
-        self.watch(spec, usize::from(bit));
-        self.dirty.mark(usize::from(bit));
-        Ok(QueryId(key))
+        let index = usize::from(bit);
+        let Some(generation) = self.generations[index].checked_add(1) else {
+            self.bits.give(bit);
+            return Err(QueryError::Full);
+        };
+        if generation > MAX_GENERATION {
+            self.bits.give(bit);
+            return Err(QueryError::Full);
+        }
+        self.generations[index] = generation;
+        let id = QueryId::pack(bit, generation);
+        let key = self.slots.insert(QuerySlot { spec, bit, id });
+        self.owners[index] = Some(key);
+        self.painted[index].clear();
+        self.watch(spec, index);
+        self.dirty.mark(index);
+        Ok(id)
     }
 
     /// Unknown or stale ids are ignored. The query bit is cleared before reuse.
     pub fn unsubscribe(&mut self, id: QueryId) {
-        let Some(slot) = self.slots.remove(id.0) else {
+        let Some((index, key, slot)) = self.live_slot(id) else {
             return;
         };
-        self.unwatch(slot.spec, usize::from(slot.bit));
-        self.dirty.clear(usize::from(slot.bit));
-        self.owners[usize::from(slot.bit)] = None;
+        self.slots.remove(key);
+        self.unwatch(slot.spec, index);
+        self.dirty.clear(index);
+        self.owners[index] = None;
+        self.painted[index].clear();
         self.bits.give(slot.bit);
     }
 
@@ -98,17 +122,18 @@ impl QueryEngine {
         }
     }
 
-    /// Drain pending notes into `out`, which the engine clears first.
-    /// Keyed queries read the current WorkingSet row, then storage.
-    /// On a storage error, `out` is emptied and every dirty bit stays set.
-    /// F-029 will emit `Delta<Row>` from the same pending set.
-    pub fn drain_notes(
+    /// Drain pending queries into `out`, which is cleared first.
+    /// Builds every delta in scratch, then commits membership, versions, and
+    /// dirty bits. A storage error empties `out` and leaves pending state and
+    /// painted membership unchanged.
+    pub fn drain_deltas(
         &mut self,
         ws: &WorkingSet,
         rows: &dyn QueryRows,
-        out: &mut Vec<QueryNote>,
+        out: &mut Vec<Delta>,
     ) -> Result<(), StorageError> {
         out.clear();
+        let mut pending = Vec::new();
         for bit in self.dirty.iter_ones() {
             debug_assert!(self.owners[bit].is_some(), "dirty bit without a live owner");
             let Some(key) = self.owners[bit] else {
@@ -118,25 +143,39 @@ impl QueryEngine {
             let Some(slot) = self.slots.get(key) else {
                 continue;
             };
-            let spec = slot.spec;
-            let bytes = match spec.keyed_key() {
-                Some(entity) => match read_keyed(ws, rows, entity) {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        out.clear();
-                        return Err(err);
-                    }
-                },
-                None => None,
+            let live = match load_live(slot.spec, ws, rows) {
+                Ok(live) => live,
+                Err(err) => {
+                    out.clear();
+                    return Err(err);
+                }
             };
-            out.push(QueryNote {
-                id: QueryId(key),
-                spec,
-                bytes,
-            });
+            pending.push((bit, slot.id, live));
+        }
+        for (bit, id, live) in &pending {
+            let version = self.versions[*bit].saturating_add(1);
+            if let Some(delta) = diff_delta(*id, version, &self.painted[*bit], live) {
+                out.push(delta);
+            }
+        }
+        for (bit, _, live) in pending {
+            if out.iter().any(|delta| delta.query_id.bit() as usize == bit) {
+                self.versions[bit] = self.versions[bit].saturating_add(1);
+            }
+            self.painted[bit].commit(&live);
         }
         self.dirty.clear_all();
         Ok(())
+    }
+
+    fn live_slot(&self, id: QueryId) -> Option<(usize, DefaultKey, QuerySlot)> {
+        let index = usize::from(id.bit());
+        if index >= MAX_QUERIES {
+            return None;
+        }
+        let key = self.owners[index]?;
+        let slot = *self.slots.get(key)?;
+        (slot.id == id).then_some((index, key, slot))
     }
 
     fn mark_write(
@@ -208,16 +247,12 @@ impl QueryEngine {
             && self.bits.is_full()
             && self.dirty.iter_ones().next().is_none()
             && self.owners.iter().all(Option::is_none)
+            && self.painted.iter().all(|painted| painted.ids.is_empty())
     }
-}
 
-fn read_keyed(
-    ws: &WorkingSet,
-    rows: &dyn QueryRows,
-    key: EntityKey,
-) -> Result<Option<Vec<u8>>, StorageError> {
-    if let Some(row) = ws.get(key) {
-        return Ok(Some(row.payload().to_vec()));
+    #[cfg(test)]
+    pub(crate) fn painted_ids(&self, id: QueryId) -> Option<&[u64]> {
+        let (index, _, _) = self.live_slot(id)?;
+        Some(&self.painted[index].ids)
     }
-    rows.entity_bytes(key)
 }

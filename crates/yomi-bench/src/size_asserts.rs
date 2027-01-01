@@ -75,14 +75,7 @@ pub(crate) mod layout {
         waiting_lo: usize,
     }
 
-    #[repr(C, align(8))]
-    pub(crate) struct BudgetDeltaHeader {
-        query_id: u32,
-        cancel_gen: u32,
-        version: u64,
-        upserted_len: u32,
-        removed_len: u32,
-    }
+    pub(crate) use yomi_query::DeltaHeader as BudgetDeltaHeader;
 
     #[repr(C, align(8))]
     pub(crate) struct BudgetAuthState {
