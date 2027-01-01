@@ -106,4 +106,4 @@ The result is emitted as the existing `Delta<Row>` (`order`, `upserted`, `remove
 - `mark_dirty` and `DirtyBitset::intersects` pass `NoAllocGuard` (0 `AllocTag::Ours` allocs).
 - Two-phase projection: phase 1 over `hot_slice()` passes `NoAllocGuard`, using the preallocated `scratch_slots` / `SortScratch` buffer; phase 2 builds at most `painted_cap` AoS rows per delta.
 - Target: 1 mutated row across 10 active queries (5,000-row store) ≤ 0.25 ms p99 native / ≤ 0.80 ms p99 WASM.
-- B5 (`docs/b5-query-ivm.md`): IVM vs full re-query has no crossover; dirty-only drain always won at 40/200/5,000 rows. There is no switching threshold. Drain re-reads only dirty queries from committed storage at every size.
+- B5 (`docs/b5-query-ivm.md`): IVM vs full re-query has no crossover; dirty-only drain always won at 40/200/5,000 rows. There is no switching threshold. Drain re-reads only dirty queries from committed storage at every size. List drain scans `(local, rev)` from the covering rank index, then fetches bytes only for new or changed rows.

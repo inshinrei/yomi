@@ -43,6 +43,17 @@ impl QueryRows for StoreRows<'_> {
         let parent = parent.map(|key| (key.kind.0, key.local_raw));
         self.0.visit_entities(kind.0, parent, limit, visit)
     }
+
+    fn visit_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), yomi_storage::StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        self.0.visit_stamps(kind.0, parent, limit, visit)
+    }
 }
 
 #[allow(clippy::disallowed_methods)]

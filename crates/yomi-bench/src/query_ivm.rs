@@ -181,8 +181,8 @@ fn visit_specs(store: &NativeStore, specs: &[QuerySpec]) -> Result<(), i32> {
                         let _ = rows.entity_row_into(key, &mut bytes)?;
                     }
                     QuerySpec::List { kind, parent } => {
-                        rows.visit_entities(kind, parent, 256, &mut |_l, _r, payload| {
-                            black_box(payload.len());
+                        rows.visit_stamps(kind, parent, 256, &mut |_l, rev| {
+                            black_box(rev);
                         })?;
                     }
                 }

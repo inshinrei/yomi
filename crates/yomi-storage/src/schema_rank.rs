@@ -21,6 +21,17 @@ CREATE INDEX entity_parent_rank ON entity (
 ) WHERE parent_kind IS NOT NULL;
 ";
 
+/// v11 keeps every v10 row. Rank indexes gain `rev` as a trailing covered
+/// column so a painted stamp scan can stay index-only.
+pub const ENTITY_RANK_SQL_V11: &str = "\
+DROP INDEX entity_kind_rank;
+DROP INDEX entity_parent_rank;
+CREATE INDEX entity_kind_rank ON entity (kind, rank, local_order, rev);
+CREATE INDEX entity_parent_rank ON entity (
+    kind, parent_kind, parent_local, rank, local_order, rev
+) WHERE parent_kind IS NOT NULL;
+";
+
 /// One-statement put. Parent mode: 0 Keep, 1 Set, 2 Clear.
 /// Rank mode: 0 Keep, 1 Set. A new Keep row stores rank = local (encoded).
 /// `local_order` is the encoded local and does not change on conflict.
@@ -46,6 +57,20 @@ ORDER BY rank, local_order LIMIT ?2";
 /// `ORDER BY rank, local_order` then walks that index and stops at `LIMIT`.
 pub const LIST_ENTITY_PARENT_SQL: &str = "\
 SELECT local, parent_kind, parent_local, rank, rev, bytes
+FROM entity INDEXED BY entity_parent_rank
+WHERE kind = ?1 AND parent_kind = ?2 AND parent_local = ?3
+ORDER BY rank, local_order LIMIT ?4";
+
+/// Kind-wide painted stamp scan. `rev` is covered by `entity_kind_rank`.
+pub const LIST_ENTITY_KIND_STAMP_SQL: &str = "\
+SELECT local, rev
+FROM entity WHERE kind = ?1
+ORDER BY rank, local_order LIMIT ?2";
+
+/// Parent-scoped painted stamp scan. `INDEXED BY entity_parent_rank` keeps
+/// the covering rank index and stops at `LIMIT`.
+pub const LIST_ENTITY_PARENT_STAMP_SQL: &str = "\
+SELECT local, rev
 FROM entity INDEXED BY entity_parent_rank
 WHERE kind = ?1 AND parent_kind = ?2 AND parent_local = ?3
 ORDER BY rank, local_order LIMIT ?4";

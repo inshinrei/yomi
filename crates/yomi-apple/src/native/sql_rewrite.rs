@@ -1,13 +1,14 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use yomi_storage::{
-    LIST_ALIAS_SQL, LIVE_OUTBOX_SQL, PIN_OUTBOX_SQL, PRUNE_ALIAS_SQL, PayloadRewrite,
-    REWRITE_ROW_TARGET_SQL, REWRITE_WAITING_SQL, StorageError, WRITE_PAYLOAD_SQL,
-    holds_claim_bytes, payload_keys, put_u64, rewrite_payload, take_u8, take_u16, take_u64,
+    COUNT_ALIAS_SQL, ID_HIGH_WATER_SQL, LIST_ALIAS_SQL, LIVE_OUTBOX_SQL, PIN_OUTBOX_SQL,
+    PRUNE_ALIAS_SQL, PayloadRewrite, REWRITE_ROW_TARGET_SQL, REWRITE_WAITING_SQL, SELECT_ALIAS_SQL,
+    StorageError, WRITE_PAYLOAD_SQL, holds_claim_bytes, payload_keys, put_u64, rewrite_payload,
+    take_u8, take_u16, take_u64,
 };
 
-use super::sql::{fetch_alias_count, map_err, map_row_err};
+use super::sql::{map_err, map_row_err};
 
 pub(crate) fn rewrite_live(
     conn: &Connection,
@@ -128,4 +129,36 @@ fn blob<'a>(row: &'a rusqlite::Row<'_>, idx: usize) -> Result<&'a [u8], StorageE
         .map_err(map_row_err)?
         .as_blob()
         .map_err(|_| StorageError::Corrupt)
+}
+
+pub(crate) fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
+    let found: i64 = conn
+        .prepare_cached(ID_HIGH_WATER_SQL)
+        .map_err(map_err)?
+        .query_row([], |row| row.get(0))
+        .map_err(map_row_err)?;
+    Ok(take_u64(found))
+}
+
+pub(crate) fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
+    let found: i64 = conn
+        .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
+        .map_err(map_row_err)?;
+    Ok(take_u64(found))
+}
+
+pub(crate) fn fetch_alias(
+    conn: &Connection,
+    kind: u16,
+    dropped: u64,
+) -> Result<Option<u64>, StorageError> {
+    let found = conn
+        .prepare_cached(SELECT_ALIAS_SQL)
+        .map_err(map_err)?
+        .query_row(params![i64::from(kind), put_u64(dropped)], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(map_row_err)?;
+    Ok(found.map(take_u64))
 }

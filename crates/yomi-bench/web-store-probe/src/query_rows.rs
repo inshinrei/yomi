@@ -44,6 +44,17 @@ impl yomi_query::QueryRows for StoreRows<'_> {
         let parent = parent.map(|key| (key.kind.0, key.local_raw));
         self.0.visit_entities(kind.0, parent, limit, visit)
     }
+
+    fn visit_stamps(
+        &self,
+        kind: yomi_id::EntityKind,
+        parent: Option<yomi_id::EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), yomi_storage::StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        self.0.visit_stamps(kind.0, parent, limit, visit)
+    }
 }
 
 pub(crate) fn drain_web(

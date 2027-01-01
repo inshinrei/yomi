@@ -91,6 +91,19 @@ pub trait StoreRead: IdRead {
         }
         Ok(())
     }
+    /// Visit at most `limit` `(local, rev)` stamps in `(rank, local)` order.
+    /// The default walks `visit_entities` and ignores payload bytes.
+    fn visit_stamps(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), StorageError> {
+        self.visit_entities(kind, parent, limit, &mut |local, rev, _bytes| {
+            visit(local, rev);
+        })
+    }
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
     fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;
     fn outbox_count(&self) -> Result<u64, StorageError>;

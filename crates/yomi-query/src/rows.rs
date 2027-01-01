@@ -60,6 +60,20 @@ pub trait QueryRows {
         }
         Ok(())
     }
+
+    /// Visit at most `limit` `(local, rev)` stamps in `(rank, local)` order.
+    /// The default walks `visit_entities` and ignores payload bytes.
+    fn visit_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), StorageError> {
+        self.visit_entities(kind, parent, limit, &mut |local, rev, _bytes| {
+            visit(local, rev);
+        })
+    }
 }
 
 impl<T: StoreRead + ?Sized> QueryRows for T {
@@ -111,5 +125,16 @@ impl<T: StoreRead + ?Sized> QueryRows for T {
     ) -> Result<(), StorageError> {
         let parent = parent.map(|key| (key.kind.0, key.local_raw));
         StoreRead::visit_entities(self, kind.0, parent, limit, visit)
+    }
+
+    fn visit_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        StoreRead::visit_stamps(self, kind.0, parent, limit, visit)
     }
 }

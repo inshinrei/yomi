@@ -92,6 +92,12 @@ fn sqlite_list_plans_use_the_rank_index() {
         .unwrap();
     let kind_plan = explain_list(&store, yomi_storage::LIST_ENTITY_KIND_SQL, &[1, 8]);
     let parent_plan = explain_list(&store, yomi_storage::LIST_ENTITY_PARENT_SQL, &[1, 9, 3, 8]);
+    let kind_stamp = explain_list(&store, yomi_storage::LIST_ENTITY_KIND_STAMP_SQL, &[1, 8]);
+    let parent_stamp = explain_list(
+        &store,
+        yomi_storage::LIST_ENTITY_PARENT_STAMP_SQL,
+        &[1, 9, 3, 8],
+    );
     assert!(
         kind_plan.contains("entity_kind_rank"),
         "kind plan: {kind_plan}"
@@ -107,6 +113,37 @@ fn sqlite_list_plans_use_the_rank_index() {
     assert!(
         !parent_plan.contains("USE TEMP B-TREE"),
         "parent plan: {parent_plan}"
+    );
+    assert!(
+        kind_stamp.contains("entity_kind_rank") && kind_stamp.contains("COVERING INDEX"),
+        "kind stamp plan: {kind_stamp}"
+    );
+    assert!(
+        parent_stamp.contains("entity_parent_rank") && parent_stamp.contains("COVERING INDEX"),
+        "parent stamp plan: {parent_stamp}"
+    );
+    assert!(
+        !kind_stamp.contains("USE TEMP B-TREE"),
+        "kind stamp plan: {kind_stamp}"
+    );
+    assert!(
+        !parent_stamp.contains("USE TEMP B-TREE"),
+        "parent stamp plan: {parent_stamp}"
+    );
+}
+
+#[test]
+fn sqlite_v10_upgrades_to_covering_rank_indexes() {
+    let path = scratch("v10");
+    let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
+    store.run_migrations(10, &ID_MIGRATIONS[..10]).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    let kind_stamp = explain_list(&store, yomi_storage::LIST_ENTITY_KIND_STAMP_SQL, &[1, 8]);
+    assert!(
+        kind_stamp.contains("COVERING INDEX"),
+        "kind stamp plan: {kind_stamp}"
     );
 }
 
