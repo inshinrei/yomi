@@ -28,6 +28,13 @@ impl<const WORDS: usize> DirtyBitset<WORDS> {
             .any(|(left, right)| left & right != 0)
     }
 
+    #[inline]
+    pub fn union_with(&mut self, other: &Self) {
+        for (left, right) in self.words.iter_mut().zip(other.words.iter()) {
+            *left |= *right;
+        }
+    }
+
     pub fn iter_ones(&self) -> Ones<'_, WORDS> {
         Ones {
             words: &self.words,
@@ -118,6 +125,22 @@ mod tests {
         );
         bits.clear_all();
         assert_eq!(bits.iter_ones().count(), 0);
+    }
+
+    #[test]
+    fn union_with_ors_words() {
+        let mut left = DirtyBitset::<4>::default();
+        let mut right = DirtyBitset::<4>::default();
+        left.mark(0);
+        left.mark(64);
+        right.mark(64);
+        right.mark(255);
+        left.union_with(&right);
+        assert_eq!(
+            left.iter_ones().collect::<alloc::vec::Vec<_>>(),
+            [0, 64, 255]
+        );
+        assert!(left.intersects(&right));
     }
 
     #[test]

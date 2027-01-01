@@ -6,13 +6,27 @@ use yomi_storage::{
 use crate::sql::Writer;
 
 impl StorageTx for Writer<'_> {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
+    fn put_entity(
+        &mut self,
+        kind: u16,
+        local: u64,
+        bytes: &[u8],
+        parent: yomi_storage::EntityParentWrite,
+    ) -> Result<(), StorageError> {
         IdWrite::note_local(self, local)?;
-        self.domain()?.put_entity(kind, local, bytes)
+        self.domain()?.put_entity(kind, local, bytes, parent)
     }
 
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError> {
         self.domain()?.entity_bytes(kind, local)
+    }
+
+    fn entity_parent(&mut self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError> {
+        self.domain()?.entity_parent(kind, local)
+    }
+
+    fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError> {
+        self.domain()?.delete_entity(kind, local)
     }
 
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {

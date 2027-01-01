@@ -1,0 +1,215 @@
+#![cfg(all(test, not(target_arch = "wasm32"), not(miri)))]
+
+use std::path::PathBuf;
+
+use yomi_apple::NativeStore;
+use yomi_core::{DbOp, ParentWrite};
+use yomi_id::{EntityKey, EntityKind};
+use yomi_query::{AppliedOp, QueryEngine, QuerySpec};
+use yomi_storage::{
+    EntityParentWrite, EntityWriteOp, ID_MIGRATIONS, SCHEMA_VERSION, StoragePort, apply_entity_ops,
+};
+
+const ITEM: EntityKind = EntityKind(1);
+
+fn key(kind: EntityKind, id: u64) -> EntityKey {
+    EntityKey {
+        kind,
+        local_raw: id,
+    }
+}
+
+#[allow(clippy::disallowed_methods)]
+fn scratch(tag: &str) -> PathBuf {
+    let mut path = std::env::temp_dir();
+    path.push(format!("yomi-apply-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+fn drain(engine: &mut QueryEngine) -> Vec<yomi_query::QueryNote> {
+    struct Rows;
+    impl yomi_query::QueryRows for Rows {
+        fn entity_bytes(
+            &self,
+            _key: EntityKey,
+        ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
+            Ok(None)
+        }
+    }
+    let ws = yomi_core::WorkingSet::new();
+    let mut notes = Vec::new();
+    engine.drain_notes(&ws, &Rows, &mut notes).expect("drain");
+    notes
+}
+
+fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
+    match op {
+        DbOp::Put { key, parent, bytes } => EntityWriteOp::Put {
+            kind: key.kind.0,
+            local: key.local_raw,
+            parent: match parent {
+                ParentWrite::Keep => EntityParentWrite::Keep,
+                ParentWrite::Set(parent) => EntityParentWrite::Set {
+                    kind: parent.kind.0,
+                    local: parent.local_raw,
+                },
+                ParentWrite::Clear => EntityParentWrite::Clear,
+            },
+            bytes,
+        },
+        DbOp::Delete { key } => EntityWriteOp::Delete {
+            kind: key.kind.0,
+            local: key.local_raw,
+        },
+    }
+}
+
+fn apply_and_note(
+    tx: &mut dyn yomi_storage::StorageTx,
+    engine: &mut QueryEngine,
+    ops: &[DbOp],
+) -> Result<(), yomi_storage::StorageError> {
+    let storage: Vec<_> = ops.iter().map(to_storage).collect();
+    let mut noted = Vec::new();
+    apply_entity_ops(tx, &storage, |op, stored| {
+        let (entity, write) = match *op {
+            EntityWriteOp::Put {
+                kind,
+                local,
+                parent,
+                ..
+            } => (
+                key(EntityKind(kind), local),
+                match parent {
+                    EntityParentWrite::Keep => ParentWrite::Keep,
+                    EntityParentWrite::Set { kind, local } => {
+                        ParentWrite::Set(key(EntityKind(kind), local))
+                    }
+                    EntityParentWrite::Clear => ParentWrite::Clear,
+                },
+            ),
+            EntityWriteOp::Delete { kind, local } => {
+                (key(EntityKind(kind), local), ParentWrite::Keep)
+            }
+        };
+        noted.push(AppliedOp {
+            key: entity,
+            write,
+            previous: stored
+                .previous
+                .map(|(kind, local)| key(EntityKind(kind), local)),
+        });
+    })?;
+    engine.note_applied(&noted);
+    Ok(())
+}
+
+fn open(tag: &str) -> NativeStore {
+    let path = scratch(tag);
+    let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
+    store
+        .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
+        .unwrap();
+    store
+}
+
+#[test]
+fn native_keep_clear_and_set_update_parent_lists() {
+    let mut store = open("native");
+    let parent_a = key(EntityKind(9), 1);
+    let parent_b = key(EntityKind(9), 2);
+    let child = key(ITEM, 10);
+    store
+        .write_tx(|tx| {
+            tx.put_entity(
+                child.kind.0,
+                child.local_raw,
+                b"a",
+                EntityParentWrite::Set {
+                    kind: parent_a.kind.0,
+                    local: parent_a.local_raw,
+                },
+            )
+        })
+        .unwrap();
+
+    let mut engine = QueryEngine::new();
+    let list_a = engine
+        .subscribe(QuerySpec::List {
+            kind: ITEM,
+            parent: Some(parent_a),
+        })
+        .unwrap();
+    let list_b = engine
+        .subscribe(QuerySpec::List {
+            kind: ITEM,
+            parent: Some(parent_b),
+        })
+        .unwrap();
+    drain(&mut engine);
+
+    store
+        .write_tx(|tx| {
+            apply_and_note(
+                tx,
+                &mut engine,
+                &[DbOp::Put {
+                    key: child,
+                    parent: ParentWrite::Keep,
+                    bytes: b"keep".to_vec(),
+                }],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.entity_parent(child.kind.0, child.local_raw))
+            .unwrap(),
+        Some((parent_a.kind.0, parent_a.local_raw))
+    );
+    let notes = drain(&mut engine);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, list_a);
+
+    store
+        .write_tx(|tx| {
+            apply_and_note(
+                tx,
+                &mut engine,
+                &[DbOp::Put {
+                    key: child,
+                    parent: ParentWrite::Set(parent_b),
+                    bytes: b"set".to_vec(),
+                }],
+            )
+        })
+        .unwrap();
+    let notes = drain(&mut engine);
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().any(|note| note.id == list_a));
+    assert!(notes.iter().any(|note| note.id == list_b));
+
+    store
+        .write_tx(|tx| {
+            apply_and_note(
+                tx,
+                &mut engine,
+                &[DbOp::Put {
+                    key: child,
+                    parent: ParentWrite::Clear,
+                    bytes: b"clear".to_vec(),
+                }],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.entity_parent(child.kind.0, child.local_raw))
+            .unwrap(),
+        None
+    );
+    let notes = drain(&mut engine);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, list_b);
+}

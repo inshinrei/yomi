@@ -49,7 +49,12 @@ impl MemTxStore {
         }
         let mut pending = committed.clone();
         if pending
-            .put_entity(target().kind.0, target().local_raw, b"optimistic")
+            .put_entity(
+                target().kind.0,
+                target().local_raw,
+                b"optimistic",
+                yomi_storage::EntityParentWrite::Keep,
+            )
             .is_err()
         {
             return committed;
@@ -151,7 +156,13 @@ impl yomi_storage::IdWrite for MemTxStore {
 }
 
 impl StorageTx for MemTxStore {
-    fn put_entity(&mut self, kind: u16, local: u64, bytes: &[u8]) -> Result<(), StorageError> {
+    fn put_entity(
+        &mut self,
+        kind: u16,
+        local: u64,
+        bytes: &[u8],
+        _parent: yomi_storage::EntityParentWrite,
+    ) -> Result<(), StorageError> {
         if kind != target().kind.0 || local != target().local_raw {
             return Err(StorageError::Constraint);
         }
@@ -164,6 +175,22 @@ impl StorageTx for MemTxStore {
             return Ok(None);
         }
         Ok(self.entity.clone())
+    }
+
+    fn entity_parent(
+        &mut self,
+        _kind: u16,
+        _local: u64,
+    ) -> Result<Option<(u16, u64)>, StorageError> {
+        Ok(None)
+    }
+
+    fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError> {
+        if kind != target().kind.0 || local != target().local_raw {
+            return Err(StorageError::Constraint);
+        }
+        self.entity = None;
+        Ok(())
     }
 
     fn insert_outbox(&mut self, row: &OutboxInsert<'_>) -> Result<u64, StorageError> {

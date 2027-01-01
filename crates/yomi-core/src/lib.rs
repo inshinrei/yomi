@@ -18,7 +18,7 @@ mod working_set;
 
 pub use bytes::{CommandBytes, NetOutcomeBytes};
 pub use ctx::StepCtx;
-pub use effect::{BlobEffect, DbOp, Effect, NetEffect, ReadSpec};
+pub use effect::{BlobEffect, DbOp, Effect, NetEffect, ParentWrite, ReadSpec};
 pub use engine::{
     CoreEngine, DEFAULT_LANE_CAPS, DEFAULT_LANE_WEIGHTS, DEFAULT_MAX_EFFECTS_PER_STEP,
     DEFAULT_MAX_QUEUED_BYTES, DEFAULT_MAX_WORK_ITEM_BYTES,
@@ -57,7 +57,7 @@ const _: () = {
     assert!(size_of::<LifecycleState>() == 16 && align_of::<LifecycleState>() == 8);
     assert!(size_of::<CommandBytes>() == 24 && align_of::<CommandBytes>() == 8);
     assert!(size_of::<NetOutcomeBytes>() == 24 && align_of::<NetOutcomeBytes>() == 8);
-    assert!(size_of::<DbOp>() == 40 && align_of::<DbOp>() == 8);
+    assert!(size_of::<DbOp>() == 64 && align_of::<DbOp>() == 8);
     assert!(size_of::<ReadSpec>() == 24 && align_of::<ReadSpec>() == 8);
     assert!(size_of::<NetEffect>() == 32 && align_of::<NetEffect>() == 8);
     assert!(size_of::<PendingWork>() == 32 && align_of::<PendingWork>() == 8);
@@ -81,7 +81,7 @@ const _: () = {
     assert!(size_of::<LifecycleState>() == 16 && align_of::<LifecycleState>() == 8);
     assert!(size_of::<CommandBytes>() == 12 && align_of::<CommandBytes>() == 4);
     assert!(size_of::<NetOutcomeBytes>() == 12 && align_of::<NetOutcomeBytes>() == 4);
-    assert!(size_of::<DbOp>() == 32 && align_of::<DbOp>() == 8);
+    assert!(size_of::<DbOp>() == 56 && align_of::<DbOp>() == 8);
     assert!(size_of::<ReadSpec>() == 24 && align_of::<ReadSpec>() == 8);
     assert!(size_of::<NetEffect>() == 24 && align_of::<NetEffect>() == 8);
     assert!(size_of::<PendingWork>() == 16 && align_of::<PendingWork>() == 4);

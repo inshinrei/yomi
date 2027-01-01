@@ -44,7 +44,7 @@ fn mixed_events_replay_three_times() {
     }
 }
 
-const SEED_11_HASH: u64 = 12_203_082_350_640_724_246;
+const SEED_11_HASH: u64 = 2_431_529_710_639_029_102;
 
 #[test]
 fn different_seeds_diverge() {

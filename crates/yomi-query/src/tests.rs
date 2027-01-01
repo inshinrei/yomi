@@ -56,6 +56,7 @@ fn key(kind: EntityKind, id: u64) -> EntityKey {
 fn put_op(key: EntityKey, bytes: &[u8]) -> DbOp {
     DbOp::Put {
         key,
+        parent: yomi_core::ParentWrite::Keep,
         bytes: bytes.to_vec(),
     }
 }
@@ -100,7 +101,10 @@ fn subscribe_mutate_unsubscribe_frees_slots_for_list_and_key() {
     put_ws(&mut ws, list_row, b"row");
 
     let list = engine
-        .subscribe(QuerySpec::List { kind: LIST })
+        .subscribe(QuerySpec::List {
+            kind: LIST,
+            parent: None,
+        })
         .expect("list");
     let keyed = engine
         .subscribe(QuerySpec::Key { key: watched })
@@ -180,12 +184,21 @@ fn late_list_subscriber_is_reported_on_the_first_drain() {
     let ws = WorkingSet::new();
     let rows = MemRows::new();
     let id = engine
-        .subscribe(QuerySpec::List { kind: LIST })
+        .subscribe(QuerySpec::List {
+            kind: LIST,
+            parent: None,
+        })
         .expect("list");
     let notes = drain(&mut engine, &ws, &rows);
     let note = only(&notes);
     assert_eq!(note.id, id);
-    assert_eq!(note.spec, QuerySpec::List { kind: LIST });
+    assert_eq!(
+        note.spec,
+        QuerySpec::List {
+            kind: LIST,
+            parent: None
+        }
+    );
     assert!(note.bytes.is_none());
 }
 
@@ -235,7 +248,10 @@ fn list_queries_notify_by_kind() {
     let msg = key(LIST, 1);
     let other = key(OTHER, 1);
     let list = engine
-        .subscribe(QuerySpec::List { kind: LIST })
+        .subscribe(QuerySpec::List {
+            kind: LIST,
+            parent: None,
+        })
         .expect("list");
     drain(&mut engine, &ws, &rows);
 
@@ -405,6 +421,7 @@ impl DomainReducer for Writer {
             tx_id: 1,
             ops: vec![DbOp::Put {
                 key: watched,
+                parent: yomi_core::ParentWrite::Keep,
                 bytes: cmd.to_vec(),
             }],
         })?;
@@ -430,7 +447,10 @@ fn core_step_db_write_batch_notifies_then_drain_reads_working_set() {
         .subscribe(QuerySpec::Key { key: watched })
         .expect("key");
     let list = engine
-        .subscribe(QuerySpec::List { kind: ITEM })
+        .subscribe(QuerySpec::List {
+            kind: ITEM,
+            parent: None,
+        })
         .expect("list");
     drain(&mut engine, core.working_set(), &rows);
 

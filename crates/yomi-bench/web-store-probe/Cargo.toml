@@ -18,7 +18,9 @@ path = "src/lib.rs"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.108"
 wasm-bindgen = "=0.2.131"
+yomi-core = { path = "../../yomi-core" }
 yomi-id = { path = "../../yomi-id", features = ["test-harness"] }
 yomi-outbox = { path = "../../yomi-outbox" }
+yomi-query = { path = "../../yomi-query" }
 yomi-storage = { path = "../../yomi-storage" }
 yomi-web = { path = "../../yomi-web" }

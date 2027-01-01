@@ -19,6 +19,7 @@ yomi-id = { path = "../yomi-id", features = ["test-harness"] }
 yomi-core = { path = "../yomi-core" }
 yomi-net = { path = "../yomi-net" }
 yomi-outbox = { path = "../yomi-outbox" }
+yomi-query = { path = "../yomi-query" }
 yomi-storage = { path = "../yomi-storage" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

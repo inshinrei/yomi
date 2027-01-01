@@ -89,3 +89,6 @@ mod upload_http_more;
 
 #[cfg(test)]
 mod upload_sqlite;
+
+#[cfg(test)]
+mod apply_sqlite;

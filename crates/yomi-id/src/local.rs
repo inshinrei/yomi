@@ -1,6 +1,6 @@
 use core::marker::PhantomData;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntityKind(pub u16);
 
 #[repr(transparent)]
@@ -78,7 +78,7 @@ impl<T> LocalId<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntityKey {
     pub kind: EntityKind,
     pub local_raw: u64,
