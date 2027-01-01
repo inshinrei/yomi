@@ -40,6 +40,5 @@ fn run_inline() -> Result<(), i32> {
             );
         }
     }
-    yomi_bench::query_ivm_patch::run_patch_cap()?;
     Ok(())
 }

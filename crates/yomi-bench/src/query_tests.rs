@@ -195,9 +195,7 @@ fn note_applied_and_note_ops_allocate_nothing() {
     let applied = [yomi_query::AppliedOp {
         key: key(1, 7),
         write: yomi_core::ParentWrite::Keep,
-        rank: yomi_core::RankWrite::Keep,
         previous: None,
-        delete: false,
     }];
     {
         let _guard = NoAllocGuard::new();

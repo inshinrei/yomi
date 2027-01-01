@@ -57,24 +57,10 @@ fn apply(
                         local_raw: local,
                     },
                 };
-                let (rank, delete) = match *applied {
-                    EntityWriteOp::Put { rank, .. } => (
-                        match rank {
-                            yomi_storage::EntityRankWrite::Keep => yomi_core::RankWrite::Keep,
-                            yomi_storage::EntityRankWrite::Set(rank) => {
-                                yomi_core::RankWrite::Set(rank)
-                            }
-                        },
-                        false,
-                    ),
-                    EntityWriteOp::Delete { .. } => (yomi_core::RankWrite::Keep, true),
-                };
                 engine.note_applied(&[AppliedOp {
                     key,
                     write,
-                    rank,
                     previous: stored.previous.map(|(kind, local)| key_of(kind, local)),
-                    delete,
                 }]);
             })
         })

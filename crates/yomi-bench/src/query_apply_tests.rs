@@ -117,12 +117,11 @@ fn apply_and_note(
     let storage: Vec<_> = ops.iter().map(to_storage).collect();
     let mut noted = Vec::new();
     apply_entity_ops(tx, &storage, |op, stored| {
-        let (entity, write, rank, delete) = match *op {
+        let (entity, write) = match *op {
             EntityWriteOp::Put {
                 kind,
                 local,
                 parent,
-                rank,
                 ..
             } => (
                 key(EntityKind(kind), local),
@@ -133,27 +132,17 @@ fn apply_and_note(
                     }
                     EntityParentWrite::Clear => ParentWrite::Clear,
                 },
-                match rank {
-                    yomi_storage::EntityRankWrite::Keep => RankWrite::Keep,
-                    yomi_storage::EntityRankWrite::Set(rank) => RankWrite::Set(rank),
-                },
-                false,
             ),
-            EntityWriteOp::Delete { kind, local } => (
-                key(EntityKind(kind), local),
-                ParentWrite::Keep,
-                RankWrite::Keep,
-                true,
-            ),
+            EntityWriteOp::Delete { kind, local } => {
+                (key(EntityKind(kind), local), ParentWrite::Keep)
+            }
         };
         noted.push(AppliedOp {
             key: entity,
             write,
-            rank,
             previous: stored
                 .previous
                 .map(|(kind, local)| key(EntityKind(kind), local)),
-            delete,
         });
     })?;
     engine.note_applied(&noted);

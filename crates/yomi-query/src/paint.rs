@@ -35,7 +35,6 @@ pub(crate) struct LiveRow {
 #[derive(Default)]
 pub(crate) struct DrainScratch {
     pub(crate) live: Vec<LiveRow>,
-    pub(crate) payload: Vec<u8>,
     live_by_local: Vec<(u64, usize)>,
     survivors_prev: Vec<u64>,
     survivors_new: Vec<u64>,
@@ -67,20 +66,6 @@ impl Painted {
             .binary_search_by_key(&local, |(held, _)| *held)
             .ok()
             .map(|slot| self.by_local[slot].1)
-    }
-
-    pub(crate) fn contains(&self, local: u64) -> bool {
-        self.index_of(local).is_some()
-    }
-
-    pub(crate) fn stamp(&self, local: u64) -> Option<u64> {
-        self.index_of(local).map(|index| self.stamps[index])
-    }
-
-    pub(crate) fn set_stamp(&mut self, local: u64, stamp: u64) {
-        if let Some(index) = self.index_of(local) {
-            self.stamps[index] = stamp;
-        }
     }
 }
 

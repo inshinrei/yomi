@@ -1,5 +1,5 @@
 use slotmap::{DefaultKey, SlotMap};
-use yomi_core::{DbOp, ParentWrite, RankWrite};
+use yomi_core::{DbOp, ParentWrite};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::DirtyBitset;
 use yomi_storage::StorageError;
@@ -7,9 +7,6 @@ use yomi_storage::StorageError;
 use crate::delta::Delta;
 use crate::interest::{BitPool, InterestTable};
 use crate::paint::{DrainScratch, LiveRow, MEMBERSHIP_CAP, Painted, diff_delta, load_live};
-use crate::patch::{
-    PATCH_STAMP_CAP, PATCH_WRITE_CAP, PatchArgs, PatchDrain, PendingWrite, patch_list,
-};
 use crate::rows::QueryRows;
 use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent_write};
 use crate::{QueryError, QueryId};
@@ -38,11 +35,6 @@ pub struct QueryEngine {
     painted: Vec<Painted>,
     scratch: DrainScratch,
     pending: Vec<(usize, QueryId, Vec<LiveRow>)>,
-    writes: Vec<PendingWrite>,
-    write_overflow: bool,
-    stamp_scratch: Vec<(u64, u64)>,
-    patch_stamps: Vec<(usize, u64, u64)>,
-    patch_bits: Vec<usize>,
 }
 
 impl Default for QueryEngine {
@@ -67,11 +59,6 @@ impl QueryEngine {
             painted: vec![Painted::default(); MAX_QUERIES],
             scratch: DrainScratch::default(),
             pending: Vec::with_capacity(MAX_QUERIES),
-            writes: Vec::with_capacity(PATCH_WRITE_CAP),
-            write_overflow: false,
-            stamp_scratch: Vec::with_capacity(PATCH_WRITE_CAP),
-            patch_stamps: Vec::with_capacity(PATCH_STAMP_CAP),
-            patch_bits: Vec::with_capacity(MAX_QUERIES),
         }
     }
 
@@ -122,7 +109,6 @@ impl QueryEngine {
     /// A key alone does not name a parent, so every parent-scoped list of that
     /// kind is marked. Kind-wide lists and keyed watches stay exact.
     pub fn mark_dirty(&mut self, keys: &[EntityKey]) {
-        self.write_overflow = true;
         for key in keys {
             self.mark_write(*key, ParentWrite::Keep, None, false);
         }
@@ -135,17 +121,6 @@ impl QueryEngine {
     pub fn note_ops(&mut self, ops: &[DbOp]) {
         for op in ops {
             self.mark_write(op_key(op), op_parent_write(op), None, false);
-            self.record_write(PendingWrite {
-                key: op_key(op),
-                patch: matches!(
-                    op,
-                    DbOp::Put {
-                        parent: ParentWrite::Keep,
-                        rank: RankWrite::Keep,
-                        ..
-                    }
-                ),
-            });
         }
     }
 
@@ -153,25 +128,7 @@ impl QueryEngine {
     pub fn note_applied(&mut self, ops: &[crate::AppliedOp]) {
         for op in ops {
             self.mark_write(op.key, op.write, op.previous, true);
-            self.record_write(PendingWrite {
-                key: op.key,
-                patch: op.patch(),
-            });
         }
-    }
-
-    fn record_write(&mut self, write: PendingWrite) {
-        if self.writes.len() == PATCH_WRITE_CAP {
-            self.write_overflow = true;
-            return;
-        }
-        self.writes.push(write);
-    }
-
-    fn patch_batch(&self) -> bool {
-        !self.write_overflow
-            && !self.writes.is_empty()
-            && self.writes.iter().all(|write| write.patch)
     }
 
     /// Drain pending queries into `out`, which is cleared first.
@@ -194,16 +151,17 @@ impl QueryEngine {
     /// `read_tx`. The rest come from rusqlite and SQLite prepared-statement
     /// reuse. That count stays constant for 1 or 8 rows and for 4-byte or
     /// 4096-byte payloads.
+    ///
+    /// B5 (`docs/b5-query-ivm.md`) found no IVM vs full re-query crossover at
+    /// 40, 200, or 5,000 rows with 10 active queries. Drain re-reads only dirty
+    /// queries from committed storage at every size.
     pub fn drain_deltas<R: QueryRows + ?Sized>(
         &mut self,
         rows: &R,
         out: &mut Vec<Delta>,
     ) -> Result<(), StorageError> {
         out.clear();
-        let patch = self.patch_batch();
         let mut used = 0;
-        self.patch_stamps.clear();
-        self.patch_bits.clear();
         for bit in self.dirty.iter_ones() {
             debug_assert!(self.owners[bit].is_some(), "dirty bit without a live owner");
             let Some(key) = self.owners[bit] else {
@@ -213,51 +171,6 @@ impl QueryEngine {
             let Some(slot) = self.slots.get(key) else {
                 continue;
             };
-            if patch {
-                let version = self.versions[bit].saturating_add(1);
-                match slot.spec {
-                    QuerySpec::List { .. } => {
-                        match patch_list(PatchArgs {
-                            query_id: slot.id,
-                            version,
-                            spec: slot.spec,
-                            painted: &self.painted[bit],
-                            writes: &self.writes,
-                            rows,
-                            bytes: &mut self.scratch.payload,
-                            stamps: &mut self.stamp_scratch,
-                        }) {
-                            Ok(PatchDrain::Scan) => {}
-                            Ok(PatchDrain::Idle) => {
-                                continue;
-                            }
-                            Ok(PatchDrain::Delta(delta)) => {
-                                if self
-                                    .patch_stamps
-                                    .len()
-                                    .saturating_add(self.stamp_scratch.len())
-                                    > self.patch_stamps.capacity()
-                                {
-                                    // Stamps do not fit. Scan this query so
-                                    // painted revs cannot go stale.
-                                } else {
-                                    for (local, rev) in self.stamp_scratch.iter().copied() {
-                                        self.patch_stamps.push((bit, local, rev));
-                                    }
-                                    self.patch_bits.push(bit);
-                                    out.push(delta);
-                                    continue;
-                                }
-                            }
-                            Err(err) => {
-                                out.clear();
-                                return Err(err);
-                            }
-                        }
-                    }
-                    QuerySpec::Key { .. } => {}
-                }
-            }
             if used == self.pending.len() {
                 debug_assert!(self.pending.len() < MAX_QUERIES);
                 self.pending
@@ -293,17 +206,7 @@ impl QueryEngine {
             }
             self.painted[*bit].commit(live);
         }
-        for bit in self.patch_bits.iter().copied() {
-            self.versions[bit] = self.versions[bit].saturating_add(1);
-        }
-        for (bit, local, rev) in self.patch_stamps.iter().copied() {
-            self.painted[bit].set_stamp(local, rev);
-        }
-        self.patch_stamps.clear();
-        self.patch_bits.clear();
         self.dirty.clear_all();
-        self.writes.clear();
-        self.write_overflow = false;
         Ok(())
     }
 

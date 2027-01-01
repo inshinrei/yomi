@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::path::Path;
 
 use yomi_apple::NativeStore;
-use yomi_core::{ParentWrite, RankWrite};
+use yomi_core::ParentWrite;
 use yomi_id::{EntityKey, EntityKind};
 use yomi_query::{AppliedOp, Delta, QueryEngine, QueryRows, QuerySpec};
 use yomi_storage::{
@@ -207,9 +207,7 @@ fn arm_a(engine: &mut QueryEngine) {
     engine.note_applied(&[AppliedOp {
         key: key(ITEM, 1),
         write: ParentWrite::Keep,
-        rank: RankWrite::Keep,
         previous: Some(parent(1)),
-        delete: false,
     }]);
 }
 

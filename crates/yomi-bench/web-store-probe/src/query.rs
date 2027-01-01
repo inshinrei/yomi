@@ -1,4 +1,4 @@
-use yomi_core::{ParentWrite, RankWrite};
+use yomi_core::ParentWrite;
 use yomi_id::{EntityKey, EntityKind};
 use yomi_query::{AppliedOp, QueryEngine, QuerySpec};
 use yomi_storage::{EntityParentWrite, EntityRankWrite, StoragePort};
@@ -44,7 +44,7 @@ pub(crate) async fn query_line() -> Result<String, String> {
             note(&mut engine);
             drain(&store, &mut engine, &mut deltas)?;
             acc += now_ms() - start;
-            let _ = deltas.len();
+            std::hint::black_box(&deltas);
         }
         samples.push(acc / BATCH as f64);
     }
@@ -57,11 +57,11 @@ pub(crate) async fn query_line() -> Result<String, String> {
     };
     if p99 > P99_LIMIT_MS {
         return Err(format!(
-            "fail query p99_query_ms {p99:.3} p50_query_ms {p50:.3} over {P99_LIMIT_MS:.2}"
+            "fail query p99_batch_avg_query_ms {p99:.3} p50_batch_avg_query_ms {p50:.3} over {P99_LIMIT_MS:.2}"
         ));
     }
     Ok(format!(
-        "ok query p99_query_ms {p99:.3} p50_query_ms {p50:.3} n {} batch {BATCH} timer_ms 0.1",
+        "ok query p99_batch_avg_query_ms {p99:.3} p50_batch_avg_query_ms {p50:.3} n {} batch {BATCH} timer_ms 0.1",
         samples.len()
     ))
 }
@@ -167,9 +167,7 @@ fn note(engine: &mut QueryEngine) {
     engine.note_applied(&[AppliedOp {
         key: key(ITEM, 1),
         write: ParentWrite::Keep,
-        rank: RankWrite::Keep,
         previous: Some(parent(1)),
-        delete: false,
     }]);
 }
 

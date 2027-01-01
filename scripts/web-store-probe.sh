@@ -289,7 +289,7 @@ need = (
     "row 111 Persistent",
     "ok blob",
     "ok query",
-    "p99_query_ms",
+    "p99_batch_avg_query_ms",
     "isolated false",
 )
 try:
@@ -320,10 +320,10 @@ found = re.search(r"p99_ms ([0-9]+(?:\.[0-9]+)?)", text)
 if found is None or float(found.group(1)) > 12:
     shown = found.group(1) if found else "missing"
     raise SystemExit(f"probe failed: p99_ms {shown} over 12")
-query = re.search(r"p99_query_ms ([0-9]+(?:\.[0-9]+)?)", text)
+query = re.search(r"p99_batch_avg_query_ms ([0-9]+(?:\.[0-9]+)?)", text)
 if query is None or float(query.group(1)) > 0.80:
     shown = query.group(1) if query else "missing"
-    raise SystemExit(f"probe failed: p99_query_ms {shown} over 0.80")
+    raise SystemExit(f"probe failed: p99_batch_avg_query_ms {shown} over 0.80")
 bad, missing = failed(restart, restart_need)
 if bad:
     raise SystemExit("restart failed: " + ", ".join(missing))
