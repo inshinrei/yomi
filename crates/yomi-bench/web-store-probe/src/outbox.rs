@@ -25,7 +25,12 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
         .map_err(|_| "fail outbox payload".to_string())?;
     let seq = store
         .write_tx(|tx| {
-            tx.put_entity(1, 9, b"optimistic", Some((1, 8)))?;
+            tx.put_entity(
+                1,
+                9,
+                b"optimistic",
+                yomi_storage::EntityParentWrite::Set { kind: 1, local: 8 },
+            )?;
             yomi_outbox::OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, 11)
         })
         .map_err(|err| format!("fail outbox write {err:?}"))?;
@@ -38,6 +43,41 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
     if parent != Some((1, 8)) {
         return Err("fail outbox parent".to_string());
     }
+    store
+        .write_tx(|tx| tx.put_entity(1, 9, b"kept", yomi_storage::EntityParentWrite::Keep))
+        .map_err(|err| format!("fail keep parent {err:?}"))?;
+    let kept = store
+        .read_tx(|rx| rx.entity_parent(1, 9))
+        .map_err(|err| format!("fail keep read {err:?}"))?;
+    if kept != Some((1, 8)) {
+        return Err("fail keep parent".to_string());
+    }
+    store
+        .write_tx(|tx| {
+            tx.put_entity(
+                1,
+                9,
+                b"moved",
+                yomi_storage::EntityParentWrite::Set { kind: 1, local: 7 },
+            )
+        })
+        .map_err(|err| format!("fail set parent {err:?}"))?;
+    let moved = store
+        .read_tx(|rx| rx.entity_parent(1, 9))
+        .map_err(|err| format!("fail set read {err:?}"))?;
+    if moved != Some((1, 7)) {
+        return Err("fail set parent".to_string());
+    }
+    store
+        .write_tx(|tx| tx.put_entity(1, 9, b"cleared", yomi_storage::EntityParentWrite::Clear))
+        .map_err(|err| format!("fail clear parent {err:?}"))?;
+    let cleared = store
+        .read_tx(|rx| rx.entity_parent(1, 9))
+        .map_err(|err| format!("fail clear read {err:?}"))?;
+    if cleared.is_some() {
+        return Err("fail clear parent".to_string());
+    }
+    web_parent_lists(&mut store)?;
     let row = store
         .read_tx(|rx| rx.outbox_row(seq))
         .map_err(|err| format!("fail outbox row {err:?}"))?;
@@ -177,4 +217,164 @@ pub(crate) async fn outbox_line() -> Result<(), String> {
     }
     let _ = store.quiesce(5_000);
     Ok(())
+}
+
+fn web_parent_lists(store: &mut yomi_web::WebStore) -> Result<(), String> {
+    use yomi_core::{DbOp, ParentWrite};
+    use yomi_id::{EntityKey, EntityKind};
+    use yomi_query::{QueryEngine, QuerySpec};
+    use yomi_storage::EntityParentWrite;
+
+    let child = EntityKey {
+        kind: EntityKind(1),
+        local_raw: 9,
+    };
+    let parent_a = EntityKey {
+        kind: EntityKind(1),
+        local_raw: 8,
+    };
+    let parent_b = EntityKey {
+        kind: EntityKind(1),
+        local_raw: 7,
+    };
+    store
+        .write_tx(|tx| tx.put_entity(1, 9, b"seed", EntityParentWrite::Set { kind: 1, local: 8 }))
+        .map_err(|err| format!("fail web parent seed {err:?}"))?;
+
+    let mut engine = QueryEngine::new();
+    let list_a = engine
+        .subscribe(QuerySpec::List {
+            kind: EntityKind(1),
+            parent: Some(parent_a),
+        })
+        .map_err(|_| "fail web parent subscribe a".to_string())?;
+    let list_b = engine
+        .subscribe(QuerySpec::List {
+            kind: EntityKind(1),
+            parent: Some(parent_b),
+        })
+        .map_err(|_| "fail web parent subscribe b".to_string())?;
+    drain_web(&mut engine)?;
+
+    apply_web(
+        store,
+        &mut engine,
+        &DbOp::Put {
+            key: child,
+            parent: ParentWrite::Keep,
+            bytes: b"keep".to_vec(),
+        },
+    )?;
+    let notes = drain_web(&mut engine)?;
+    if notes.len() != 1 || notes[0] != list_a {
+        return Err("fail web keep dirty".to_string());
+    }
+
+    apply_web(
+        store,
+        &mut engine,
+        &DbOp::Put {
+            key: child,
+            parent: ParentWrite::Set(parent_b),
+            bytes: b"set".to_vec(),
+        },
+    )?;
+    let notes = drain_web(&mut engine)?;
+    if notes.len() != 2 || !notes.contains(&list_a) || !notes.contains(&list_b) {
+        return Err("fail web set dirty".to_string());
+    }
+
+    apply_web(
+        store,
+        &mut engine,
+        &DbOp::Put {
+            key: child,
+            parent: ParentWrite::Clear,
+            bytes: b"clear".to_vec(),
+        },
+    )?;
+    let notes = drain_web(&mut engine)?;
+    if notes.len() != 1 || notes[0] != list_b {
+        return Err("fail web clear dirty".to_string());
+    }
+    Ok(())
+}
+
+fn apply_web(
+    store: &mut yomi_web::WebStore,
+    engine: &mut yomi_query::QueryEngine,
+    op: &yomi_core::DbOp,
+) -> Result<(), String> {
+    use yomi_core::{DbOp, ParentWrite};
+    use yomi_id::{EntityKey, EntityKind};
+    use yomi_query::AppliedOp;
+    use yomi_storage::{EntityParentWrite, EntityWriteOp, apply_entity_ops};
+
+    store
+        .write_tx(|tx| {
+            let storage = [match op {
+                DbOp::Put { key, parent, bytes } => EntityWriteOp::Put {
+                    kind: key.kind.0,
+                    local: key.local_raw,
+                    parent: match parent {
+                        ParentWrite::Keep => EntityParentWrite::Keep,
+                        ParentWrite::Set(parent) => EntityParentWrite::Set {
+                            kind: parent.kind.0,
+                            local: parent.local_raw,
+                        },
+                        ParentWrite::Clear => EntityParentWrite::Clear,
+                    },
+                    bytes,
+                },
+                DbOp::Delete { key } => EntityWriteOp::Delete {
+                    kind: key.kind.0,
+                    local: key.local_raw,
+                },
+            }];
+            let mut noted = None;
+            apply_entity_ops(tx, &storage, |applied, stored| {
+                let key = match *applied {
+                    EntityWriteOp::Put { kind, local, .. }
+                    | EntityWriteOp::Delete { kind, local } => EntityKey {
+                        kind: EntityKind(kind),
+                        local_raw: local,
+                    },
+                };
+                let write = match op {
+                    DbOp::Put { parent, .. } => *parent,
+                    DbOp::Delete { .. } => ParentWrite::Keep,
+                };
+                noted = Some(AppliedOp {
+                    key,
+                    write,
+                    previous: stored.previous.map(|(kind, local)| EntityKey {
+                        kind: EntityKind(kind),
+                        local_raw: local,
+                    }),
+                });
+            })?;
+            if let Some(note) = noted {
+                engine.note_applied(&[note]);
+            }
+            Ok(())
+        })
+        .map_err(|err| format!("fail web parent apply {err:?}"))
+}
+
+fn drain_web(engine: &mut yomi_query::QueryEngine) -> Result<Vec<yomi_query::QueryId>, String> {
+    struct Rows;
+    impl yomi_query::QueryRows for Rows {
+        fn entity_bytes(
+            &self,
+            _key: yomi_id::EntityKey,
+        ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
+            Ok(None)
+        }
+    }
+    let ws = yomi_core::WorkingSet::new();
+    let mut notes = Vec::new();
+    engine
+        .drain_notes(&ws, &Rows, &mut notes)
+        .map_err(|err| format!("fail web parent drain {err:?}"))?;
+    Ok(notes.into_iter().map(|note| note.id).collect())
 }

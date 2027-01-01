@@ -38,7 +38,14 @@ fn sqlite_v8_upgrades_to_entity_parent() {
     );
     assert_eq!(store.read_tx(|rx| rx.entity_parent(1, 7)).unwrap(), None);
     store
-        .write_tx(|tx| tx.put_entity(1, 7, b"new", Some((9, 3))))
+        .write_tx(|tx| {
+            tx.put_entity(
+                1,
+                7,
+                b"new",
+                yomi_storage::EntityParentWrite::Set { kind: 9, local: 3 },
+            )
+        })
         .unwrap();
     assert_eq!(
         store.read_tx(|rx| rx.entity_parent(1, 7)).unwrap(),

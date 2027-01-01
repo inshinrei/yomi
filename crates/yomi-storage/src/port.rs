@@ -58,7 +58,7 @@ pub trait StorageTx: IdWrite {
         kind: u16,
         local: u64,
         bytes: &[u8],
-        parent: Option<(u16, u64)>,
+        parent: crate::EntityParentWrite,
     ) -> Result<(), StorageError>;
     fn delete_entity(&mut self, kind: u16, local: u64) -> Result<(), StorageError>;
     fn entity_bytes(&mut self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;

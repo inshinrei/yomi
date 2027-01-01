@@ -3,6 +3,7 @@
 
 extern crate alloc;
 
+mod apply;
 mod blob;
 mod edge;
 mod error;
@@ -17,6 +18,7 @@ mod schema_poll;
 mod schema_upload;
 mod upload;
 
+pub use apply::{EntityParentWrite, EntityWriteOp, StoredParent, apply_entity_ops};
 pub use blob::{
     BlobHostHook, BlobId, BlobIndex, BlobMeta, BlobPort, EvictionClass, blob_id_from_sql,
     blob_meta_from_sql, evict_blobs, recover_pending, remove_blob,

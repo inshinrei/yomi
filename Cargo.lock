@@ -554,8 +554,10 @@ version = "0.0.0"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+ "yomi-core",
  "yomi-id",
  "yomi-outbox",
+ "yomi-query",
  "yomi-storage",
  "yomi-web",
 ]
@@ -684,6 +686,7 @@ dependencies = [
  "yomi-net",
  "yomi-outbox",
  "yomi-prim",
+ "yomi-query",
  "yomi-storage",
 ]
 

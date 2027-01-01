@@ -55,10 +55,7 @@ fn unrelated_kind_marks_zero_bits_and_emits_zero_notes() {
     drain(&mut engine, &ws, &rows);
 
     engine.mark_dirty(&[key(OTHER, 1), key(OTHER, 9)]);
-    engine.note_ops(&[DbOp::Delete {
-        key: key(OTHER, 2),
-        parent: None,
-    }]);
+    engine.note_ops(&[DbOp::Delete { key: key(OTHER, 2) }]);
     assert!(drain(&mut engine, &ws, &rows).is_empty());
 }
 
@@ -91,13 +88,13 @@ fn burst_of_500_events_emits_one_note_per_affected_query() {
         if i % 2 == 0 {
             ops.push(DbOp::Put {
                 key: key(LIST, i as u64),
-                parent: None,
+                parent: yomi_core::ParentWrite::Keep,
                 bytes: b"row".to_vec(),
             });
         } else {
             ops.push(DbOp::Put {
                 key: watched,
-                parent: None,
+                parent: yomi_core::ParentWrite::Keep,
                 bytes: b"v".to_vec(),
             });
         }

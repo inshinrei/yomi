@@ -11,7 +11,7 @@ impl StorageTx for Writer<'_> {
         kind: u16,
         local: u64,
         bytes: &[u8],
-        parent: Option<(u16, u64)>,
+        parent: yomi_storage::EntityParentWrite,
     ) -> Result<(), StorageError> {
         IdWrite::note_local(self, local)?;
         self.domain()?.put_entity(kind, local, bytes, parent)

@@ -3,10 +3,12 @@
 use std::path::PathBuf;
 
 use yomi_apple::NativeStore;
-use yomi_core::DbOp;
+use yomi_core::{DbOp, ParentWrite};
 use yomi_id::{EntityKey, EntityKind};
-use yomi_query::{QueryEngine, QuerySpec, apply_and_note};
-use yomi_storage::{ID_MIGRATIONS, SCHEMA_VERSION, StoragePort};
+use yomi_query::{AppliedOp, QueryEngine, QuerySpec};
+use yomi_storage::{
+    EntityParentWrite, EntityWriteOp, ID_MIGRATIONS, SCHEMA_VERSION, StoragePort, apply_entity_ops,
+};
 
 const ITEM: EntityKind = EntityKind(1);
 
@@ -41,13 +43,80 @@ fn drain(engine: &mut QueryEngine) -> Vec<yomi_query::QueryNote> {
     notes
 }
 
-#[test]
-fn native_apply_fills_old_parent_on_move_and_delete() {
-    let path = scratch("move");
+fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {
+    match op {
+        DbOp::Put { key, parent, bytes } => EntityWriteOp::Put {
+            kind: key.kind.0,
+            local: key.local_raw,
+            parent: match parent {
+                ParentWrite::Keep => EntityParentWrite::Keep,
+                ParentWrite::Set(parent) => EntityParentWrite::Set {
+                    kind: parent.kind.0,
+                    local: parent.local_raw,
+                },
+                ParentWrite::Clear => EntityParentWrite::Clear,
+            },
+            bytes,
+        },
+        DbOp::Delete { key } => EntityWriteOp::Delete {
+            kind: key.kind.0,
+            local: key.local_raw,
+        },
+    }
+}
+
+fn apply_and_note(
+    tx: &mut dyn yomi_storage::StorageTx,
+    engine: &mut QueryEngine,
+    ops: &[DbOp],
+) -> Result<(), yomi_storage::StorageError> {
+    let storage: Vec<_> = ops.iter().map(to_storage).collect();
+    let mut noted = Vec::new();
+    apply_entity_ops(tx, &storage, |op, stored| {
+        let (entity, write) = match *op {
+            EntityWriteOp::Put {
+                kind,
+                local,
+                parent,
+                ..
+            } => (
+                key(EntityKind(kind), local),
+                match parent {
+                    EntityParentWrite::Keep => ParentWrite::Keep,
+                    EntityParentWrite::Set { kind, local } => {
+                        ParentWrite::Set(key(EntityKind(kind), local))
+                    }
+                    EntityParentWrite::Clear => ParentWrite::Clear,
+                },
+            ),
+            EntityWriteOp::Delete { kind, local } => {
+                (key(EntityKind(kind), local), ParentWrite::Keep)
+            }
+        };
+        noted.push(AppliedOp {
+            key: entity,
+            write,
+            previous: stored
+                .previous
+                .map(|(kind, local)| key(EntityKind(kind), local)),
+        });
+    })?;
+    engine.note_applied(&noted);
+    Ok(())
+}
+
+fn open(tag: &str) -> NativeStore {
+    let path = scratch(tag);
     let mut store = NativeStore::open(&path, SCHEMA_VERSION).unwrap();
     store
         .run_migrations(SCHEMA_VERSION, &ID_MIGRATIONS)
         .unwrap();
+    store
+}
+
+#[test]
+fn native_keep_clear_and_set_update_parent_lists() {
+    let mut store = open("native");
     let parent_a = key(EntityKind(9), 1);
     let parent_b = key(EntityKind(9), 2);
     let child = key(ITEM, 10);
@@ -57,7 +126,10 @@ fn native_apply_fills_old_parent_on_move_and_delete() {
                 child.kind.0,
                 child.local_raw,
                 b"a",
-                Some((parent_a.kind.0, parent_a.local_raw)),
+                EntityParentWrite::Set {
+                    kind: parent_a.kind.0,
+                    local: parent_a.local_raw,
+                },
             )
         })
         .unwrap();
@@ -84,8 +156,31 @@ fn native_apply_fills_old_parent_on_move_and_delete() {
                 &mut engine,
                 &[DbOp::Put {
                     key: child,
-                    parent: Some(parent_b),
-                    bytes: b"b".to_vec(),
+                    parent: ParentWrite::Keep,
+                    bytes: b"keep".to_vec(),
+                }],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.entity_parent(child.kind.0, child.local_raw))
+            .unwrap(),
+        Some((parent_a.kind.0, parent_a.local_raw))
+    );
+    let notes = drain(&mut engine);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, list_a);
+
+    store
+        .write_tx(|tx| {
+            apply_and_note(
+                tx,
+                &mut engine,
+                &[DbOp::Put {
+                    key: child,
+                    parent: ParentWrite::Set(parent_b),
+                    bytes: b"set".to_vec(),
                 }],
             )
         })
@@ -97,28 +192,24 @@ fn native_apply_fills_old_parent_on_move_and_delete() {
 
     store
         .write_tx(|tx| {
-            tx.put_entity(
-                child.kind.0,
-                child.local_raw,
-                b"a",
-                Some((parent_a.kind.0, parent_a.local_raw)),
-            )
-        })
-        .unwrap();
-    drain(&mut engine);
-    store
-        .write_tx(|tx| {
             apply_and_note(
                 tx,
                 &mut engine,
-                &[DbOp::Delete {
+                &[DbOp::Put {
                     key: child,
-                    parent: None,
+                    parent: ParentWrite::Clear,
+                    bytes: b"clear".to_vec(),
                 }],
             )
         })
         .unwrap();
+    assert_eq!(
+        store
+            .read_tx(|rx| rx.entity_parent(child.kind.0, child.local_raw))
+            .unwrap(),
+        None
+    );
     let notes = drain(&mut engine);
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, list_a);
+    assert_eq!(notes[0].id, list_b);
 }

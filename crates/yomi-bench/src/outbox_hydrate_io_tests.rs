@@ -103,7 +103,7 @@ impl StorageTx for FailTx<'_> {
         kind: u16,
         local: u64,
         bytes: &[u8],
-        parent: Option<(u16, u64)>,
+        parent: yomi_storage::EntityParentWrite,
     ) -> Result<(), StorageError> {
         self.tx.put_entity(kind, local, bytes, parent)
     }

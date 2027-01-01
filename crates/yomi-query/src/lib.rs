@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
-mod apply;
+mod applied;
 mod engine;
 mod interest;
 mod note;
 mod spec;
 
-pub use apply::{EntityRows, apply_and_note};
+pub use applied::AppliedOp;
 pub use engine::QueryEngine;
 pub use note::{QueryNote, QueryRows};
 pub use spec::{MAX_QUERIES, QuerySpec};
@@ -60,8 +60,6 @@ const _: () = {
 
 #[cfg(test)]
 mod dirty_tests;
-#[cfg(test)]
-mod parent_store;
 #[cfg(test)]
 mod parent_tests;
 #[cfg(test)]

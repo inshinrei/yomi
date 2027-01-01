@@ -1,16 +1,26 @@
 use yomi_id::{EntityKey, EntityKind};
 
+/// How a `Put` changes the stored parent.
+///
+/// Producers default to [`ParentWrite::Keep`]. `None` is not a parent write:
+/// Keep preserves the stored parent, Set replaces it, and Clear removes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParentWrite {
+    #[default]
+    Keep,
+    Set(EntityKey),
+    Clear,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DbOp {
     Put {
         key: EntityKey,
-        parent: Option<EntityKey>,
+        parent: ParentWrite,
         bytes: Vec<u8>,
     },
-    Delete {
-        key: EntityKey,
-        parent: Option<EntityKey>,
-    },
+    /// Apply reads the stored parent. The op itself carries no parent field.
+    Delete { key: EntityKey },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -223,7 +223,7 @@ fn apply_bytes(
                 tx_id: id,
                 ops: vec![DbOp::Put {
                     key,
-                    parent: None,
+                    parent: yomi_core::ParentWrite::Keep,
                     bytes: bytes.to_vec(),
                 }],
             })?;

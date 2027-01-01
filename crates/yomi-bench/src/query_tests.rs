@@ -52,21 +52,18 @@ fn mark_dirty_allocates_nothing() {
     let ops = [
         DbOp::Put {
             key: key(0, 1),
-            parent: None,
+            parent: yomi_core::ParentWrite::Keep,
             bytes: b"a".to_vec(),
         },
         DbOp::Put {
             key: key(1, 4),
-            parent: Some(key(9, 2)),
+            parent: yomi_core::ParentWrite::Set(key(9, 2)),
             bytes: b"move".to_vec(),
         },
-        DbOp::Delete {
-            key: key(1_000, 0),
-            parent: None,
-        },
+        DbOp::Delete { key: key(1_000, 0) },
         DbOp::Put {
             key: key(2_000, 1),
-            parent: None,
+            parent: yomi_core::ParentWrite::Keep,
             bytes: b"b".to_vec(),
         },
     ];

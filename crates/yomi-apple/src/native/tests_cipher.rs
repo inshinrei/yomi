@@ -43,7 +43,7 @@ fn encrypted_v3_enqueue_round_trips() {
     let payload = yomi_id::LocalPayload::encode(1, target, &[]).unwrap();
     let seq = store
         .write_tx(|tx| {
-            tx.put_entity(1, 9, b"optimistic", None)?;
+            tx.put_entity(1, 9, b"optimistic", yomi_storage::EntityParentWrite::Keep)?;
             yomi_outbox::OutboxWorker::enqueue_in_tx(tx, target, 1, &payload, 1_798_500_000_000)
         })
         .unwrap();

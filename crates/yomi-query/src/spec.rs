@@ -34,8 +34,9 @@ pub(crate) fn op_key(op: &DbOp) -> EntityKey {
     }
 }
 
-pub(crate) fn op_parent(op: &DbOp) -> Option<EntityKey> {
+pub(crate) fn op_parent_write(op: &DbOp) -> yomi_core::ParentWrite {
     match op {
-        DbOp::Put { parent, .. } | DbOp::Delete { parent, .. } => *parent,
+        DbOp::Put { parent, .. } => *parent,
+        DbOp::Delete { .. } => yomi_core::ParentWrite::Keep,
     }
 }

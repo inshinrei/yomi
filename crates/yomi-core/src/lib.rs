@@ -18,7 +18,7 @@ mod working_set;
 
 pub use bytes::{CommandBytes, NetOutcomeBytes};
 pub use ctx::StepCtx;
-pub use effect::{BlobEffect, DbOp, Effect, NetEffect, ReadSpec};
+pub use effect::{BlobEffect, DbOp, Effect, NetEffect, ParentWrite, ReadSpec};
 pub use engine::{
     CoreEngine, DEFAULT_LANE_CAPS, DEFAULT_LANE_WEIGHTS, DEFAULT_MAX_EFFECTS_PER_STEP,
     DEFAULT_MAX_QUEUED_BYTES, DEFAULT_MAX_WORK_ITEM_BYTES,

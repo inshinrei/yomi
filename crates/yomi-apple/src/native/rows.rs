@@ -41,11 +41,16 @@ impl<'conn> DomainWrite<'conn> {
         kind: u16,
         local: u64,
         bytes: &[u8],
-        parent: Option<(u16, u64)>,
+        parent: yomi_storage::EntityParentWrite,
     ) -> Result<(), StorageError> {
         self.put_entity
             .execute(params![i64::from(kind), put_u64(local), bytes])
             .map_err(map_err)?;
+        let parent = match parent {
+            yomi_storage::EntityParentWrite::Keep => return Ok(()),
+            yomi_storage::EntityParentWrite::Set { kind, local } => Some((kind, local)),
+            yomi_storage::EntityParentWrite::Clear => None,
+        };
         let (parent_kind, parent_local) = parent_sql(parent);
         self.conn
             .prepare_cached(UPDATE_ENTITY_PARENT_SQL)

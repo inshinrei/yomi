@@ -1,12 +1,12 @@
 use slotmap::{DefaultKey, SlotMap};
-use yomi_core::{DbOp, WorkingSet};
+use yomi_core::{DbOp, ParentWrite, WorkingSet};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::DirtyBitset;
 use yomi_storage::StorageError;
 
 use crate::interest::{BitPool, InterestTable};
 use crate::note::{QueryNote, QueryRows};
-use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent};
+use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent_write};
 use crate::{QueryError, QueryId};
 
 #[derive(Clone, Copy, Debug)]
@@ -77,30 +77,25 @@ impl QueryEngine {
     /// kind is marked. Kind-wide lists and keyed watches stay exact.
     pub fn mark_dirty(&mut self, keys: &[EntityKey]) {
         for key in keys {
-            self.mark_write(*key, None, None, true);
+            self.mark_write(*key, ParentWrite::Keep, None, false);
         }
     }
 
     /// Mark queries hit by core `DbOp`s through the dirty-bit indexes.
     ///
-    /// A missing parent over-approximates: every parent-scoped list of that
-    /// kind is marked. A `Put` through this path also over-approximates,
-    /// because the old parent is unknown until [`crate::apply_and_note`]
-    /// reads the stored row.
+    /// Without a stored previous parent this over-approximates: every
+    /// parent-scoped list of that kind is marked.
     pub fn note_ops(&mut self, ops: &[DbOp]) {
         for op in ops {
-            let unknown_previous = matches!(op, DbOp::Put { .. });
-            self.mark_write(op_key(op), op_parent(op), None, unknown_previous);
+            self.mark_write(op_key(op), op_parent_write(op), None, false);
         }
     }
 
-    pub(crate) fn note_applied(
-        &mut self,
-        key: EntityKey,
-        parent: Option<EntityKey>,
-        previous_parent: Option<EntityKey>,
-    ) {
-        self.mark_write(key, parent, previous_parent, false);
+    /// Note writes whose previous stored parent is already known.
+    pub fn note_applied(&mut self, ops: &[crate::AppliedOp]) {
+        for op in ops {
+            self.mark_write(op.key, op.write, op.previous, true);
+        }
     }
 
     /// Drain pending notes into `out`, which the engine clears first.
@@ -147,25 +142,25 @@ impl QueryEngine {
     fn mark_write(
         &mut self,
         key: EntityKey,
-        parent: Option<EntityKey>,
-        previous_parent: Option<EntityKey>,
-        unknown_previous: bool,
+        write: ParentWrite,
+        previous: Option<EntityKey>,
+        previous_known: bool,
     ) {
         if let Some(bits) = self.kinds.get(key.kind) {
             self.dirty.union_with(&bits);
         }
-        if parent.is_none() || unknown_previous {
+        if !previous_known {
             if let Some(bits) = self.parent_kinds.get(key.kind) {
                 self.dirty.union_with(&bits);
             }
         } else {
-            if let Some(parent) = parent
+            if let ParentWrite::Set(parent) = write
                 && let Some(bits) = self.parents.get((key.kind, parent))
             {
                 self.dirty.union_with(&bits);
             }
-            if let Some(previous) = previous_parent
-                && Some(previous) != parent
+            if let Some(previous) = previous
+                && write != ParentWrite::Set(previous)
                 && let Some(bits) = self.parents.get((key.kind, previous))
             {
                 self.dirty.union_with(&bits);

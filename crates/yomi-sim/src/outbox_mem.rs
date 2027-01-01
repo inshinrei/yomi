@@ -120,7 +120,7 @@ impl StorageTx for MemOutbox {
         _kind: u16,
         local: u64,
         _bytes: &[u8],
-        _parent: Option<(u16, u64)>,
+        _parent: yomi_storage::EntityParentWrite,
     ) -> Result<(), StorageError> {
         self.high = self.high.max(local);
         Ok(())

@@ -49,7 +49,12 @@ impl MemTxStore {
         }
         let mut pending = committed.clone();
         if pending
-            .put_entity(target().kind.0, target().local_raw, b"optimistic", None)
+            .put_entity(
+                target().kind.0,
+                target().local_raw,
+                b"optimistic",
+                yomi_storage::EntityParentWrite::Keep,
+            )
             .is_err()
         {
             return committed;
@@ -156,7 +161,7 @@ impl StorageTx for MemTxStore {
         kind: u16,
         local: u64,
         bytes: &[u8],
-        _parent: Option<(u16, u64)>,
+        _parent: yomi_storage::EntityParentWrite,
     ) -> Result<(), StorageError> {
         if kind != target().kind.0 || local != target().local_raw {
             return Err(StorageError::Constraint);

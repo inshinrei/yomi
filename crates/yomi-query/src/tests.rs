@@ -56,7 +56,7 @@ fn key(kind: EntityKind, id: u64) -> EntityKey {
 fn put_op(key: EntityKey, bytes: &[u8]) -> DbOp {
     DbOp::Put {
         key,
-        parent: None,
+        parent: yomi_core::ParentWrite::Keep,
         bytes: bytes.to_vec(),
     }
 }
@@ -258,10 +258,7 @@ fn list_queries_notify_by_kind() {
     engine.note_ops(&[put_op(other, b"x")]);
     assert!(drain(&mut engine, &ws, &rows).is_empty());
 
-    engine.note_ops(&[DbOp::Delete {
-        key: msg,
-        parent: None,
-    }]);
+    engine.note_ops(&[DbOp::Delete { key: msg }]);
     let notes = drain(&mut engine, &ws, &rows);
     assert_eq!(only(&notes).id, list);
 }
@@ -424,7 +421,7 @@ impl DomainReducer for Writer {
             tx_id: 1,
             ops: vec![DbOp::Put {
                 key: watched,
-                parent: None,
+                parent: yomi_core::ParentWrite::Keep,
                 bytes: cmd.to_vec(),
             }],
         })?;
