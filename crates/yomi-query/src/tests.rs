@@ -411,7 +411,7 @@ impl DomainReducer for Writer {
 }
 
 #[test]
-fn core_step_db_write_batch_notifies_then_drain_reads_working_set() {
+fn core_step_db_write_batch_notifies_then_drain_reads_committed_storage() {
     let mut core = CoreEngine::new(Writer);
     let mut engine = QueryEngine::new();
     let mut rows = MemRows::new();
@@ -446,8 +446,10 @@ fn core_step_db_write_batch_notifies_then_drain_reads_working_set() {
         }
     }
     assert!(saw_batch);
-    rows.put(watched, b"from-core");
+    assert!(drain(&mut engine, core.working_set(), &rows).is_empty());
 
+    rows.put(watched, b"from-core");
+    engine.note_ops(&[put_op(watched, b"from-core")]);
     let deltas = drain(&mut engine, core.working_set(), &rows);
     assert_eq!(deltas.len(), 2);
     assert_eq!(

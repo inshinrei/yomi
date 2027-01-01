@@ -15,6 +15,11 @@ pub const MEMBERSHIP_CAP: usize = 256;
 
 const WS_STAMP: u64 = 1 << 63;
 
+/// Reuse `live` slots so a steady-state drain keeps payload capacity.
+pub(crate) fn recycle_live(live: &mut Vec<LiveRow>, used: usize) {
+    live.truncate(used);
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Painted {
     pub(crate) primed: bool,
@@ -68,8 +73,7 @@ impl Painted {
 }
 
 impl DrainScratch {
-    fn reset(&mut self) {
-        self.live.clear();
+    fn reset_diff(&mut self) {
         self.live_by_local.clear();
         self.survivors_prev.clear();
         self.survivors_new.clear();
@@ -80,12 +84,11 @@ pub(crate) fn load_live(
     spec: QuerySpec,
     ws: &WorkingSet,
     rows: &dyn QueryRows,
-    scratch: &mut DrainScratch,
+    live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
-    scratch.reset();
     match spec {
-        QuerySpec::Key { key } => load_keyed(ws, rows, key, scratch),
-        QuerySpec::List { kind, parent } => load_list(ws, rows, kind, parent, scratch),
+        QuerySpec::Key { key } => load_keyed(ws, rows, key, live),
+        QuerySpec::List { kind, parent } => load_list(ws, rows, kind, parent, live),
     }
 }
 
@@ -95,7 +98,7 @@ pub(crate) fn diff_delta(
     painted: &Painted,
     scratch: &mut DrainScratch,
 ) -> Option<Delta> {
-    scratch.live_by_local.clear();
+    scratch.reset_diff();
     for (index, row) in scratch.live.iter().enumerate() {
         scratch.live_by_local.push((row.local, index));
     }
@@ -157,29 +160,66 @@ fn lookup(index: &[(u64, usize)], local: u64) -> Option<usize> {
         .map(|slot| index[slot].1)
 }
 
+fn live_slot(live: &mut Vec<LiveRow>, index: usize) -> &mut LiveRow {
+    if index == live.len() {
+        live.push(LiveRow {
+            local: 0,
+            stamp: 0,
+            bytes: Vec::new(),
+        });
+    }
+    &mut live[index]
+}
+
+fn set_bytes(row: &mut LiveRow, bytes: &[u8]) {
+    row.bytes.clear();
+    row.bytes.extend_from_slice(bytes);
+}
+
+fn overlay_or_store(
+    ws: &WorkingSet,
+    key: EntityKey,
+    local: u64,
+    rev: u64,
+    stored: &[u8],
+    slot: &mut LiveRow,
+) {
+    slot.local = local;
+    if let Some(cached) = ws.get(key) {
+        slot.stamp = cached.rev() | WS_STAMP;
+        set_bytes(slot, cached.payload());
+    } else {
+        slot.stamp = rev;
+        set_bytes(slot, stored);
+    }
+}
+
 fn load_keyed(
     ws: &WorkingSet,
     rows: &dyn QueryRows,
     key: EntityKey,
-    scratch: &mut DrainScratch,
+    live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
-    if let Some(row) = ws.get(key) {
-        scratch.live.push(LiveRow {
-            local: key.local_raw,
-            stamp: row.rev() | WS_STAMP,
-            bytes: row.payload().to_vec(),
-        });
-        return Ok(());
-    }
-    let Some(bytes) = rows.entity_bytes(key)? else {
+    // Membership is committed storage. A WorkingSet row that is not stored yet
+    // is invisible until the host commits `apply_entity_ops`.
+    let Some(rev) = rows.entity_rev(key)? else {
+        recycle_live(live, 0);
         return Ok(());
     };
-    let rev = rows.entity_rev(key)?.unwrap_or(0);
-    scratch.live.push(LiveRow {
-        local: key.local_raw,
-        stamp: rev,
-        bytes,
-    });
+    let slot = live_slot(live, 0);
+    if let Some(cached) = ws.get(key) {
+        slot.local = key.local_raw;
+        slot.stamp = cached.rev() | WS_STAMP;
+        set_bytes(slot, cached.payload());
+    } else {
+        slot.local = key.local_raw;
+        slot.stamp = rev;
+        if !rows.entity_bytes_into(key, &mut slot.bytes)? {
+            recycle_live(live, 0);
+            return Ok(());
+        }
+    }
+    recycle_live(live, 1);
     Ok(())
 }
 
@@ -188,30 +228,26 @@ fn load_list(
     rows: &dyn QueryRows,
     kind: EntityKind,
     parent: Option<EntityKey>,
-    scratch: &mut DrainScratch,
+    live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
-    // A cached row can lead storage: core step upserts the WorkingSet before
-    // the host applies the write. Overlay bytes use the WorkingSet rev, which
-    // is a different stamp space from `entity.rev`.
-    let listed = rows.list_entities(kind, parent, MEMBERSHIP_CAP as u32)?;
-    for row in listed {
-        let key = EntityKey {
-            kind,
-            local_raw: row.local,
-        };
-        if let Some(cached) = ws.get(key) {
-            scratch.live.push(LiveRow {
-                local: row.local,
-                stamp: cached.rev() | WS_STAMP,
-                bytes: cached.payload().to_vec(),
-            });
-        } else {
-            scratch.live.push(LiveRow {
-                local: row.local,
-                stamp: row.rev,
-                bytes: row.bytes,
-            });
-        }
-    }
+    // Lists and keyed watches both take membership from committed storage.
+    // Overlay bytes use the WorkingSet rev, a different stamp space from
+    // `entity.rev`, and only for a row the scan already returned.
+    let mut used = 0;
+    rows.visit_entities(
+        kind,
+        parent,
+        MEMBERSHIP_CAP as u32,
+        &mut |local, rev, bytes| {
+            let key = EntityKey {
+                kind,
+                local_raw: local,
+            };
+            let slot = live_slot(live, used);
+            overlay_or_store(ws, key, local, rev, bytes, slot);
+            used += 1;
+        },
+    )?;
+    recycle_live(live, used);
     Ok(())
 }

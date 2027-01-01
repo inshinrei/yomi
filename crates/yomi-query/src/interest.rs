@@ -53,6 +53,8 @@ impl<K: Copy + Ord> InterestTable<K> {
 }
 
 /// Occupied query bits. A freed bit is cleared before it can be reused.
+/// An exhausted generation is retired: the bit never returns here, and
+/// capacity shrinks by one.
 pub(crate) struct BitPool {
     free: [u8; MAX_QUERIES],
     free_len: usize,

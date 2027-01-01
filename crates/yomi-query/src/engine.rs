@@ -6,7 +6,7 @@ use yomi_storage::StorageError;
 
 use crate::delta::Delta;
 use crate::interest::{BitPool, InterestTable};
-use crate::paint::{DrainScratch, LiveRow, Painted, diff_delta, load_live};
+use crate::paint::{DrainScratch, LiveRow, MEMBERSHIP_CAP, Painted, diff_delta, load_live};
 use crate::rows::QueryRows;
 use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent_write};
 use crate::{QueryError, QueryId};
@@ -63,27 +63,30 @@ impl QueryEngine {
     }
 
     /// Every new subscription starts pending so the first drain reports it.
+    ///
+    /// A bit whose generation is exhausted is retired and never returned to the
+    /// free stack. Each retirement shrinks capacity by one.
     pub fn subscribe(&mut self, spec: QuerySpec) -> Result<QueryId, QueryError> {
-        let Some(bit) = self.bits.take() else {
-            return Err(QueryError::Full);
-        };
-        let index = usize::from(bit);
-        let Some(generation) = self.generations[index].checked_add(1) else {
-            self.bits.give(bit);
-            return Err(QueryError::Full);
-        };
-        if generation > MAX_GENERATION {
-            self.bits.give(bit);
-            return Err(QueryError::Full);
+        loop {
+            let Some(bit) = self.bits.take() else {
+                return Err(QueryError::Full);
+            };
+            let index = usize::from(bit);
+            let Some(generation) = self.generations[index].checked_add(1) else {
+                continue;
+            };
+            if generation > MAX_GENERATION {
+                continue;
+            }
+            self.generations[index] = generation;
+            let id = QueryId::pack(bit, generation);
+            let key = self.slots.insert(QuerySlot { spec, bit, id });
+            self.owners[index] = Some(key);
+            self.painted[index].clear();
+            self.watch(spec, index);
+            self.dirty.mark(index);
+            return Ok(id);
         }
-        self.generations[index] = generation;
-        let id = QueryId::pack(bit, generation);
-        let key = self.slots.insert(QuerySlot { spec, bit, id });
-        self.owners[index] = Some(key);
-        self.painted[index].clear();
-        self.watch(spec, index);
-        self.dirty.mark(index);
-        Ok(id)
     }
 
     /// Unknown or stale ids are ignored. The query bit is cleared before reuse.
@@ -96,7 +99,9 @@ impl QueryEngine {
         self.dirty.clear(index);
         self.owners[index] = None;
         self.painted[index].clear();
-        self.bits.give(slot.bit);
+        if self.generations[index] < MAX_GENERATION {
+            self.bits.give(slot.bit);
+        }
     }
 
     /// Map `EntityKey` writes onto matching queries.
@@ -127,9 +132,19 @@ impl QueryEngine {
     }
 
     /// Drain pending queries into `out`, which is cleared first.
+    ///
+    /// Hosts call this only after `apply_entity_ops` and `enqueue_in_tx` commit.
+    /// Lists and keyed watches both take membership from committed storage.
+    /// The WorkingSet overlays bytes only for a row storage already returned.
+    /// A WorkingSet write that is not committed is invisible to both.
+    ///
     /// Builds every delta in scratch, then commits membership, versions, and
     /// dirty bits. A storage error empties `out` and leaves pending state and
     /// painted membership unchanged.
+    ///
+    /// Per-query live buffers stay in a pool capped at [`crate::MAX_QUERIES`].
+    /// A drain never needs more buffers than dirty bits, so the pool cannot
+    /// overflow. Slot and payload capacity are kept across drains.
     pub fn drain_deltas(
         &mut self,
         ws: &WorkingSet,
@@ -137,7 +152,7 @@ impl QueryEngine {
         out: &mut Vec<Delta>,
     ) -> Result<(), StorageError> {
         out.clear();
-        self.pending.clear();
+        let mut used = 0;
         for bit in self.dirty.iter_ones() {
             debug_assert!(self.owners[bit].is_some(), "dirty bit without a live owner");
             let Some(key) = self.owners[bit] else {
@@ -147,26 +162,40 @@ impl QueryEngine {
             let Some(slot) = self.slots.get(key) else {
                 continue;
             };
-            if let Err(err) = load_live(slot.spec, ws, rows, &mut self.scratch) {
+            if used == self.pending.len() {
+                debug_assert!(self.pending.len() < MAX_QUERIES);
+                self.pending
+                    .push((bit, slot.id, Vec::with_capacity(MEMBERSHIP_CAP)));
+            }
+            self.pending[used].0 = bit;
+            self.pending[used].1 = slot.id;
+            if let Err(err) = load_live(slot.spec, ws, rows, &mut self.pending[used].2) {
                 out.clear();
-                self.pending.clear();
                 return Err(err);
             }
-            let live = core::mem::take(&mut self.scratch.live);
-            self.pending.push((bit, slot.id, live));
+            used += 1;
         }
-        for (bit, id, live) in &self.pending {
-            self.scratch.live.clone_from(live);
-            let version = self.versions[*bit].saturating_add(1);
-            if let Some(delta) = diff_delta(*id, version, &self.painted[*bit], &mut self.scratch) {
+        for index in 0..used {
+            core::mem::swap(&mut self.scratch.live, &mut self.pending[index].2);
+            let version = self.versions[self.pending[index].0].saturating_add(1);
+            if let Some(delta) = diff_delta(
+                self.pending[index].1,
+                version,
+                &self.painted[self.pending[index].0],
+                &mut self.scratch,
+            ) {
                 out.push(delta);
             }
+            core::mem::swap(&mut self.scratch.live, &mut self.pending[index].2);
         }
-        for (bit, _, live) in self.pending.drain(..) {
-            if out.iter().any(|delta| delta.query_id.bit() as usize == bit) {
-                self.versions[bit] = self.versions[bit].saturating_add(1);
+        for (bit, _, live) in self.pending.iter().take(used) {
+            if out
+                .iter()
+                .any(|delta| delta.query_id.bit() as usize == *bit)
+            {
+                self.versions[*bit] = self.versions[*bit].saturating_add(1);
             }
-            self.painted[bit].commit(&live);
+            self.painted[*bit].commit(live);
         }
         self.dirty.clear_all();
         Ok(())
@@ -258,5 +287,16 @@ impl QueryEngine {
     pub(crate) fn painted_ids(&self, id: QueryId) -> Option<&[u64]> {
         let (index, _, _) = self.live_slot(id)?;
         Some(&self.painted[index].ids)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn version_of(&self, id: QueryId) -> Option<u64> {
+        let (index, _, _) = self.live_slot(id)?;
+        Some(self.versions[index])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_generation(&mut self, bit: u8, generation: u32) {
+        self.generations[usize::from(bit)] = generation;
     }
 }

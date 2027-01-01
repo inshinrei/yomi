@@ -1,9 +1,58 @@
-use yomi_core::DbOp;
+use yomi_core::{DbOp, WorkingSet};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::DirtyBitset;
-use yomi_query::{MAX_QUERIES, QueryEngine, QuerySpec};
+use yomi_query::{ListedRow, MAX_QUERIES, QueryEngine, QueryRows, QuerySpec};
+use yomi_storage::StorageError;
 
 use crate::alloc::NoAllocGuard;
+
+struct BenchRows {
+    key: EntityKey,
+    rev: u64,
+    bytes: Vec<u8>,
+}
+
+impl QueryRows for BenchRows {
+    fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
+        if key == self.key {
+            Ok(Some(self.bytes.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn entity_rev(&self, key: EntityKey) -> Result<Option<u64>, StorageError> {
+        Ok((key == self.key).then_some(self.rev))
+    }
+
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        _parent: Option<EntityKey>,
+        _limit: u32,
+    ) -> Result<Vec<ListedRow>, StorageError> {
+        if kind == self.key.kind {
+            Ok(vec![ListedRow {
+                local: self.key.local_raw,
+                parent: None,
+                rank: self.key.local_raw,
+                rev: self.rev,
+                bytes: self.bytes.clone(),
+            }])
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn entity_bytes_into(&self, key: EntityKey, out: &mut Vec<u8>) -> Result<bool, StorageError> {
+        if key != self.key {
+            return Ok(false);
+        }
+        out.clear();
+        out.extend_from_slice(&self.bytes);
+        Ok(true)
+    }
+}
 
 fn query_mark_dirty_mutation_site() {}
 
@@ -83,5 +132,28 @@ fn mark_dirty_allocates_nothing() {
             engine.note_ops(&ops);
             assert!(left.intersects(&right));
         }
+    }
+}
+
+#[test]
+fn steady_state_drain_allocates_nothing() {
+    let watched = key(1, 7);
+    let rows = BenchRows {
+        key: watched,
+        rev: 1,
+        bytes: b"same".to_vec(),
+    };
+    let ws = WorkingSet::new();
+    let mut engine = QueryEngine::new();
+    engine.subscribe(QuerySpec::Key { key: watched }).unwrap();
+    let mut deltas = Vec::with_capacity(4);
+    engine.drain_deltas(&ws, &rows, &mut deltas).unwrap();
+    engine.mark_dirty(&[watched]);
+    engine.drain_deltas(&ws, &rows, &mut deltas).unwrap();
+    {
+        let _guard = NoAllocGuard::new();
+        engine.mark_dirty(&[watched]);
+        engine.drain_deltas(&ws, &rows, &mut deltas).unwrap();
+        assert!(deltas.is_empty());
     }
 }

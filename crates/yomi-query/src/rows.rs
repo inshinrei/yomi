@@ -12,7 +12,8 @@ pub struct ListedRow {
     pub bytes: Vec<u8>,
 }
 
-/// Storage fallback when the WorkingSet does not hold the row.
+/// Committed storage reads. Drain membership comes from these methods.
+/// The WorkingSet may replace bytes only for a row storage already returned.
 pub trait QueryRows {
     fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError>;
 
@@ -24,6 +25,36 @@ pub trait QueryRows {
         parent: Option<EntityKey>,
         limit: u32,
     ) -> Result<Vec<ListedRow>, StorageError>;
+
+    /// Fill `out` with the stored payload. Returns `false` when the row is absent.
+    /// The default copies `entity_bytes`. Steady-state drains override this to
+    /// reuse `out`.
+    fn entity_bytes_into(&self, key: EntityKey, out: &mut Vec<u8>) -> Result<bool, StorageError> {
+        match self.entity_bytes(key)? {
+            Some(bytes) => {
+                out.clear();
+                out.extend_from_slice(&bytes);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Visit at most `limit` stored rows in `(rank, local)` order.
+    /// The default walks `list_entities`. Steady-state drains override this to
+    /// avoid building a fresh `Vec`.
+    fn visit_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        for row in self.list_entities(kind, parent, limit)? {
+            visit(row.local, row.rev, &row.bytes);
+        }
+        Ok(())
+    }
 }
 
 impl<T: StoreRead + ?Sized> QueryRows for T {

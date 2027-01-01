@@ -211,3 +211,54 @@ fn apply_and_enqueue_commit_together() {
     assert_eq!(deltas.len(), 1);
     assert_eq!(deltas[0].query_id, list);
 }
+
+#[test]
+fn keyed_and_list_see_a_row_only_after_commit() {
+    let path = scratch("drain-order");
+    let mut store = open_migrated(&path);
+    let mut engine = QueryEngine::new();
+    let list = engine
+        .subscribe(QuerySpec::List {
+            kind: ITEM,
+            parent: None,
+        })
+        .unwrap();
+    let keyed = engine.subscribe(QuerySpec::Key { key: key(9) }).unwrap();
+    let mut deltas = Vec::new();
+    let ws = yomi_core::WorkingSet::new();
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
+    let op = DbOp::Put {
+        key: key(9),
+        parent: ParentWrite::Set(EntityKey {
+            kind: EntityKind(1),
+            local_raw: 8,
+        }),
+        rank: yomi_core::RankWrite::Keep,
+        bytes: b"row".to_vec(),
+    };
+    engine.mark_dirty(&[key(9)]);
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(deltas.is_empty());
+    store
+        .write_tx(|tx| compose(tx, &mut engine, &op, false))
+        .unwrap();
+    store
+        .read_tx(|rx| {
+            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(deltas.len(), 2);
+    assert!(deltas.iter().any(|delta| delta.query_id == list));
+    assert!(deltas.iter().any(|delta| delta.query_id == keyed));
+}

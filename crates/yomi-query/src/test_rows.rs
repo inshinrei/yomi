@@ -122,6 +122,45 @@ impl QueryRows for MemRows {
         rows.truncate(limit as usize);
         Ok(rows)
     }
+
+    fn entity_bytes_into(&self, key: EntityKey, out: &mut Vec<u8>) -> Result<bool, StorageError> {
+        if self.fail == Some(key) {
+            return Err(StorageError::Io);
+        }
+        let Some(row) = self.rows.iter().find(|row| row.key == key) else {
+            return Ok(false);
+        };
+        out.clear();
+        out.extend_from_slice(&row.bytes);
+        Ok(true)
+    }
+
+    fn visit_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        if self.fail_list == Some(kind) {
+            return Err(StorageError::Io);
+        }
+        let mut order: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.key.kind == kind && parent.is_none_or(|wanted| row.parent == Some(wanted))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        order.sort_by_key(|index| (self.rows[*index].rank, self.rows[*index].key.local_raw));
+        for index in order.into_iter().take(limit as usize) {
+            let row = &self.rows[index];
+            visit(row.key.local_raw, row.rev, &row.bytes);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn key(kind: EntityKind, id: u64) -> EntityKey {
