@@ -1,4 +1,3 @@
-use yomi_core::WorkingSet;
 use yomi_id::{EntityKey, EntityKind};
 use yomi_storage::StorageError;
 
@@ -174,9 +173,9 @@ pub(crate) fn key(kind: EntityKind, id: u64) -> EntityKey {
     }
 }
 
-pub(crate) fn drain(engine: &mut QueryEngine, ws: &WorkingSet, rows: &MemRows) -> Vec<Delta> {
+pub(crate) fn drain(engine: &mut QueryEngine, rows: &MemRows) -> Vec<Delta> {
     let mut deltas = Vec::new();
-    engine.drain_deltas(ws, rows, &mut deltas).expect("drain");
+    engine.drain_deltas(rows, &mut deltas).expect("drain");
     deltas
 }
 

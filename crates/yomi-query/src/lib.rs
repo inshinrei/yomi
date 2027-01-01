@@ -23,10 +23,10 @@ pub use spec::{MAX_QUERIES, QuerySpec};
 /// query's version space by itself. SlotMap stays the internal store.
 ///
 /// Drain contract: hosts drain only after `apply_entity_ops` and
-/// `enqueue_in_tx` commit. Lists and keyed watches read committed storage as
-/// the source of truth. The WorkingSet overlays bytes only for a row storage
-/// already returned. A bit whose 24-bit generation is exhausted is retired
-/// permanently, and query capacity shrinks by one.
+/// `enqueue_in_tx` commit. Lists and keyed watches read membership, `rev`, and
+/// bytes from committed storage. The stamp is `entity.rev`. A bit whose 24-bit
+/// generation is exhausted is retired permanently, and query capacity shrinks
+/// by one.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct QueryId(u32);

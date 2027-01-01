@@ -8,7 +8,7 @@ const ITEM: EntityKind = EntityKind(1);
 const OTHER: EntityKind = EntityKind(2);
 
 fn drain_rows(engine: &mut QueryEngine, rows: &MemRows) -> Vec<crate::Delta> {
-    drain(engine, &yomi_core::WorkingSet::new(), rows)
+    drain(engine, rows)
 }
 
 fn note_set(

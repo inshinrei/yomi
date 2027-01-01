@@ -31,11 +31,10 @@ fn open(tag: &str) -> NativeStore {
 }
 
 fn drain(engine: &mut QueryEngine, store: &NativeStore) -> Vec<yomi_query::Delta> {
-    let ws = yomi_core::WorkingSet::new();
     let mut deltas = Vec::new();
     store
         .read_tx(|rx| {
-            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
             Ok(())
         })
         .unwrap();

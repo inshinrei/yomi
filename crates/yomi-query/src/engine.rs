@@ -1,5 +1,5 @@
 use slotmap::{DefaultKey, SlotMap};
-use yomi_core::{DbOp, ParentWrite, WorkingSet};
+use yomi_core::{DbOp, ParentWrite};
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::DirtyBitset;
 use yomi_storage::StorageError;
@@ -134,9 +134,9 @@ impl QueryEngine {
     /// Drain pending queries into `out`, which is cleared first.
     ///
     /// Hosts call this only after `apply_entity_ops` and `enqueue_in_tx` commit.
-    /// Lists and keyed watches both take membership from committed storage.
-    /// The WorkingSet overlays bytes only for a row storage already returned.
-    /// A WorkingSet write that is not committed is invisible to both.
+    /// Lists and keyed watches read membership, `rev`, and bytes from committed
+    /// storage. The stamp is `entity.rev`. A write that is not committed is
+    /// invisible to both.
     ///
     /// Builds every delta in scratch, then commits membership, versions, and
     /// dirty bits. A storage error empties `out` and leaves pending state and
@@ -147,12 +147,12 @@ impl QueryEngine {
     /// overflow. Slot and payload capacity are kept across drains.
     ///
     /// A steady-state NativeStore drain of unchanged keyed or list rows
-    /// allocates 7 times on the bench counter, including 2 from `read_tx`.
-    /// That count stays 7 for 1 or 8 rows and for 4-byte or 4096-byte payloads.
-    /// The allocations come from rusqlite and SQLite, not from growing scratch.
+    /// allocates at most 7 times on the bench counter, including 2 from
+    /// `read_tx`. The rest come from rusqlite and SQLite prepared-statement
+    /// reuse. That count stays constant for 1 or 8 rows and for 4-byte or
+    /// 4096-byte payloads.
     pub fn drain_deltas<R: QueryRows + ?Sized>(
         &mut self,
-        ws: &WorkingSet,
         rows: &R,
         out: &mut Vec<Delta>,
     ) -> Result<(), StorageError> {
@@ -174,7 +174,7 @@ impl QueryEngine {
             }
             self.pending[used].0 = bit;
             self.pending[used].1 = slot.id;
-            if let Err(err) = load_live(slot.spec, ws, rows, &mut self.pending[used].2) {
+            if let Err(err) = load_live(slot.spec, rows, &mut self.pending[used].2) {
                 out.clear();
                 return Err(err);
             }

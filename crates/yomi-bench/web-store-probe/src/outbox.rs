@@ -484,11 +484,10 @@ fn drain_web(
     store: &yomi_web::WebStore,
     engine: &mut yomi_query::QueryEngine,
 ) -> Result<Vec<yomi_query::QueryId>, String> {
-    let ws = yomi_core::WorkingSet::new();
     let mut deltas = Vec::new();
     store
         .read_tx(|rx| {
-            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
             Ok(())
         })
         .map_err(|err| format!("fail web parent drain {err:?}"))?;

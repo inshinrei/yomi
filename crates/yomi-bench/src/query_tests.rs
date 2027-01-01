@@ -1,4 +1,4 @@
-use yomi_core::{DbOp, WorkingSet};
+use yomi_core::DbOp;
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::DirtyBitset;
 use yomi_query::{ListedRow, MAX_QUERIES, QueryEngine, QueryRows, QuerySpec};
@@ -162,17 +162,16 @@ fn bench_rows_steady_state_drain_allocates_nothing() {
         rev: 1,
         bytes: b"same".to_vec(),
     };
-    let ws = WorkingSet::new();
     let mut engine = QueryEngine::new();
     engine.subscribe(QuerySpec::Key { key: watched }).unwrap();
     let mut deltas = Vec::with_capacity(4);
-    engine.drain_deltas(&ws, &rows, &mut deltas).unwrap();
+    engine.drain_deltas(&rows, &mut deltas).unwrap();
     engine.mark_dirty(&[watched]);
-    engine.drain_deltas(&ws, &rows, &mut deltas).unwrap();
+    engine.drain_deltas(&rows, &mut deltas).unwrap();
     {
         let _guard = NoAllocGuard::new();
         engine.mark_dirty(&[watched]);
-        engine.drain_deltas(&ws, &rows, &mut deltas).unwrap();
+        engine.drain_deltas(&rows, &mut deltas).unwrap();
         assert!(deltas.is_empty());
     }
 }

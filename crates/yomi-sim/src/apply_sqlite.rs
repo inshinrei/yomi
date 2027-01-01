@@ -201,10 +201,9 @@ fn apply_and_enqueue_commit_together() {
         })
         .unwrap();
     let mut deltas = Vec::new();
-    let ws = yomi_core::WorkingSet::new();
     store
         .read_tx(|rx| {
-            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
             Ok(())
         })
         .unwrap();
@@ -223,7 +222,7 @@ fn apply_and_enqueue_commit_together() {
     assert_eq!(seen(&store), (true, true));
     store
         .read_tx(|rx| {
-            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
             Ok(())
         })
         .unwrap();
@@ -244,10 +243,9 @@ fn keyed_and_list_see_a_row_only_after_commit() {
         .unwrap();
     let keyed = engine.subscribe(QuerySpec::Key { key: key(9) }).unwrap();
     let mut deltas = Vec::new();
-    let ws = yomi_core::WorkingSet::new();
     store
         .read_tx(|rx| {
-            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
             Ok(())
         })
         .unwrap();
@@ -263,7 +261,7 @@ fn keyed_and_list_see_a_row_only_after_commit() {
     engine.mark_dirty(&[key(9)]);
     store
         .read_tx(|rx| {
-            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
             Ok(())
         })
         .unwrap();
@@ -273,7 +271,7 @@ fn keyed_and_list_see_a_row_only_after_commit() {
         .unwrap();
     store
         .read_tx(|rx| {
-            engine.drain_deltas(&ws, &StoreRows(rx), &mut deltas)?;
+            engine.drain_deltas(&StoreRows(rx), &mut deltas)?;
             Ok(())
         })
         .unwrap();

@@ -12,8 +12,8 @@ pub struct ListedRow {
     pub bytes: Vec<u8>,
 }
 
-/// Committed storage reads. Drain membership comes from these methods.
-/// The WorkingSet may replace bytes only for a row storage already returned.
+/// Committed storage reads. Drain membership, `rev`, and bytes come from these
+/// methods.
 pub trait QueryRows {
     fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError>;
 

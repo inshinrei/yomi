@@ -1,4 +1,3 @@
-use yomi_core::WorkingSet;
 use yomi_id::{EntityKey, EntityKind};
 use yomi_prim::SmallVec;
 use yomi_storage::StorageError;
@@ -12,8 +11,6 @@ use crate::spec::QuerySpec;
 /// `MEMBERSHIP_CAP` rows in `(rank, local)` order. A new row that sorts inside
 /// that prefix evicts the current tail.
 pub const MEMBERSHIP_CAP: usize = 256;
-
-const WS_STAMP: u64 = 1 << 63;
 
 /// Reuse `live` slots so a steady-state drain keeps payload capacity.
 pub(crate) fn recycle_live(live: &mut Vec<LiveRow>, used: usize) {
@@ -82,13 +79,12 @@ impl DrainScratch {
 
 pub(crate) fn load_live<R: QueryRows + ?Sized>(
     spec: QuerySpec,
-    ws: &WorkingSet,
     rows: &R,
     live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
     match spec {
-        QuerySpec::Key { key } => load_keyed(ws, rows, key, live),
-        QuerySpec::List { kind, parent } => load_list(ws, rows, kind, parent, live),
+        QuerySpec::Key { key } => load_keyed(rows, key, live),
+        QuerySpec::List { kind, parent } => load_list(rows, kind, parent, live),
     }
 }
 
@@ -176,70 +172,41 @@ fn set_bytes(row: &mut LiveRow, bytes: &[u8]) {
     row.bytes.extend_from_slice(bytes);
 }
 
-fn overlay_or_store(
-    ws: &WorkingSet,
-    key: EntityKey,
-    local: u64,
-    rev: u64,
-    stored: &[u8],
-    slot: &mut LiveRow,
-) {
-    slot.local = local;
-    if let Some(cached) = ws.get(key) {
-        slot.stamp = cached.rev() | WS_STAMP;
-        set_bytes(slot, cached.payload());
-    } else {
-        slot.stamp = rev;
-        set_bytes(slot, stored);
-    }
-}
-
 fn load_keyed<R: QueryRows + ?Sized>(
-    ws: &WorkingSet,
     rows: &R,
     key: EntityKey,
     live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
-    // Membership is committed storage. A WorkingSet row that is not stored yet
-    // is invisible until the host commits `apply_entity_ops`.
+    // Membership, rev, and bytes come from committed storage.
     let slot = live_slot(live, 0);
     let Some(rev) = rows.entity_row_into(key, &mut slot.bytes)? else {
         recycle_live(live, 0);
         return Ok(());
     };
     slot.local = key.local_raw;
-    if let Some(cached) = ws.get(key) {
-        slot.stamp = cached.rev() | WS_STAMP;
-        set_bytes(slot, cached.payload());
-    } else {
-        slot.stamp = rev;
-    }
+    slot.stamp = rev;
     recycle_live(live, 1);
     Ok(())
 }
 
 fn load_list<R: QueryRows + ?Sized>(
-    ws: &WorkingSet,
     rows: &R,
     kind: EntityKind,
     parent: Option<EntityKey>,
     live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
-    // Lists and keyed watches both take membership from committed storage.
-    // Overlay bytes use the WorkingSet rev, a different stamp space from
-    // `entity.rev`, and only for a row the scan already returned.
+    // Lists and keyed watches both take membership, rev, and bytes from
+    // committed storage. The stamp is `entity.rev`.
     let mut used = 0;
     rows.visit_entities(
         kind,
         parent,
         MEMBERSHIP_CAP as u32,
         &mut |local, rev, bytes| {
-            let key = EntityKey {
-                kind,
-                local_raw: local,
-            };
             let slot = live_slot(live, used);
-            overlay_or_store(ws, key, local, rev, bytes, slot);
+            slot.local = local;
+            slot.stamp = rev;
+            set_bytes(slot, bytes);
             used += 1;
         },
     )?;
