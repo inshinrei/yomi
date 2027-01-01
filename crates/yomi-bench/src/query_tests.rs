@@ -44,13 +44,30 @@ impl QueryRows for BenchRows {
         }
     }
 
-    fn entity_bytes_into(&self, key: EntityKey, out: &mut Vec<u8>) -> Result<bool, StorageError> {
+    fn entity_row_into(
+        &self,
+        key: EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
         if key != self.key {
-            return Ok(false);
+            return Ok(None);
         }
         out.clear();
         out.extend_from_slice(&self.bytes);
-        Ok(true)
+        Ok(Some(self.rev))
+    }
+
+    fn visit_entities(
+        &self,
+        kind: EntityKind,
+        _parent: Option<EntityKey>,
+        _limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        if kind == self.key.kind {
+            visit(self.key.local_raw, self.rev, &self.bytes);
+        }
+        Ok(())
     }
 }
 
@@ -135,8 +152,10 @@ fn mark_dirty_allocates_nothing() {
     }
 }
 
+/// Engine-only proof. `BenchRows` fills caller buffers and does not stand in
+/// for the SQLite stores.
 #[test]
-fn steady_state_drain_allocates_nothing() {
+fn bench_rows_steady_state_drain_allocates_nothing() {
     let watched = key(1, 7);
     let rows = BenchRows {
         key: watched,

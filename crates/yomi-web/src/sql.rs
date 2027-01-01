@@ -186,6 +186,25 @@ impl StoreRead for Reader<'_> {
         self.domain()?.list_entities(kind, parent, limit)
     }
 
+    fn entity_row_into(
+        &self,
+        kind: u16,
+        local: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        self.domain()?.entity_row_into(kind, local, out)
+    }
+
+    fn visit_entities(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        self.domain()?.visit_entities(kind, parent, limit, visit)
+    }
+
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         self.domain()?.outbox_row(seq_id)
     }

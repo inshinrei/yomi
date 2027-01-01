@@ -51,3 +51,7 @@ WHERE kind = ?1 AND parent_kind = ?2 AND parent_local = ?3
 ORDER BY rank, local_order LIMIT ?4";
 
 pub const SELECT_ENTITY_REV_SQL: &str = "SELECT rev FROM entity WHERE kind = ?1 AND local = ?2";
+
+/// Keyed drain read. One statement returns the rev stamp and payload.
+pub const SELECT_ENTITY_REV_BYTES_SQL: &str =
+    "SELECT rev, bytes FROM entity WHERE kind = ?1 AND local = ?2";

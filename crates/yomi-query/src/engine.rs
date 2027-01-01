@@ -145,10 +145,15 @@ impl QueryEngine {
     /// Per-query live buffers stay in a pool capped at [`crate::MAX_QUERIES`].
     /// A drain never needs more buffers than dirty bits, so the pool cannot
     /// overflow. Slot and payload capacity are kept across drains.
-    pub fn drain_deltas(
+    ///
+    /// A steady-state NativeStore drain of unchanged keyed or list rows
+    /// allocates 7 times on the bench counter, including 2 from `read_tx`.
+    /// That count stays 7 for 1 or 8 rows and for 4-byte or 4096-byte payloads.
+    /// The allocations come from rusqlite and SQLite, not from growing scratch.
+    pub fn drain_deltas<R: QueryRows + ?Sized>(
         &mut self,
         ws: &WorkingSet,
-        rows: &dyn QueryRows,
+        rows: &R,
         out: &mut Vec<Delta>,
     ) -> Result<(), StorageError> {
         out.clear();

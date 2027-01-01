@@ -80,10 +80,10 @@ impl DrainScratch {
     }
 }
 
-pub(crate) fn load_live(
+pub(crate) fn load_live<R: QueryRows + ?Sized>(
     spec: QuerySpec,
     ws: &WorkingSet,
-    rows: &dyn QueryRows,
+    rows: &R,
     live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
     match spec {
@@ -194,38 +194,33 @@ fn overlay_or_store(
     }
 }
 
-fn load_keyed(
+fn load_keyed<R: QueryRows + ?Sized>(
     ws: &WorkingSet,
-    rows: &dyn QueryRows,
+    rows: &R,
     key: EntityKey,
     live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
     // Membership is committed storage. A WorkingSet row that is not stored yet
     // is invisible until the host commits `apply_entity_ops`.
-    let Some(rev) = rows.entity_rev(key)? else {
+    let slot = live_slot(live, 0);
+    let Some(rev) = rows.entity_row_into(key, &mut slot.bytes)? else {
         recycle_live(live, 0);
         return Ok(());
     };
-    let slot = live_slot(live, 0);
+    slot.local = key.local_raw;
     if let Some(cached) = ws.get(key) {
-        slot.local = key.local_raw;
         slot.stamp = cached.rev() | WS_STAMP;
         set_bytes(slot, cached.payload());
     } else {
-        slot.local = key.local_raw;
         slot.stamp = rev;
-        if !rows.entity_bytes_into(key, &mut slot.bytes)? {
-            recycle_live(live, 0);
-            return Ok(());
-        }
     }
     recycle_live(live, 1);
     Ok(())
 }
 
-fn load_list(
+fn load_list<R: QueryRows + ?Sized>(
     ws: &WorkingSet,
-    rows: &dyn QueryRows,
+    rows: &R,
     kind: EntityKind,
     parent: Option<EntityKey>,
     live: &mut Vec<LiveRow>,

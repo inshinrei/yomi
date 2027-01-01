@@ -87,6 +87,25 @@ impl yomi_query::QueryRows for StoreRows<'_> {
     ) -> Result<Vec<yomi_query::ListedRow>, yomi_storage::StorageError> {
         yomi_query::QueryRows::list_entities(self.0, kind, parent, limit)
     }
+
+    fn entity_row_into(
+        &self,
+        key: EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, yomi_storage::StorageError> {
+        self.0.entity_row_into(key.kind.0, key.local_raw, out)
+    }
+
+    fn visit_entities(
+        &self,
+        kind: yomi_id::EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), yomi_storage::StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        self.0.visit_entities(kind.0, parent, limit, visit)
+    }
 }
 
 fn key_of(kind: u16, local: u64) -> EntityKey {

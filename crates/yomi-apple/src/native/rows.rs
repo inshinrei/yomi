@@ -4,8 +4,9 @@ use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params
 use yomi_storage::{
     COUNT_ENTITY_SQL, COUNT_OUTBOX_SQL, DELETE_ENTITY_SQL, EntityListRow, INSERT_OUTBOX_SQL,
     LIST_ENTITY_KIND_SQL, LIST_ENTITY_PARENT_SQL, OutboxInsert, OutboxRow,
-    SELECT_ENTITY_PARENT_SQL, SELECT_ENTITY_REV_SQL, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL,
-    StorageError, UPSERT_ENTITY_SQL, put_order_u64, put_u64, take_order_u64, take_u16, take_u64,
+    SELECT_ENTITY_PARENT_SQL, SELECT_ENTITY_REV_BYTES_SQL, SELECT_ENTITY_REV_SQL,
+    SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, StorageError, UPSERT_ENTITY_SQL, put_order_u64, put_u64,
+    take_order_u64, take_u16, take_u64,
 };
 
 use super::sql::{map_err, map_row_err};
@@ -182,6 +183,39 @@ impl<'conn> DomainRead<'conn> {
     ) -> Result<Vec<EntityListRow>, StorageError> {
         list_entities(self.conn, kind, parent, limit)
     }
+
+    pub(crate) fn entity_row_into(
+        &self,
+        kind: u16,
+        local: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(SELECT_ENTITY_REV_BYTES_SQL)
+            .map_err(map_err)?;
+        let found = stmt
+            .query_row(params![i64::from(kind), put_u64(local)], |row| {
+                let rev = row.get::<_, i64>(0)?;
+                let blob = row.get_ref(1)?.as_blob()?;
+                out.clear();
+                out.extend_from_slice(blob);
+                Ok(rev)
+            })
+            .optional()
+            .map_err(map_row_err)?;
+        Ok(found.map(take_u64))
+    }
+
+    pub(crate) fn visit_entities(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        visit_entities(self.conn, kind, parent, limit, visit)
+    }
 }
 
 fn fetch_entity(
@@ -277,6 +311,58 @@ fn list_entities(
         }
     }
     Ok(rows)
+}
+
+fn visit_entities(
+    conn: &Connection,
+    kind: u16,
+    parent: Option<(u16, u64)>,
+    limit: u32,
+    visit: &mut dyn FnMut(u64, u64, &[u8]),
+) -> Result<(), StorageError> {
+    match parent {
+        None => {
+            let mut stmt = conn.prepare_cached(LIST_ENTITY_KIND_SQL).map_err(map_err)?;
+            let mut query = stmt
+                .query(params![i64::from(kind), i64::from(limit)])
+                .map_err(map_err)?;
+            while let Some(row) = query.next().map_err(map_err)? {
+                visit_list_row(row, visit)?;
+            }
+        }
+        Some((parent_kind, parent_local)) => {
+            let mut stmt = conn
+                .prepare_cached(LIST_ENTITY_PARENT_SQL)
+                .map_err(map_err)?;
+            let mut query = stmt
+                .query(params![
+                    i64::from(kind),
+                    i64::from(parent_kind),
+                    put_u64(parent_local),
+                    i64::from(limit)
+                ])
+                .map_err(map_err)?;
+            while let Some(row) = query.next().map_err(map_err)? {
+                visit_list_row(row, visit)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn visit_list_row(
+    row: &rusqlite::Row<'_>,
+    visit: &mut dyn FnMut(u64, u64, &[u8]),
+) -> Result<(), StorageError> {
+    let local = take_u64(row.get::<_, i64>(0).map_err(map_row_err)?);
+    let rev = take_u64(row.get::<_, i64>(4).map_err(map_row_err)?);
+    let blob = row
+        .get_ref(5)
+        .map_err(map_row_err)?
+        .as_blob()
+        .map_err(|_| StorageError::Corrupt)?;
+    visit(local, rev, blob);
+    Ok(())
 }
 
 fn fetch_rev(stmt: &mut Statement<'_>, kind: u16, local: u64) -> Result<Option<u64>, StorageError> {

@@ -123,16 +123,20 @@ impl QueryRows for MemRows {
         Ok(rows)
     }
 
-    fn entity_bytes_into(&self, key: EntityKey, out: &mut Vec<u8>) -> Result<bool, StorageError> {
+    fn entity_row_into(
+        &self,
+        key: EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
         if self.fail == Some(key) {
             return Err(StorageError::Io);
         }
         let Some(row) = self.rows.iter().find(|row| row.key == key) else {
-            return Ok(false);
+            return Ok(None);
         };
         out.clear();
         out.extend_from_slice(&row.bytes);
-        Ok(true)
+        Ok(Some(row.rev))
     }
 
     fn visit_entities(

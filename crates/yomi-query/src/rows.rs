@@ -26,23 +26,28 @@ pub trait QueryRows {
         limit: u32,
     ) -> Result<Vec<ListedRow>, StorageError>;
 
-    /// Fill `out` with the stored payload. Returns `false` when the row is absent.
-    /// The default copies `entity_bytes`. Steady-state drains override this to
-    /// reuse `out`.
-    fn entity_bytes_into(&self, key: EntityKey, out: &mut Vec<u8>) -> Result<bool, StorageError> {
+    /// Fill `out` with the stored payload and return the rev stamp.
+    /// The default reads `entity_rev` and `entity_bytes`.
+    fn entity_row_into(
+        &self,
+        key: EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        let Some(rev) = self.entity_rev(key)? else {
+            return Ok(None);
+        };
         match self.entity_bytes(key)? {
             Some(bytes) => {
                 out.clear();
                 out.extend_from_slice(&bytes);
-                Ok(true)
+                Ok(Some(rev))
             }
-            None => Ok(false),
+            None => Ok(None),
         }
     }
 
     /// Visit at most `limit` stored rows in `(rank, local)` order.
-    /// The default walks `list_entities`. Steady-state drains override this to
-    /// avoid building a fresh `Vec`.
+    /// The default walks `list_entities`.
     fn visit_entities(
         &self,
         kind: EntityKind,
@@ -87,5 +92,24 @@ impl<T: StoreRead + ?Sized> QueryRows for T {
                 bytes: row.bytes,
             })
             .collect())
+    }
+
+    fn entity_row_into(
+        &self,
+        key: EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        StoreRead::entity_row_into(self, key.kind.0, key.local_raw, out)
+    }
+
+    fn visit_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        StoreRead::visit_entities(self, kind.0, parent, limit, visit)
     }
 }

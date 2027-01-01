@@ -59,6 +59,38 @@ pub trait StoreRead: IdRead {
         parent: Option<(u16, u64)>,
         limit: u32,
     ) -> Result<Vec<crate::EntityListRow>, StorageError>;
+    /// Fill `out` with the stored payload and return the rev stamp.
+    /// The default reads `entity_rev` and `entity_bytes`.
+    fn entity_row_into(
+        &self,
+        kind: u16,
+        local: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, StorageError> {
+        let Some(rev) = self.entity_rev(kind, local)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.entity_bytes(kind, local)? else {
+            return Ok(None);
+        };
+        out.clear();
+        out.extend_from_slice(&bytes);
+        Ok(Some(rev))
+    }
+    /// Visit at most `limit` stored rows in `(rank, local)` order.
+    /// The default walks `list_entities`.
+    fn visit_entities(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<(), StorageError> {
+        for row in self.list_entities(kind, parent, limit)? {
+            visit(row.local, row.rev, &row.bytes);
+        }
+        Ok(())
+    }
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
     fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;
     fn outbox_count(&self) -> Result<u64, StorageError>;
