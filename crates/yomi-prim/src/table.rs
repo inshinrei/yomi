@@ -77,11 +77,9 @@ where
 
     /// Swap-remove: move the last entry into the freed slot and rewrite that key's index slot.
     pub fn remove(&mut self, k: &K) -> Option<(K, H, C)> {
-        let slot = self.slot_of(k)?;
+        let slot = self.index.remove(k)?;
         debug_assert!(slot < self.keys.len());
         let last = self.keys.len() - 1;
-        let removed = self.index.remove(k);
-        debug_assert_eq!(removed, Some(slot));
         let key = self.keys.swap_remove(slot);
         let hot = self.hot.swap_remove(slot);
         let cold = self.cold.swap_remove(slot);
