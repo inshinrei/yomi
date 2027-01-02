@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::hash::Hash;
 
-use crate::index::{FixedSlotIndex, clamp_entries};
+use crate::index::FixedSlotIndex;
 use crate::policy::Full;
 
 /// Bounded hot/cold table: dense swap-remove columns plus a key-to-slot index.
@@ -26,9 +26,9 @@ where
     /// Reserves `max_entries` in every column and allocates the index buckets once.
     ///
     /// `max_entries == 0` is allowed: the table stays empty and every new key is `Full`.
-    /// A request above `1 << (usize::BITS - 2)` is clamped so bucket allocation cannot overflow.
+    /// `capacity()` is the value passed here. A request whose columns or buckets cannot
+    /// be allocated fails at reservation, the same way any other `Vec` would.
     pub fn with_capacity(max_entries: usize) -> Self {
-        let max_entries = clamp_entries(max_entries);
         Self {
             keys: Vec::with_capacity(max_entries),
             hot: Vec::with_capacity(max_entries),
@@ -58,10 +58,8 @@ where
     /// New key below the cap: append. New key at the cap: `Err(Full((k, hot, cold)))`.
     #[allow(clippy::type_complexity)] // approved `HotColdTable::insert` signature
     pub fn insert(&mut self, k: K, hot: H, cold: C) -> Result<Option<(H, C)>, Full<(K, H, C)>> {
-        if let Some(slot) = self.index.get(&k)
-            && slot < self.hot.len()
-            && slot < self.cold.len()
-        {
+        if let Some(slot) = self.index.get(&k) {
+            debug_assert!(slot < self.hot.len() && slot < self.cold.len());
             let old_hot = core::mem::replace(&mut self.hot[slot], hot);
             let old_cold = core::mem::replace(&mut self.cold[slot], cold);
             return Ok(Some((old_hot, old_cold)));
@@ -79,15 +77,16 @@ where
 
     /// Swap-remove: move the last entry into the freed slot and rewrite that key's index slot.
     pub fn remove(&mut self, k: &K) -> Option<(K, H, C)> {
-        let slot = self.index.remove(k)?;
-        let last = self.keys.len().checked_sub(1)?;
+        let slot = self.slot_of(k)?;
+        debug_assert!(slot < self.keys.len());
+        let last = self.keys.len() - 1;
+        let removed = self.index.remove(k);
+        debug_assert_eq!(removed, Some(slot));
         let key = self.keys.swap_remove(slot);
         let hot = self.hot.swap_remove(slot);
         let cold = self.cold.swap_remove(slot);
-        if slot != last
-            && let Some(moved) = self.keys.get(slot)
-        {
-            self.index.set_slot(moved, slot);
+        if slot != last {
+            self.index.set_slot(&self.keys[slot], slot);
         }
         Some((key, hot, cold))
     }

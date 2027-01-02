@@ -55,6 +55,7 @@ where
 
     pub(crate) fn insert(&mut self, key: K, slot: usize) {
         let Some(mask) = self.mask() else {
+            debug_assert!(false, "insert into an empty index");
             return;
         };
         let mut i = bucket_of(&key, mask);
@@ -72,16 +73,21 @@ where
                 Some(_) => i = (i + 1) & mask,
             }
         }
+        debug_assert!(false, "index insert exhausted every bucket");
     }
 
     pub(crate) fn set_slot(&mut self, key: &K, slot: usize) {
         let Some(mask) = self.mask() else {
+            debug_assert!(false, "set_slot on an empty index");
             return;
         };
         let mut i = bucket_of(key, mask);
         for _ in 0..self.buckets.len() {
             match &mut self.buckets[i] {
-                None => return,
+                None => {
+                    debug_assert!(false, "set_slot missed the key");
+                    return;
+                }
                 Some((found, stored)) if found == key => {
                     *stored = slot;
                     return;
@@ -89,6 +95,7 @@ where
                 Some(_) => i = (i + 1) & mask,
             }
         }
+        debug_assert!(false, "set_slot exhausted every bucket");
     }
 
     pub(crate) fn remove(&mut self, key: &K) -> Option<usize> {
@@ -131,22 +138,17 @@ where
     }
 }
 
-pub(crate) fn clamp_entries(max_entries: usize) -> usize {
-    let max_half = 1usize << (usize::BITS - 2);
-    if max_entries > max_half {
-        max_half
-    } else {
-        max_entries
-    }
-}
-
 pub(crate) fn bucket_count(max_entries: usize) -> usize {
     if max_entries == 0 {
         return 0;
     }
-    clamp_entries(max_entries)
-        .saturating_mul(2)
-        .next_power_of_two()
+    match max_entries
+        .checked_mul(2)
+        .and_then(usize::checked_next_power_of_two)
+    {
+        Some(count) => count,
+        None => usize::MAX,
+    }
 }
 
 fn bucket_of<K: Hash + ?Sized>(key: &K, mask: usize) -> usize {
