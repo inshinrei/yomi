@@ -75,11 +75,8 @@ pub trait QueryRows {
         })
     }
 
-    /// `(rank, rev)` for one stored row. Default is a miss.
-    fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
-        let _ = key;
-        Ok(None)
-    }
+    /// `(rank, rev)` for one stored row.
+    fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError>;
 
     /// Visit at most `limit` `(local, rank, rev)` stamps for a keyset page.
     fn visit_page_stamps(
@@ -89,10 +86,10 @@ pub trait QueryRows {
         scan: PageScan,
         limit: u32,
         visit: &mut dyn FnMut(u64, u64, u64),
-    ) -> Result<(), StorageError> {
-        let _ = (kind, parent, scan, limit, visit);
-        Ok(())
-    }
+    ) -> Result<(), StorageError>;
+
+    /// Stored parent of one row. Parent windows reject a foreign anchor with this.
+    fn entity_parent(&self, key: EntityKey) -> Result<Option<EntityKey>, StorageError>;
 }
 
 impl<T: StoreRead + ?Sized> QueryRows for T {
@@ -171,5 +168,16 @@ impl<T: StoreRead + ?Sized> QueryRows for T {
     ) -> Result<(), StorageError> {
         let parent = parent.map(|key| (key.kind.0, key.local_raw));
         StoreRead::visit_page_stamps(self, kind.0, parent, scan, limit, visit)
+    }
+
+    fn entity_parent(&self, key: EntityKey) -> Result<Option<EntityKey>, StorageError> {
+        Ok(
+            StoreRead::entity_parent(self, key.kind.0, key.local_raw)?.map(|(kind, local)| {
+                EntityKey {
+                    kind: EntityKind(kind),
+                    local_raw: local,
+                }
+            }),
+        )
     }
 }

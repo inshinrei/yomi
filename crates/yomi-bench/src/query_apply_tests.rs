@@ -87,6 +87,38 @@ impl yomi_query::QueryRows for StoreRows<'_> {
         let parent = parent.map(|key| (key.kind.0, key.local_raw));
         self.0.visit_stamps(kind.0, parent, limit, visit)
     }
+
+    fn entity_order(
+        &self,
+        key: EntityKey,
+    ) -> Result<Option<(u64, u64)>, yomi_storage::StorageError> {
+        self.0.entity_order(key.kind.0, key.local_raw)
+    }
+
+    fn visit_page_stamps(
+        &self,
+        kind: yomi_id::EntityKind,
+        parent: Option<EntityKey>,
+        scan: yomi_storage::PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), yomi_storage::StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        self.0.visit_page_stamps(kind.0, parent, scan, limit, visit)
+    }
+
+    fn entity_parent(
+        &self,
+        key: EntityKey,
+    ) -> Result<Option<EntityKey>, yomi_storage::StorageError> {
+        Ok(self
+            .0
+            .entity_parent(key.kind.0, key.local_raw)?
+            .map(|(kind, local)| EntityKey {
+                kind: yomi_id::EntityKind(kind),
+                local_raw: local,
+            }))
+    }
 }
 
 fn to_storage(op: &DbOp) -> EntityWriteOp<'_> {

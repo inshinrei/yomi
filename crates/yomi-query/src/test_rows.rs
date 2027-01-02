@@ -166,6 +166,14 @@ impl QueryRows for MemRows {
         Ok(())
     }
 
+    fn entity_parent(&self, key: EntityKey) -> Result<Option<EntityKey>, StorageError> {
+        Ok(self
+            .rows
+            .iter()
+            .find(|row| row.key == key)
+            .and_then(|row| row.parent))
+    }
+
     fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
         if self.fail == Some(key) {
             return Err(StorageError::Io);

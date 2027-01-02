@@ -3,14 +3,21 @@ use yomi_storage::{PageScan, StorageError};
 use crate::rows::QueryRows;
 use crate::window::{Gap, Hot, Island, ListWindow, order_of};
 
+/// Seed the hole from the surviving island bounds after a jump.
+///
+/// `newer_lo` is the oldest stored row of the retained latest island, not
+/// `nth_newest(page_size)`. A short latest page still leaves the hole.
 pub(crate) fn seed_gap(window: &mut ListWindow) {
     window.gap = None;
-    let Some(newer_lo) = nth_newest(window, usize::from(window.spec.page_size)) else {
+    let Some(newer_lo) = window.latest_lo else {
         return;
     };
     let Some(older_hi) = max_before(window, newer_lo) else {
         return;
     };
+    if older_hi >= newer_lo {
+        return;
+    }
     window.gap = Some(Gap { older_hi, newer_lo });
 }
 
@@ -21,23 +28,15 @@ pub(crate) fn recompute_gap<R: QueryRows + ?Sized>(
     let Some(gap) = window.gap else {
         return Ok(());
     };
-    let Some(older_hi) = refresh_older_hi(window, gap) else {
+    let Some(older_hi) = max_where(window, |order| order < gap.newer_lo) else {
         window.gap = None;
         return Ok(());
     };
-    let Some(newer_lo) = refresh_newer_lo(window, gap) else {
+    let Some(newer_lo) = min_where(window, |order| order > gap.older_hi) else {
         window.gap = None;
         return Ok(());
     };
-    let Some(hot) = window.table.get_hot(&older_hi).copied() else {
-        window.gap = None;
-        return Ok(());
-    };
-    let Some(newer_hot) = window.table.get_hot(&newer_lo).copied() else {
-        window.gap = None;
-        return Ok(());
-    };
-    if order_of(hot, older_hi) >= order_of(newer_hot, newer_lo) {
+    if older_hi >= newer_lo {
         window.gap = None;
         return Ok(());
     }
@@ -46,11 +45,11 @@ pub(crate) fn recompute_gap<R: QueryRows + ?Sized>(
         window.kind,
         window.parent,
         PageScan::NewerThan {
-            rank: hot.rank,
-            local: older_hi,
+            rank: older_hi.0,
+            local: older_hi.1,
         },
         1,
-        &mut |local, _, _| next = Some(local),
+        &mut |local, rank, _| next = Some((rank, local)),
     )?;
     if next == Some(newer_lo) {
         window.gap = None;
@@ -66,7 +65,7 @@ pub(crate) fn island_ends(window: &ListWindow, island: Island) -> Option<((u64, 
     let keys = window.table.keys_slice();
     let hot = window.table.hot_slice();
     for (slot, key) in keys.iter().copied().enumerate() {
-        if !in_island(window, island, hot[slot], key) {
+        if !in_island(island, hot[slot], key) {
             continue;
         }
         let current = order_of(hot[slot], key);
@@ -80,76 +79,24 @@ pub(crate) fn island_ends(window: &ListWindow, island: Island) -> Option<((u64, 
     Some((lo?, hi?))
 }
 
-pub(crate) fn in_island(window: &ListWindow, island: Island, hot: Hot, local: u64) -> bool {
+pub(crate) fn in_island(island: Island, hot: Hot, local: u64) -> bool {
     let order = order_of(hot, local);
     match island {
         Island::All => true,
-        Island::Older(gap) => window
-            .table
-            .get_hot(&gap.older_hi)
-            .is_some_and(|held| order <= order_of(*held, gap.older_hi)),
-        Island::Newer(gap) => window
-            .table
-            .get_hot(&gap.newer_lo)
-            .is_some_and(|held| order >= order_of(*held, gap.newer_lo)),
+        Island::Older(gap) => order <= gap.older_hi,
+        Island::Newer(gap) => order >= gap.newer_lo,
     }
 }
 
-fn nth_newest(window: &ListWindow, n: usize) -> Option<u64> {
-    let tail = max_key(window)?;
-    let mut bound = order_of(*window.table.get_hot(&tail)?, tail);
-    let mut local = tail;
-    for _ in 1..n {
-        let mut next: Option<(u64, u64)> = None;
-        let keys = window.table.keys_slice();
-        let hot = window.table.hot_slice();
-        for (slot, key) in keys.iter().copied().enumerate() {
-            let current = order_of(hot[slot], key);
-            if current < bound && next.is_none_or(|held| current > held) {
-                next = Some(current);
-            }
-        }
-        let Some(next) = next else {
-            break;
-        };
-        bound = next;
-        local = next.1;
-    }
-    Some(local)
+pub(crate) fn record_latest_lo(window: &mut ListWindow) {
+    window.latest_lo = min_key(window);
 }
 
-fn max_before(window: &ListWindow, newer_lo: u64) -> Option<u64> {
-    let newer = window.table.get_hot(&newer_lo).copied()?;
-    let cut = order_of(newer, newer_lo);
-    max_where(window, |order| order < cut)
+fn max_before(window: &ListWindow, newer_lo: (u64, u64)) -> Option<(u64, u64)> {
+    max_where(window, |order| order < newer_lo)
 }
 
-fn refresh_older_hi(window: &ListWindow, gap: Gap) -> Option<u64> {
-    let cut = window
-        .table
-        .get_hot(&gap.newer_lo)
-        .map(|hot| order_of(*hot, gap.newer_lo))?;
-    max_where(window, |order| order < cut)
-}
-
-fn refresh_newer_lo(window: &ListWindow, gap: Gap) -> Option<u64> {
-    let cut = window
-        .table
-        .get_hot(&gap.older_hi)
-        .map(|hot| order_of(*hot, gap.older_hi))?;
-    let mut best: Option<(u64, u64)> = None;
-    let keys = window.table.keys_slice();
-    let hot = window.table.hot_slice();
-    for (slot, key) in keys.iter().copied().enumerate() {
-        let current = order_of(hot[slot], key);
-        if current > cut && best.is_none_or(|held| current < held) {
-            best = Some(current);
-        }
-    }
-    best.map(|(_, local)| local)
-}
-
-fn max_where(window: &ListWindow, keep: impl Fn((u64, u64)) -> bool) -> Option<u64> {
+fn max_where(window: &ListWindow, keep: impl Fn((u64, u64)) -> bool) -> Option<(u64, u64)> {
     let mut best: Option<(u64, u64)> = None;
     let keys = window.table.keys_slice();
     let hot = window.table.hot_slice();
@@ -159,9 +106,22 @@ fn max_where(window: &ListWindow, keep: impl Fn((u64, u64)) -> bool) -> Option<u
             best = Some(current);
         }
     }
-    best.map(|(_, local)| local)
+    best
 }
 
-fn max_key(window: &ListWindow) -> Option<u64> {
-    max_where(window, |_| true)
+fn min_where(window: &ListWindow, keep: impl Fn((u64, u64)) -> bool) -> Option<(u64, u64)> {
+    let mut best: Option<(u64, u64)> = None;
+    let keys = window.table.keys_slice();
+    let hot = window.table.hot_slice();
+    for (slot, key) in keys.iter().copied().enumerate() {
+        let current = order_of(hot[slot], key);
+        if keep(current) && best.is_none_or(|held| current < held) {
+            best = Some(current);
+        }
+    }
+    best
+}
+
+fn min_key(window: &ListWindow) -> Option<(u64, u64)> {
+    min_where(window, |_| true)
 }

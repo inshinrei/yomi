@@ -8,6 +8,7 @@ pub enum StorageError {
     Io,
     Constraint,
     Closed,
+    Unsupported,
 }
 
 /// What an open database keeps after the process exits.

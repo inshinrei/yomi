@@ -1,6 +1,8 @@
 use yomi_core::DbOp;
 use yomi_id::{EntityKey, EntityKind};
 
+use crate::window::WindowSpec;
+
 /// Live-query cap. Matches the inline `DirtyBitset<4>` width reserved for F-028.
 pub const MAX_QUERIES: usize = 256;
 
@@ -22,6 +24,12 @@ pub enum QuerySpec {
     },
     Key {
         key: EntityKey,
+    },
+    /// Live list window. Caps and eviction live in `WindowSpec`.
+    Window {
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        spec: WindowSpec,
     },
 }
 

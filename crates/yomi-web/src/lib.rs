@@ -51,6 +51,9 @@ pub use store::WebStore;
 mod tests_choice;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
+mod tests_page;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests_rank;
 
 const _: () = assert!(yomi_storage::ID_TEXT_MAX_BYTES == yomi_id::REMOTE_TEXT_MAX_BYTES);

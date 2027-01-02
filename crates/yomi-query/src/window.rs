@@ -60,10 +60,12 @@ pub(crate) struct Hot {
     pub(crate) seen: u32,
 }
 
+/// Gap edges are `(rank, local)` order keys. A deleted boundary row shrinks
+/// the island; the stored key still names the hole.
 #[derive(Clone, Copy)]
 pub(crate) struct Gap {
-    pub(crate) older_hi: u64,
-    pub(crate) newer_lo: u64,
+    pub(crate) older_hi: (u64, u64),
+    pub(crate) newer_lo: (u64, u64),
 }
 
 /// One list window backed by `HotColdTable`. Persistent keys are locals, never slots.
@@ -82,6 +84,7 @@ pub struct ListWindow {
     pub(crate) gap: Option<Gap>,
     pub(crate) follow_latest: bool,
     pub(crate) latest_limit: u16,
+    pub(crate) latest_lo: Option<(u64, u64)>,
     pub(crate) primed: bool,
     pub(crate) load_buf: Vec<(u64, u64, u64)>,
     pub(crate) older_buf: Vec<(u64, u64, u64)>,
@@ -136,6 +139,7 @@ impl ListWindow {
             gap: None,
             follow_latest: false,
             latest_limit: spec.page_size,
+            latest_lo: None,
             primed: false,
             load_buf: Vec::with_capacity(cap),
             older_buf: Vec::with_capacity(cap),
@@ -165,7 +169,7 @@ impl ListWindow {
     }
 
     pub fn gap_bounds(&self) -> Option<(u64, u64)> {
-        self.gap.map(|gap| (gap.older_hi, gap.newer_lo))
+        self.gap.map(|gap| (gap.older_hi.1, gap.newer_lo.1))
     }
 
     pub fn spec(&self) -> WindowSpec {
@@ -180,6 +184,15 @@ impl ListWindow {
     ) -> Result<Option<Delta>, StorageError> {
         crate::window_load::apply_page(self, rows, req)?;
         Ok(crate::window_project::project(self))
+    }
+
+    /// Apply a page request without projecting. The engine drains the delta.
+    pub fn apply<R: QueryRows + ?Sized>(
+        &mut self,
+        rows: &R,
+        req: PageRequest,
+    ) -> Result<(), StorageError> {
+        crate::window_load::apply_page(self, rows, req)
     }
 
     /// Re-read stored keys after writes. Latest windows also pick up newer rows.

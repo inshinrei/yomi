@@ -63,15 +63,25 @@ pub enum QueryError {
 
 const _: () = assert!(REQUERY_DIRTY_THRESHOLD.is_none());
 
+#[cfg(all(not(test), target_pointer_width = "64"))]
+const _: () =
+    assert!(core::mem::size_of::<ListWindow>() == 504 && core::mem::align_of::<ListWindow>() == 8);
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () =
+    assert!(core::mem::size_of::<ListWindow>() == 520 && core::mem::align_of::<ListWindow>() == 8);
+#[cfg(all(not(test), target_pointer_width = "32"))]
+const _: () =
+    assert!(core::mem::size_of::<ListWindow>() == 312 && core::mem::align_of::<ListWindow>() == 8);
+
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(size_of::<QueryId>() == 4 && align_of::<QueryId>() == 4);
     assert!(size_of::<QueryError>() == 1 && align_of::<QueryError>() == 1);
-    assert!(size_of::<QuerySpec>() == 32 && align_of::<QuerySpec>() == 8);
+    assert!(size_of::<QuerySpec>() == 40 && align_of::<QuerySpec>() == 8);
     assert!(size_of::<EvictionEdge>() == 1 && align_of::<EvictionEdge>() == 1);
     assert!(size_of::<WindowSpec>() == 12 && align_of::<WindowSpec>() == 4);
     assert!(size_of::<PageRequest>() == 24 && align_of::<PageRequest>() == 8);
-    assert!(size_of::<engine::QuerySlot>() == 40 && align_of::<engine::QuerySlot>() == 8);
+    assert!(size_of::<engine::QuerySlot>() == 48 && align_of::<engine::QuerySlot>() == 8);
     assert!(size_of::<engine::QuerySlot>() <= 128);
     assert!(size_of::<DeltaHeader>() == 24 && align_of::<DeltaHeader>() == 8);
 };
@@ -84,7 +94,9 @@ const _: () = {
     assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
     assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
     assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
-    assert!(size_of::<QueryEngine>() == 5688 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 5712 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<window::Hot>() == 32 && align_of::<window::Hot>() == 8);
+    assert!(size_of::<SortScratch>() == 24 && align_of::<SortScratch>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 24);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 24);
@@ -102,7 +114,7 @@ const _: () = {
     assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
     assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
     assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
-    assert!(size_of::<QueryEngine>() == 5552 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 5568 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 12);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 4);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 12);
@@ -126,5 +138,7 @@ mod test_rows;
 mod tests;
 #[cfg(test)]
 mod window_prop;
+#[cfg(test)]
+mod window_review_tests;
 #[cfg(test)]
 mod window_tests;

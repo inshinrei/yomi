@@ -61,6 +61,10 @@ impl QueryRows for MemRows {
             .collect())
     }
 
+    fn entity_parent(&self, _key: EntityKey) -> Result<Option<EntityKey>, StorageError> {
+        Ok(None)
+    }
+
     fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
         Ok(self
             .rows
@@ -181,6 +185,8 @@ fn unchanged_refresh_projects_with_no_alloc() {
 
 #[test]
 fn scroll_soak_heap_stays_within_warmup() {
+    static SOAK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SOAK.lock().unwrap_or_else(|poison| poison.into_inner());
     let rows = MemRows::fill(400);
     let mut window = open_window();
     window
@@ -205,15 +211,33 @@ fn scroll_soak_heap_stays_within_warmup() {
 }
 
 fn scroll(window: &mut ListWindow, rows: &MemRows, step: u64) {
-    if step % 2 == 0 {
-        let cursor = window.painted_ids().first().copied().unwrap_or(1);
-        window
-            .page(rows, PageRequest::OlderThan { cursor, limit: 10 })
-            .expect("older");
-    } else {
-        let cursor = window.painted_ids().last().copied().unwrap_or(1);
-        window
-            .page(rows, PageRequest::NewerThan { cursor, limit: 10 })
-            .expect("newer");
+    match step % 4 {
+        0 => {
+            let cursor = window.painted_ids().first().copied().unwrap_or(1);
+            window
+                .page(rows, PageRequest::OlderThan { cursor, limit: 10 })
+                .expect("older");
+        }
+        1 => {
+            let cursor = window.painted_ids().last().copied().unwrap_or(1);
+            window
+                .page(rows, PageRequest::NewerThan { cursor, limit: 10 })
+                .expect("newer");
+        }
+        2 => {
+            window
+                .page(
+                    rows,
+                    PageRequest::AroundAnchor {
+                        anchor: key(40 + (step % 80)),
+                        before: 8,
+                        after: 8,
+                    },
+                )
+                .expect("jump");
+        }
+        _ => {
+            window.refresh(rows).expect("refresh");
+        }
     }
 }

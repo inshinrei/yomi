@@ -82,6 +82,9 @@ pub(crate) fn project(window: &mut ListWindow) -> Option<Delta> {
     }
     let order_changed = window.painted != window.next_painted;
     let first = !window.primed;
+    if first && window.next_painted.is_empty() && upserted.is_empty() && removed.is_empty() {
+        return None;
+    }
     if !first && upserted.is_empty() && removed.is_empty() && !order_changed {
         commit_painted(window);
         return None;
@@ -126,18 +129,7 @@ fn in_painted_set(window: &ListWindow, hot: Hot, local: u64) -> bool {
         return true;
     };
     let order = order_of(hot, local);
-    let older = window
-        .table
-        .get_hot(&gap.older_hi)
-        .map(|held| order_of(*held, gap.older_hi));
-    let newer = window
-        .table
-        .get_hot(&gap.newer_lo)
-        .map(|held| order_of(*held, gap.newer_lo));
-    match (older, newer) {
-        (Some(older), Some(newer)) => order <= older || order >= newer,
-        _ => true,
-    }
+    order <= gap.older_hi || order >= gap.newer_lo
 }
 
 fn unchanged(window: &ListWindow, local: u64, stamp: u64) -> bool {

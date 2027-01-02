@@ -20,20 +20,19 @@ pub(crate) fn apply_page<R: QueryRows + ?Sized>(
         }
         PageRequest::NewerThan { cursor, limit } => {
             window.edge = EvictionEdge::EvictOldest;
-            load_cursor(window, rows, cursor, page_limit(window.spec, limit), true)?;
-            if window.follow_latest {
-                window.follow_latest = at_tail(window, rows)?;
-            }
-            Ok(())
+            load_cursor(window, rows, cursor, page_limit(window.spec, limit), true)
         }
         PageRequest::AroundAnchor {
             anchor,
             before,
             after,
-        } => load_anchor(window, rows, anchor.local_raw, before, after),
+        } => load_anchor(window, rows, anchor, before, after),
     }?;
     if matches!(req, PageRequest::AroundAnchor { .. }) || window.gap.is_some() {
         recompute_gap(window, rows)?;
+    }
+    if matches!(req, PageRequest::NewerThan { .. }) {
+        window.follow_latest = window.gap.is_none() && at_tail(window, rows)?;
     }
     Ok(())
 }
@@ -62,6 +61,7 @@ fn load_latest<R: QueryRows + ?Sized>(
     window.follow_latest = true;
     window.latest_limit = limit;
     window.gap = None;
+    window.latest_lo = None;
     window.edge = EvictionEdge::EvictOldest;
     fill_buf(window, rows, PageScan::Latest, u32::from(limit))?;
     sync_from_buf(window, rows, Island::All)
@@ -74,8 +74,12 @@ fn load_cursor<R: QueryRows + ?Sized>(
     limit: u16,
     newer: bool,
 ) -> Result<(), StorageError> {
-    let Some((rank, _)) = rows.entity_order(key_of(window.kind, cursor))? else {
-        return Ok(());
+    let rank = if let Some(hot) = window.table.get_hot(&cursor) {
+        hot.rank
+    } else if let Some((rank, _)) = rows.entity_order(key_of(window.kind, cursor))? {
+        rank
+    } else {
+        return Err(StorageError::Constraint);
     };
     let scan = if newer {
         PageScan::NewerThan {
@@ -95,15 +99,24 @@ fn load_cursor<R: QueryRows + ?Sized>(
 fn load_anchor<R: QueryRows + ?Sized>(
     window: &mut ListWindow,
     rows: &R,
-    anchor: u64,
+    anchor: yomi_id::EntityKey,
     before: u16,
     after: u16,
 ) -> Result<(), StorageError> {
+    if anchor.kind != window.kind {
+        return Err(StorageError::Constraint);
+    }
     window.follow_latest = false;
     window.edge = window.spec.eviction;
-    let Some((rank, rev)) = rows.entity_order(key_of(window.kind, anchor))? else {
+    let Some((rank, rev)) = rows.entity_order(anchor)? else {
         return Ok(());
     };
+    if let Some(parent) = window.parent
+        && rows.entity_parent(anchor)? != Some(parent)
+    {
+        return Err(StorageError::Constraint);
+    }
+    let anchor = anchor.local_raw;
     let keep_latest = latest_island(window);
     fill_buf(
         window,
@@ -131,6 +144,7 @@ fn load_anchor<R: QueryRows + ?Sized>(
         clear_table(window);
     } else {
         retain_latest_island(window, keep_latest);
+        crate::window_gap::record_latest_lo(window);
     }
     ingest_one(window, rows, anchor, rank, rev)?;
     window.load_buf.clear();
@@ -146,7 +160,13 @@ fn load_anchor<R: QueryRows + ?Sized>(
             PageScan::Latest,
             u32::from(window.spec.page_size.min(window.spec.painted_cap)),
         )?;
+        let latest_lo = window
+            .load_buf
+            .iter()
+            .map(|&(local, rank, _)| (rank, local))
+            .min();
         ingest_buf(window, rows)?;
+        window.latest_lo = latest_lo;
     }
     seed_gap(window);
     Ok(())
@@ -258,7 +278,7 @@ fn sync_from_buf<R: QueryRows + ?Sized>(
     let keys = window.table.keys_slice();
     let hot = window.table.hot_slice();
     for (slot, key) in keys.iter().copied().enumerate() {
-        if crate::window_gap::in_island(window, island, hot[slot], key) && hot[slot].seen != mark {
+        if crate::window_gap::in_island(island, hot[slot], key) && hot[slot].seen != mark {
             window.key_buf.push(key);
         }
     }

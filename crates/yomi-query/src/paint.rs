@@ -93,6 +93,7 @@ pub(crate) fn load_live<R: QueryRows + ?Sized>(
     match spec {
         QuerySpec::Key { key } => load_keyed(rows, key, live),
         QuerySpec::List { kind, parent } => load_list(rows, kind, parent, painted, live),
+        QuerySpec::Window { .. } => Ok(()),
     }
 }
 

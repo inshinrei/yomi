@@ -9,6 +9,7 @@ use crate::interest::{BitPool, InterestTable};
 use crate::paint::{DrainScratch, LiveRow, MEMBERSHIP_CAP, Painted, diff_delta, load_live};
 use crate::rows::QueryRows;
 use crate::spec::{MAX_QUERIES, QuerySpec, op_key, op_parent_write};
+use crate::window::{ListWindow, PageRequest};
 use crate::{QueryError, QueryId};
 
 const MAX_GENERATION: u32 = 0x00ff_ffff;
@@ -33,6 +34,7 @@ pub struct QueryEngine {
     generations: [u32; MAX_QUERIES],
     versions: [u64; MAX_QUERIES],
     painted: Vec<Painted>,
+    windows: Vec<Option<Box<ListWindow>>>,
     scratch: DrainScratch,
     pending: Vec<(usize, QueryId, Vec<LiveRow>)>,
 }
@@ -57,6 +59,7 @@ impl QueryEngine {
             generations: [0; MAX_QUERIES],
             versions: [0; MAX_QUERIES],
             painted: vec![Painted::default(); MAX_QUERIES],
+            windows: (0..MAX_QUERIES).map(|_| None).collect(),
             scratch: DrainScratch::default(),
             pending: Vec::with_capacity(MAX_QUERIES),
         }
@@ -83,6 +86,12 @@ impl QueryEngine {
             let key = self.slots.insert(QuerySlot { spec, bit, id });
             self.owners[index] = Some(key);
             self.painted[index].clear();
+            self.windows[index] = match spec {
+                QuerySpec::Window { kind, parent, spec } => {
+                    Some(Box::new(ListWindow::new(id, kind, parent, spec)))
+                }
+                QuerySpec::List { .. } | QuerySpec::Key { .. } => None,
+            };
             self.watch(spec, index);
             self.dirty.mark(index);
             return Ok(id);
@@ -99,6 +108,7 @@ impl QueryEngine {
         self.dirty.clear(index);
         self.owners[index] = None;
         self.painted[index].clear();
+        self.windows[index] = None;
         if self.generations[index] < MAX_GENERATION {
             self.bits.give(slot.bit);
         }
@@ -175,6 +185,9 @@ impl QueryEngine {
             let Some(slot) = self.slots.get(key) else {
                 continue;
             };
+            if matches!(slot.spec, QuerySpec::Window { .. }) {
+                continue;
+            }
             if used == self.pending.len() {
                 debug_assert!(self.pending.len() < MAX_QUERIES);
                 self.pending
@@ -192,6 +205,10 @@ impl QueryEngine {
                 return Err(err);
             }
             used += 1;
+        }
+        if let Err(err) = self.drain_windows(rows, out) {
+            out.clear();
+            return Err(err);
         }
         for index in 0..used {
             core::mem::swap(&mut self.scratch.live, &mut self.pending[index].2);
@@ -217,6 +234,54 @@ impl QueryEngine {
         }
         self.dirty.clear_all();
         Ok(())
+    }
+
+    /// Apply a page request on a windowed subscription. The next drain emits the delta.
+    pub fn page<R: QueryRows + ?Sized>(
+        &mut self,
+        id: QueryId,
+        rows: &R,
+        req: PageRequest,
+    ) -> Result<(), StorageError> {
+        let Some((index, _, slot)) = self.live_slot(id) else {
+            return Ok(());
+        };
+        if !matches!(slot.spec, QuerySpec::Window { .. }) {
+            return Err(StorageError::Constraint);
+        }
+        let Some(window) = self.windows[index].as_mut() else {
+            return Err(StorageError::Corrupt);
+        };
+        window.apply(rows, req)?;
+        self.dirty.mark(index);
+        Ok(())
+    }
+
+    fn drain_windows<R: QueryRows + ?Sized>(
+        &mut self,
+        rows: &R,
+        out: &mut Vec<Delta>,
+    ) -> Result<(), StorageError> {
+        for bit in 0..MAX_QUERIES {
+            if self.windows[bit].is_none() || !self.dirty_has(bit) {
+                continue;
+            }
+            let Some(window) = self.windows[bit].as_mut() else {
+                continue;
+            };
+            crate::window_load::refresh(window, rows)?;
+            let version = self.versions[bit].saturating_add(1);
+            if let Some(mut delta) = crate::window_project::project(window) {
+                delta.version = version;
+                out.push(delta);
+                self.versions[bit] = version;
+            }
+        }
+        Ok(())
+    }
+
+    fn dirty_has(&self, bit: usize) -> bool {
+        self.dirty.iter_ones().any(|held| held == bit)
     }
 
     fn live_slot(&self, id: QueryId) -> Option<(usize, DefaultKey, QuerySlot)> {
@@ -271,6 +336,17 @@ impl QueryEngine {
                 self.parent_kinds.insert_bit(kind, bit);
             }
             QuerySpec::List { kind, parent: None } => self.kinds.insert_bit(kind, bit),
+            QuerySpec::Window {
+                kind,
+                parent: Some(parent),
+                ..
+            } => {
+                self.parents.insert_bit((kind, parent), bit);
+                self.parent_kinds.insert_bit(kind, bit);
+            }
+            QuerySpec::Window {
+                kind, parent: None, ..
+            } => self.kinds.insert_bit(kind, bit),
             QuerySpec::Key { key } => self.keys.insert_bit(key, bit),
         }
     }
@@ -285,6 +361,17 @@ impl QueryEngine {
                 self.parent_kinds.remove_bit(kind, bit);
             }
             QuerySpec::List { kind, parent: None } => self.kinds.remove_bit(kind, bit),
+            QuerySpec::Window {
+                kind,
+                parent: Some(parent),
+                ..
+            } => {
+                self.parents.remove_bit((kind, parent), bit);
+                self.parent_kinds.remove_bit(kind, bit);
+            }
+            QuerySpec::Window {
+                kind, parent: None, ..
+            } => self.kinds.remove_bit(kind, bit),
             QuerySpec::Key { key } => self.keys.remove_bit(key, bit),
         }
     }
@@ -299,11 +386,15 @@ impl QueryEngine {
             && self.dirty.iter_ones().next().is_none()
             && self.owners.iter().all(Option::is_none)
             && self.painted.iter().all(|painted| painted.ids.is_empty())
+            && self.windows.iter().all(Option::is_none)
     }
 
     #[cfg(test)]
     pub(crate) fn painted_ids(&self, id: QueryId) -> Option<&[u64]> {
         let (index, _, _) = self.live_slot(id)?;
+        if let Some(window) = self.windows[index].as_ref() {
+            return Some(window.painted_ids());
+        }
         Some(&self.painted[index].ids)
     }
 

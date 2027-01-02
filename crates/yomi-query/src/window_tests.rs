@@ -120,7 +120,6 @@ fn jump_to_message_creates_sparse_window_and_heals_on_scroll() {
             .painted_ids()
             .windows(2)
             .all(|pair| pair[1] == pair[0] + 1)
-            || window.painted_len() <= 200
     );
 }
 
@@ -281,6 +280,12 @@ impl QueryRows for CountRows<'_> {
     ) -> Result<Option<u64>, yomi_storage::StorageError> {
         self.row_into.set(self.row_into.get() + 1);
         self.inner.entity_row_into(key, out)
+    }
+    fn entity_parent(
+        &self,
+        key: yomi_id::EntityKey,
+    ) -> Result<Option<yomi_id::EntityKey>, yomi_storage::StorageError> {
+        self.inner.entity_parent(key)
     }
 }
 
