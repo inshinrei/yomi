@@ -42,3 +42,20 @@ FROM entity INDEXED BY entity_parent_rank
 WHERE kind = ?1 AND parent_kind = ?2 AND parent_local = ?3
   AND (rank, local_order) > (?4, ?5)
 ORDER BY rank, local_order LIMIT ?6";
+
+/// Kind-wide stamps inside inclusive `(rank, local_order)` bounds.
+pub const PAGE_KIND_RANGE_SQL: &str = "\
+SELECT local, rank, rev
+FROM entity WHERE kind = ?1
+  AND (rank, local_order) >= (?2, ?3)
+  AND (rank, local_order) <= (?4, ?5)
+ORDER BY rank, local_order LIMIT ?6";
+
+/// Parent-scoped stamps inside inclusive `(rank, local_order)` bounds.
+pub const PAGE_PARENT_RANGE_SQL: &str = "\
+SELECT local, rank, rev
+FROM entity INDEXED BY entity_parent_rank
+WHERE kind = ?1 AND parent_kind = ?2 AND parent_local = ?3
+  AND (rank, local_order) >= (?4, ?5)
+  AND (rank, local_order) <= (?6, ?7)
+ORDER BY rank, local_order LIMIT ?8";

@@ -77,19 +77,15 @@ impl QueryRows for MemRows {
         limit: u32,
         visit: &mut dyn FnMut(u64, u64, u64),
     ) -> Result<(), StorageError> {
-        let mut order: Vec<usize> = (0..self.rows.len()).collect();
-        order.sort_by_key(|index| (self.rows[*index].1, self.rows[*index].0));
         match scan {
             PageScan::Latest => {
-                for index in order.into_iter().rev().take(limit as usize) {
-                    let row = &self.rows[index];
+                for row in self.rows.iter().rev().take(limit as usize) {
                     visit(row.0, row.1, row.2);
                 }
             }
             PageScan::OlderThan { rank, local } => {
                 let mut seen = 0;
-                for index in order.into_iter().rev() {
-                    let row = &self.rows[index];
+                for row in self.rows.iter().rev() {
                     if (row.1, row.0) < (rank, local) {
                         visit(row.0, row.1, row.2);
                         seen += 1;
@@ -101,9 +97,26 @@ impl QueryRows for MemRows {
             }
             PageScan::NewerThan { rank, local } => {
                 let mut seen = 0;
-                for index in order {
-                    let row = &self.rows[index];
+                for row in &self.rows {
                     if (row.1, row.0) > (rank, local) {
+                        visit(row.0, row.1, row.2);
+                        seen += 1;
+                        if seen >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
+            PageScan::Between {
+                lo_rank,
+                lo_local,
+                hi_rank,
+                hi_local,
+            } => {
+                let mut seen = 0;
+                for row in &self.rows {
+                    let key = (row.1, row.0);
+                    if key >= (lo_rank, lo_local) && key <= (hi_rank, hi_local) {
                         visit(row.0, row.1, row.2);
                         seen += 1;
                         if seen >= limit {
@@ -151,6 +164,19 @@ fn phase1_hot_scan_allocates_nothing() {
     let guard = NoAllocGuard::new();
     window.scan_phase1();
     drop(guard);
+}
+
+#[test]
+fn unchanged_refresh_projects_with_no_alloc() {
+    let rows = MemRows::fill(200);
+    let mut window = open_window();
+    window
+        .page(&rows, PageRequest::Latest { limit: 50 })
+        .expect("latest");
+    let guard = NoAllocGuard::new();
+    let delta = window.refresh(&rows).expect("refresh");
+    drop(guard);
+    assert!(delta.is_none());
 }
 
 #[test]

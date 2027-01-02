@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use yomi_storage::{
     EntityParentWrite, EntityRankWrite, ID_MIGRATIONS, PAGE_KIND_LATEST_SQL, PAGE_KIND_NEWER_SQL,
-    PAGE_KIND_OLDER_SQL, PageScan, SCHEMA_VERSION, StoragePort, put_order_u64,
+    PAGE_KIND_OLDER_SQL, PAGE_KIND_RANGE_SQL, PageScan, SCHEMA_VERSION, StoragePort, put_order_u64,
 };
 
 use super::store::NativeStore;
@@ -72,7 +72,19 @@ fn page_sql_uses_the_v11_covering_rank_index() {
         PAGE_KIND_NEWER_SQL,
         &[3, put_order_u64(5), put_order_u64(5), 4],
     );
-    for plan in [&latest, &older, &newer] {
+    let range = explain(
+        &store,
+        PAGE_KIND_RANGE_SQL,
+        &[
+            3,
+            put_order_u64(2),
+            put_order_u64(2),
+            put_order_u64(6),
+            put_order_u64(6),
+            8,
+        ],
+    );
+    for plan in [&latest, &older, &newer, &range] {
         assert!(plan.contains("entity_kind_rank"), "plan: {plan}");
         assert!(!plan.contains("USE TEMP B-TREE"), "plan: {plan}");
     }

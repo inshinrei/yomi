@@ -8,6 +8,7 @@ mod paint;
 mod rows;
 mod spec;
 mod window;
+mod window_gap;
 mod window_load;
 mod window_project;
 

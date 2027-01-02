@@ -52,8 +52,20 @@ pub struct EntityListRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageScan {
     Latest,
-    OlderThan { rank: u64, local: u64 },
-    NewerThan { rank: u64, local: u64 },
+    OlderThan {
+        rank: u64,
+        local: u64,
+    },
+    NewerThan {
+        rank: u64,
+        local: u64,
+    },
+    Between {
+        lo_rank: u64,
+        lo_local: u64,
+        hi_rank: u64,
+        hi_local: u64,
+    },
 }
 
 pub trait StoreRead: IdRead {

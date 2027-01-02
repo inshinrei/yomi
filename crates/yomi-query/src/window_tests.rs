@@ -1,7 +1,10 @@
+use core::cell::Cell;
+
 use yomi_id::EntityKind;
+use yomi_storage::PageScan;
 
 use crate::test_rows::{MemRows, key};
-use crate::{EvictionEdge, ListWindow, PageRequest, QueryEngine, QuerySpec, WindowSpec};
+use crate::{EvictionEdge, ListWindow, PageRequest, QueryEngine, QueryRows, QuerySpec, WindowSpec};
 
 const LIST: EntityKind = EntityKind(3);
 
@@ -161,6 +164,124 @@ fn phase2_reads_cold_only_for_changed_in_window_items() {
     window.reset_probe();
     assert!(window.refresh(&rows).expect("outside").is_none());
     assert_eq!(window.cold_reads, 0);
+}
+
+#[test]
+fn refresh_and_gap_scans_are_bounded_by_islands() {
+    let mut inner = MemRows::new();
+    fill(&mut inner, 200);
+    let mut engine = QueryEngine::new();
+    let id = engine
+        .subscribe(QuerySpec::Key { key: key(LIST, 1) })
+        .expect("id");
+    let mut window = ListWindow::new(
+        id,
+        LIST,
+        None,
+        WindowSpec {
+            page_size: 50,
+            painted_cap: 200,
+            store_cap: 200,
+            eviction: EvictionEdge::EvictOldest,
+        },
+    );
+    window
+        .page(&inner, PageRequest::Latest { limit: 200 })
+        .expect("latest");
+    assert_eq!(window.stored_len(), 200);
+    let counted = CountRows {
+        inner: &inner,
+        entity_order: Cell::new(0),
+        visit_page: Cell::new(0),
+        row_into: Cell::new(0),
+    };
+    window.refresh(&counted).expect("refresh");
+    assert_eq!(counted.entity_order.get(), 0);
+    assert!(
+        counted.visit_page.get() <= 2,
+        "visits {}",
+        counted.visit_page.get()
+    );
+    assert_eq!(counted.row_into.get(), 0);
+
+    window
+        .page(
+            &inner,
+            PageRequest::AroundAnchor {
+                anchor: key(LIST, 40),
+                before: 30,
+                after: 20,
+            },
+        )
+        .expect("jump");
+    assert!(window.gap_bounds().is_some());
+    counted.entity_order.set(0);
+    counted.visit_page.set(0);
+    counted.row_into.set(0);
+    window.refresh(&counted).expect("gap refresh");
+    assert_eq!(counted.entity_order.get(), 0);
+    assert!(
+        counted.visit_page.get() <= 4,
+        "visits {}",
+        counted.visit_page.get()
+    );
+}
+
+struct CountRows<'a> {
+    inner: &'a MemRows,
+    entity_order: Cell<u32>,
+    visit_page: Cell<u32>,
+    row_into: Cell<u32>,
+}
+
+impl QueryRows for CountRows<'_> {
+    fn entity_bytes(
+        &self,
+        key: yomi_id::EntityKey,
+    ) -> Result<Option<Vec<u8>>, yomi_storage::StorageError> {
+        self.inner.entity_bytes(key)
+    }
+    fn entity_rev(
+        &self,
+        key: yomi_id::EntityKey,
+    ) -> Result<Option<u64>, yomi_storage::StorageError> {
+        self.inner.entity_rev(key)
+    }
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<yomi_id::EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<crate::ListedRow>, yomi_storage::StorageError> {
+        self.inner.list_entities(kind, parent, limit)
+    }
+    fn entity_order(
+        &self,
+        key: yomi_id::EntityKey,
+    ) -> Result<Option<(u64, u64)>, yomi_storage::StorageError> {
+        self.entity_order.set(self.entity_order.get() + 1);
+        self.inner.entity_order(key)
+    }
+    fn visit_page_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<yomi_id::EntityKey>,
+        scan: PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), yomi_storage::StorageError> {
+        self.visit_page.set(self.visit_page.get() + 1);
+        self.inner
+            .visit_page_stamps(kind, parent, scan, limit, visit)
+    }
+    fn entity_row_into(
+        &self,
+        key: yomi_id::EntityKey,
+        out: &mut Vec<u8>,
+    ) -> Result<Option<u64>, yomi_storage::StorageError> {
+        self.row_into.set(self.row_into.get() + 1);
+        self.inner.entity_row_into(key, out)
+    }
 }
 
 #[test]

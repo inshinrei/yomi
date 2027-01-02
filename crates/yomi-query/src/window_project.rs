@@ -34,19 +34,25 @@ pub(crate) fn phase1(window: &mut ListWindow) {
 
 pub(crate) fn project(window: &mut ListWindow) -> Option<Delta> {
     phase1(window);
-    let mut next_ids = Vec::with_capacity(window.scratch.slots.len());
-    let mut next_stamps = Vec::with_capacity(window.scratch.slots.len());
+    window.next_painted.clear();
+    window.next_stamps.clear();
+    window.scan_gen = window.scan_gen.wrapping_add(1);
+    let mark = window.scan_gen;
     let mut upserted = Vec::new();
     #[cfg(test)]
     {
         window.cold_reads = 0;
         window.phase2_rows = 0;
     }
-    for &slot in &window.scratch.slots {
+    for index in 0..window.scratch.slots.len() {
+        let slot = window.scratch.slots[index];
         let local = window.table.keys_slice()[slot];
         let stamp = window.table.hot_slice()[slot].rev;
-        next_ids.push(local);
-        next_stamps.push(stamp);
+        window.next_painted.push(local);
+        window.next_stamps.push(stamp);
+        if let Some(hot) = window.table.get_hot_mut(&local) {
+            hot.seen = mark;
+        }
         if unchanged(window, local, stamp) {
             continue;
         }
@@ -69,26 +75,24 @@ pub(crate) fn project(window: &mut ListWindow) -> Option<Delta> {
     debug_assert!(upserted.len() <= usize::from(window.spec.painted_cap));
     let mut removed = SmallVec::<[u64; 8]>::new();
     for id in &window.painted {
-        if !next_ids.contains(id) {
+        let gone = window.table.get_hot(id).is_none_or(|hot| hot.seen != mark);
+        if gone {
             removed.push(*id);
         }
     }
-    let order_changed = window.painted != next_ids;
+    let order_changed = window.painted != window.next_painted;
     let first = !window.primed;
     if !first && upserted.is_empty() && removed.is_empty() && !order_changed {
-        window.painted = next_ids;
-        window.stamps = next_stamps;
+        commit_painted(window);
         return None;
     }
     window.version = window.version.saturating_add(1);
-    let order = if order_changed || (first && !next_ids.is_empty()) {
-        Some(next_ids.clone())
+    let order = if order_changed || (first && !window.next_painted.is_empty()) {
+        Some(window.next_painted.clone())
     } else {
         None
     };
-    window.painted = next_ids;
-    window.stamps = next_stamps;
-    window.primed = true;
+    commit_painted(window);
     Some(Delta {
         query_id: window.query_id,
         version: window.version,
@@ -96,6 +100,25 @@ pub(crate) fn project(window: &mut ListWindow) -> Option<Delta> {
         upserted,
         removed,
     })
+}
+
+fn commit_painted(window: &mut ListWindow) {
+    for id in &window.painted {
+        if let Some(hot) = window.table.get_hot_mut(id) {
+            hot.painted = false;
+        }
+    }
+    core::mem::swap(&mut window.painted, &mut window.next_painted);
+    core::mem::swap(&mut window.stamps, &mut window.next_stamps);
+    for index in 0..window.painted.len() {
+        let local = window.painted[index];
+        let stamp = window.stamps[index];
+        if let Some(hot) = window.table.get_hot_mut(&local) {
+            hot.painted = true;
+            hot.painted_rev = stamp;
+        }
+    }
+    window.primed = true;
 }
 
 fn in_painted_set(window: &ListWindow, hot: Hot, local: u64) -> bool {
@@ -120,8 +143,7 @@ fn in_painted_set(window: &ListWindow, hot: Hot, local: u64) -> bool {
 fn unchanged(window: &ListWindow, local: u64, stamp: u64) -> bool {
     window.primed
         && window
-            .painted
-            .iter()
-            .position(|held| *held == local)
-            .is_some_and(|index| window.stamps[index] == stamp)
+            .table
+            .get_hot(&local)
+            .is_some_and(|hot| hot.painted && hot.painted_rev == stamp)
 }

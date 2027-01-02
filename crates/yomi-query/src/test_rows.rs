@@ -231,6 +231,25 @@ impl QueryRows for MemRows {
                     }
                 }
             }
+            PageScan::Between {
+                lo_rank,
+                lo_local,
+                hi_rank,
+                hi_local,
+            } => {
+                let mut seen = 0;
+                for index in order {
+                    let row = &self.rows[index];
+                    let key = (row.rank, row.key.local_raw);
+                    if key >= (lo_rank, lo_local) && key <= (hi_rank, hi_local) {
+                        visit(row.key.local_raw, row.rank, row.rev);
+                        seen += 1;
+                        if seen >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }

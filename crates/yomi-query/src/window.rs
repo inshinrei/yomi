@@ -55,6 +55,9 @@ pub struct SortScratch {
 pub(crate) struct Hot {
     pub(crate) rank: u64,
     pub(crate) rev: u64,
+    pub(crate) painted: bool,
+    pub(crate) painted_rev: u64,
+    pub(crate) seen: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -74,13 +77,19 @@ pub struct ListWindow {
     pub(crate) scratch: SortScratch,
     pub(crate) painted: Vec<u64>,
     pub(crate) stamps: Vec<u64>,
+    pub(crate) next_painted: Vec<u64>,
+    pub(crate) next_stamps: Vec<u64>,
     pub(crate) gap: Option<Gap>,
     pub(crate) follow_latest: bool,
     pub(crate) latest_limit: u16,
     pub(crate) primed: bool,
     pub(crate) load_buf: Vec<(u64, u64, u64)>,
+    pub(crate) older_buf: Vec<(u64, u64, u64)>,
+    pub(crate) newer_buf: Vec<(u64, u64, u64)>,
     pub(crate) key_buf: Vec<u64>,
     pub(crate) payload: Vec<u8>,
+    pub(crate) spare: Vec<u8>,
+    pub(crate) scan_gen: u32,
     pub(crate) edge: EvictionEdge,
     #[cfg(test)]
     pub(crate) cold_reads: usize,
@@ -122,13 +131,19 @@ impl ListWindow {
             },
             painted: Vec::with_capacity(usize::from(spec.painted_cap)),
             stamps: Vec::with_capacity(usize::from(spec.painted_cap)),
+            next_painted: Vec::with_capacity(usize::from(spec.painted_cap)),
+            next_stamps: Vec::with_capacity(usize::from(spec.painted_cap)),
             gap: None,
             follow_latest: false,
             latest_limit: spec.page_size,
             primed: false,
             load_buf: Vec::with_capacity(cap),
+            older_buf: Vec::with_capacity(cap),
+            newer_buf: Vec::with_capacity(cap),
             key_buf: Vec::with_capacity(cap),
             payload: Vec::new(),
+            spare: Vec::new(),
+            scan_gen: 0,
             edge: spec.eviction,
             #[cfg(test)]
             cold_reads: 0,
@@ -202,4 +217,11 @@ pub(crate) fn key_of(kind: EntityKind, local: u64) -> EntityKey {
 
 pub(crate) fn order_of(hot: Hot, local: u64) -> (u64, u64) {
     (hot.rank, local)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Island {
+    All,
+    Older(Gap),
+    Newer(Gap),
 }

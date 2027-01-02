@@ -100,7 +100,7 @@ The result is emitted as the existing `Delta<Row>` (`order`, `upserted`, `remove
 
 List order is `(rank, local)` ascending, matching the v11 covering indexes. `Latest` paints the newest tail of that order. `PageRequest` cursors are the edge row's `local`; the window looks up that row's `rank` and walks the covering index. No schema migration.
 
-A gap is one hole between two loaded islands: consecutive stored keys whose storage successor is not the next stored key. Jump-to-message keeps the previous latest island when it does not overlap the ±before/after neighborhood, then records that hole. Healing walks `NewerThan` from the older island or `OlderThan` from the newer island until the successor check finds no hole.
+A gap is one hole between two loaded islands. Jump-to-message keeps the previous latest island when it does not overlap the ±before/after neighborhood, then records that hole. Refresh walks each island with one `Between` stamp scan and keyed reads only for changed rows. Gap close is one `NewerThan(older_hi)` scan with limit 1: the hole is gone when that successor is `newer_lo`. Healing walks `NewerThan` from the older island or `OlderThan` from the newer island until that check passes.
 
 `OlderThan` / deep scrollback evicts newest first. `NewerThan` and `Latest` evict oldest first. `AroundAnchor` uses `WindowSpec.eviction`. Painted and stored lengths stay within `painted_cap` and `store_cap` after every page, refresh, insert, and remove.
 
