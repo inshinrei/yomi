@@ -94,7 +94,7 @@ const _: () = {
     assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
     assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
     assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
-    assert!(size_of::<QueryEngine>() == 5712 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 5744 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<window::Hot>() == 32 && align_of::<window::Hot>() == 8);
     assert!(size_of::<SortScratch>() == 24 && align_of::<SortScratch>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 24);
@@ -114,7 +114,7 @@ const _: () = {
     assert!(size_of::<[u32; MAX_QUERIES]>() == 1024);
     assert!(size_of::<[u64; MAX_QUERIES]>() == 2048);
     assert!(size_of::<[Option<slotmap::DefaultKey>; MAX_QUERIES]>() == 2048);
-    assert!(size_of::<QueryEngine>() == 5568 && align_of::<QueryEngine>() == 8);
+    assert!(size_of::<QueryEngine>() == 5600 && align_of::<QueryEngine>() == 8);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKind>>() == 12);
     assert!(align_of::<interest::InterestTable<yomi_id::EntityKind>>() == 4);
     assert!(size_of::<interest::InterestTable<yomi_id::EntityKey>>() == 12);

@@ -2,7 +2,7 @@ use yomi_id::{EntityKey, EntityKind};
 use yomi_storage::StorageError;
 
 use crate::test_rows::{MemRows, key};
-use crate::{EvictionEdge, ListWindow, PageRequest, QueryEngine, QuerySpec, WindowSpec};
+use crate::{EvictionEdge, ListWindow, PageRequest, QueryEngine, QueryRows, QuerySpec, WindowSpec};
 
 const LIST: EntityKind = EntityKind(3);
 const OTHER: EntityKind = EntityKind(9);
@@ -320,4 +320,171 @@ fn parent_window_ignores_foreign_parent_writes() {
     }]);
     engine.drain_deltas(&rows, &mut out).expect("foreign");
     assert!(out.is_empty());
+}
+
+struct FailAfter<'a> {
+    inner: &'a MemRows,
+    left: core::cell::Cell<u32>,
+}
+
+impl QueryRows for FailAfter<'_> {
+    fn entity_bytes(&self, key: EntityKey) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.entity_bytes(key)
+    }
+    fn entity_rev(&self, key: EntityKey) -> Result<Option<u64>, StorageError> {
+        self.inner.entity_rev(key)
+    }
+    fn list_entities(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        limit: u32,
+    ) -> Result<Vec<crate::ListedRow>, StorageError> {
+        self.inner.list_entities(kind, parent, limit)
+    }
+    fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
+        self.inner.entity_order(key)
+    }
+    fn entity_parent(&self, key: EntityKey) -> Result<Option<EntityKey>, StorageError> {
+        self.inner.entity_parent(key)
+    }
+    fn visit_page_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        scan: yomi_storage::PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        let left = self.left.get();
+        if left == 0 {
+            return Err(StorageError::Corrupt);
+        }
+        self.left.set(left - 1);
+        self.inner
+            .visit_page_stamps(kind, parent, scan, limit, visit)
+    }
+}
+
+#[test]
+fn failed_window_drain_rolls_back_and_retry_emits_both() {
+    let mut rows = MemRows::new();
+    fill(&mut rows, 10);
+    let mut engine = QueryEngine::new();
+    let first = engine
+        .subscribe(QuerySpec::Window {
+            kind: LIST,
+            parent: None,
+            spec: spec(5, 5, 10, EvictionEdge::EvictOldest),
+        })
+        .expect("first");
+    let second = engine
+        .subscribe(QuerySpec::Window {
+            kind: LIST,
+            parent: None,
+            spec: spec(5, 5, 10, EvictionEdge::EvictOldest),
+        })
+        .expect("second");
+    engine
+        .page(first, &rows, PageRequest::Latest { limit: 5 })
+        .expect("page first");
+    engine
+        .page(second, &rows, PageRequest::Latest { limit: 5 })
+        .expect("page second");
+    let mut out = Vec::new();
+    engine.drain_deltas(&rows, &mut out).expect("initial");
+    assert_eq!(out.len(), 2);
+    rows.put_ranked(key(LIST, 10), None, 10, b"edit");
+    engine.mark_dirty(&[key(LIST, 10)]);
+    let before_first = engine.version_of(first);
+    let before_second = engine.version_of(second);
+    let painted_first = engine.painted_ids(first).expect("painted").to_vec();
+    let painted_second = engine.painted_ids(second).expect("painted").to_vec();
+    let failing = FailAfter {
+        inner: &rows,
+        left: core::cell::Cell::new(1),
+    };
+    let err = engine.drain_deltas(&failing, &mut out);
+    assert_eq!(err, Err(StorageError::Corrupt));
+    assert!(out.is_empty());
+    assert_eq!(engine.version_of(first), before_first);
+    assert_eq!(engine.version_of(second), before_second);
+    assert_eq!(engine.painted_ids(first).expect("painted"), painted_first);
+    assert_eq!(engine.painted_ids(second).expect("painted"), painted_second);
+    engine.drain_deltas(&rows, &mut out).expect("retry");
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().any(|delta| delta.query_id == first));
+    assert!(out.iter().any(|delta| delta.query_id == second));
+    assert_eq!(engine.version_of(first), before_first.map(|v| v + 1));
+    assert_eq!(engine.version_of(second), before_second.map(|v| v + 1));
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Snap {
+    painted: Vec<u64>,
+    stored: Vec<u64>,
+    gap: Option<(u64, u64)>,
+    follow_latest: bool,
+    edge: EvictionEdge,
+    version: u64,
+}
+
+fn snapshot(window: &ListWindow) -> Snap {
+    let mut stored = window.table.keys_slice().to_vec();
+    stored.sort_unstable();
+    Snap {
+        painted: window.painted_ids().to_vec(),
+        stored,
+        gap: window.gap_bounds(),
+        follow_latest: window.follow_latest,
+        edge: window.edge,
+        version: window.version,
+    }
+}
+
+#[test]
+fn rejected_page_leaves_window_state_and_tail_follow() {
+    let mut rows = MemRows::new();
+    let parent = key(EntityKind(1), 1);
+    let other = key(EntityKind(1), 2);
+    for local in 1..=10 {
+        rows.put_ranked(key(LIST, local), Some(parent), local, b"a");
+    }
+    rows.put_ranked(key(LIST, 99), Some(other), 99, b"b");
+    let mut window = open(Some(parent), spec(10, 10, 20, EvictionEdge::EvictOldest));
+    window
+        .page(&rows, PageRequest::Latest { limit: 10 })
+        .expect("latest");
+    let before = snapshot(&window);
+    let err = window.page(
+        &rows,
+        PageRequest::AroundAnchor {
+            anchor: key(LIST, 99),
+            before: 1,
+            after: 1,
+        },
+    );
+    assert_eq!(err, Err(StorageError::Constraint));
+    assert_eq!(snapshot(&window), before);
+    let err = window.page(
+        &rows,
+        PageRequest::OlderThan {
+            cursor: 999,
+            limit: 2,
+        },
+    );
+    assert_eq!(err, Err(StorageError::Constraint));
+    assert_eq!(snapshot(&window), before);
+    let err = window.page(
+        &rows,
+        PageRequest::NewerThan {
+            cursor: 999,
+            limit: 2,
+        },
+    );
+    assert_eq!(err, Err(StorageError::Constraint));
+    assert_eq!(snapshot(&window), before);
+    rows.put_ranked(key(LIST, 11), Some(parent), 11, b"tail");
+    window.refresh(&rows).expect("refresh");
+    assert!(window.painted_ids().contains(&11));
 }

@@ -27,6 +27,7 @@ pub struct QueryEngine {
     owners: [Option<DefaultKey>; MAX_QUERIES],
     bits: BitPool,
     dirty: DirtyBitset<4>,
+    window_bits: DirtyBitset<4>,
     kinds: InterestTable<EntityKind>,
     parents: InterestTable<(EntityKind, EntityKey)>,
     parent_kinds: InterestTable<EntityKind>,
@@ -52,6 +53,7 @@ impl QueryEngine {
             owners: [None; MAX_QUERIES],
             bits: BitPool::new(),
             dirty: DirtyBitset::default(),
+            window_bits: DirtyBitset::default(),
             kinds: InterestTable::with_capacity(),
             parents: InterestTable::with_capacity(),
             parent_kinds: InterestTable::with_capacity(),
@@ -88,6 +90,7 @@ impl QueryEngine {
             self.painted[index].clear();
             self.windows[index] = match spec {
                 QuerySpec::Window { kind, parent, spec } => {
+                    self.window_bits.mark(index);
                     Some(Box::new(ListWindow::new(id, kind, parent, spec)))
                 }
                 QuerySpec::List { .. } | QuerySpec::Key { .. } => None,
@@ -109,6 +112,7 @@ impl QueryEngine {
         self.owners[index] = None;
         self.painted[index].clear();
         self.windows[index] = None;
+        self.window_bits.clear(index);
         if self.generations[index] < MAX_GENERATION {
             self.bits.give(slot.bit);
         }
@@ -206,7 +210,7 @@ impl QueryEngine {
             }
             used += 1;
         }
-        if let Err(err) = self.drain_windows(rows, out) {
+        if let Err(err) = self.refresh_windows(rows) {
             out.clear();
             return Err(err);
         }
@@ -232,6 +236,7 @@ impl QueryEngine {
             }
             self.painted[*bit].commit(live);
         }
+        self.project_windows(out);
         self.dirty.clear_all();
         Ok(())
     }
@@ -257,19 +262,33 @@ impl QueryEngine {
         Ok(())
     }
 
-    fn drain_windows<R: QueryRows + ?Sized>(
-        &mut self,
-        rows: &R,
-        out: &mut Vec<Delta>,
-    ) -> Result<(), StorageError> {
-        for bit in 0..MAX_QUERIES {
-            if self.windows[bit].is_none() || !self.dirty_has(bit) {
+    fn refresh_windows<R: QueryRows + ?Sized>(&mut self, rows: &R) -> Result<(), StorageError> {
+        if !self.dirty.intersects(&self.window_bits) {
+            return Ok(());
+        }
+        for bit in self.dirty.iter_ones() {
+            if !self.window_bits.contains(bit) {
                 continue;
             }
             let Some(window) = self.windows[bit].as_mut() else {
                 continue;
             };
             crate::window_load::refresh(window, rows)?;
+        }
+        Ok(())
+    }
+
+    fn project_windows(&mut self, out: &mut Vec<Delta>) {
+        if !self.dirty.intersects(&self.window_bits) {
+            return;
+        }
+        for bit in self.dirty.iter_ones() {
+            if !self.window_bits.contains(bit) {
+                continue;
+            }
+            let Some(window) = self.windows[bit].as_mut() else {
+                continue;
+            };
             let version = self.versions[bit].saturating_add(1);
             if let Some(mut delta) = crate::window_project::project(window) {
                 delta.version = version;
@@ -277,11 +296,6 @@ impl QueryEngine {
                 self.versions[bit] = version;
             }
         }
-        Ok(())
-    }
-
-    fn dirty_has(&self, bit: usize) -> bool {
-        self.dirty.iter_ones().any(|held| held == bit)
     }
 
     fn live_slot(&self, id: QueryId) -> Option<(usize, DefaultKey, QuerySlot)> {
@@ -387,6 +401,7 @@ impl QueryEngine {
             && self.owners.iter().all(Option::is_none)
             && self.painted.iter().all(|painted| painted.ids.is_empty())
             && self.windows.iter().all(Option::is_none)
+            && self.window_bits.iter_ones().next().is_none()
     }
 
     #[cfg(test)]

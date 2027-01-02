@@ -14,13 +14,29 @@ pub(crate) fn apply_page<R: QueryRows + ?Sized>(
     match req {
         PageRequest::Latest { limit } => load_latest(window, rows, page_limit(window.spec, limit)),
         PageRequest::OlderThan { cursor, limit } => {
+            let rank = cursor_rank(window, rows, cursor)?;
             window.follow_latest = false;
             window.edge = EvictionEdge::EvictNewestFirst;
-            load_cursor(window, rows, cursor, page_limit(window.spec, limit), false)
+            load_cursor(
+                window,
+                rows,
+                cursor,
+                rank,
+                page_limit(window.spec, limit),
+                false,
+            )
         }
         PageRequest::NewerThan { cursor, limit } => {
+            let rank = cursor_rank(window, rows, cursor)?;
             window.edge = EvictionEdge::EvictOldest;
-            load_cursor(window, rows, cursor, page_limit(window.spec, limit), true)
+            load_cursor(
+                window,
+                rows,
+                cursor,
+                rank,
+                page_limit(window.spec, limit),
+                true,
+            )
         }
         PageRequest::AroundAnchor {
             anchor,
@@ -67,20 +83,28 @@ fn load_latest<R: QueryRows + ?Sized>(
     sync_from_buf(window, rows, Island::All)
 }
 
+fn cursor_rank<R: QueryRows + ?Sized>(
+    window: &ListWindow,
+    rows: &R,
+    cursor: u64,
+) -> Result<u64, StorageError> {
+    if let Some(hot) = window.table.get_hot(&cursor) {
+        return Ok(hot.rank);
+    }
+    if let Some((rank, _)) = rows.entity_order(key_of(window.kind, cursor))? {
+        return Ok(rank);
+    }
+    Err(StorageError::Constraint)
+}
+
 fn load_cursor<R: QueryRows + ?Sized>(
     window: &mut ListWindow,
     rows: &R,
     cursor: u64,
+    rank: u64,
     limit: u16,
     newer: bool,
 ) -> Result<(), StorageError> {
-    let rank = if let Some(hot) = window.table.get_hot(&cursor) {
-        hot.rank
-    } else if let Some((rank, _)) = rows.entity_order(key_of(window.kind, cursor))? {
-        rank
-    } else {
-        return Err(StorageError::Constraint);
-    };
     let scan = if newer {
         PageScan::NewerThan {
             rank,
@@ -106,8 +130,6 @@ fn load_anchor<R: QueryRows + ?Sized>(
     if anchor.kind != window.kind {
         return Err(StorageError::Constraint);
     }
-    window.follow_latest = false;
-    window.edge = window.spec.eviction;
     let Some((rank, rev)) = rows.entity_order(anchor)? else {
         return Ok(());
     };
@@ -116,6 +138,8 @@ fn load_anchor<R: QueryRows + ?Sized>(
     {
         return Err(StorageError::Constraint);
     }
+    window.follow_latest = false;
+    window.edge = window.spec.eviction;
     let anchor = anchor.local_raw;
     let keep_latest = latest_island(window);
     fill_buf(
