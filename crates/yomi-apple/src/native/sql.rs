@@ -2,10 +2,10 @@ use std::cell::RefCell;
 
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
-    COUNT_ALIAS_SQL, DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead,
-    IdRow, IdWrite, NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OutboxRow, OutboxState,
-    RETARGET_ALIAS_SQL, RemoteKey, SCOPED_CHILDREN_SQL, SELECT_ALIAS_SQL, StorageError, StoreRead,
-    USER_VERSION_PRAGMA, put_u64, remote_shape, take_u64,
+    DELETE_ID_SQL, ID_HIGH_WATER_SQL, INSERT_ALIAS_SQL, INSERT_ID_SQL, IdRead, IdRow, IdWrite,
+    NEXT_ALIAS_ORD_SQL, NOTE_HIGH_WATER_SQL, OutboxRow, OutboxState, RETARGET_ALIAS_SQL, RemoteKey,
+    SCOPED_CHILDREN_SQL, StorageError, StoreRead, USER_VERSION_PRAGMA, put_u64, remote_shape,
+    take_u64,
 };
 
 use super::outbox::{OutboxRead, OutboxWrite};
@@ -166,11 +166,11 @@ impl IdRead for Reader<'_> {
     }
 
     fn alias_winner(&self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
-        fetch_alias(self.conn, kind, dropped)
+        super::sql_rewrite::fetch_alias(self.conn, kind, dropped)
     }
 
     fn id_high_water(&self) -> Result<u64, StorageError> {
-        fetch_high_water(self.conn)
+        super::sql_rewrite::fetch_high_water(self.conn)
     }
 }
 
@@ -208,6 +208,15 @@ impl StoreRead for Reader<'_> {
         visit: &mut dyn FnMut(u64, u64, &[u8]),
     ) -> Result<(), StorageError> {
         self.domain()?.visit_entities(kind, parent, limit, visit)
+    }
+    fn visit_stamps(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), StorageError> {
+        self.domain()?.visit_stamps(kind, parent, limit, visit)
     }
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         self.domain()?.outbox_row(seq_id)
@@ -391,7 +400,7 @@ impl IdWrite for Writer<'_> {
     }
 
     fn alias_winner(&mut self, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
-        fetch_alias(self.conn, kind, dropped)
+        super::sql_rewrite::fetch_alias(self.conn, kind, dropped)
     }
 
     fn retarget_alias(&mut self, kind: u16, from: u64, to: u64) -> Result<(), StorageError> {
@@ -412,7 +421,7 @@ impl IdWrite for Writer<'_> {
     }
 
     fn alias_count(&mut self) -> Result<u64, StorageError> {
-        fetch_alias_count(self.conn)
+        super::sql_rewrite::fetch_alias_count(self.conn)
     }
 
     fn note_local(&mut self, local: u64) -> Result<(), StorageError> {
@@ -462,32 +471,4 @@ impl IdWrite for Writer<'_> {
     fn evict_alias(&mut self) -> Result<(), StorageError> {
         super::sql_rewrite::evict_excess(self.conn)
     }
-}
-
-fn fetch_high_water(conn: &Connection) -> Result<u64, StorageError> {
-    let found: i64 = conn
-        .prepare_cached(ID_HIGH_WATER_SQL)
-        .map_err(map_err)?
-        .query_row([], |row| row.get(0))
-        .map_err(map_row_err)?;
-    Ok(take_u64(found))
-}
-
-pub(crate) fn fetch_alias_count(conn: &Connection) -> Result<u64, StorageError> {
-    let found: i64 = conn
-        .query_row(COUNT_ALIAS_SQL, [], |row| row.get(0))
-        .map_err(map_row_err)?;
-    Ok(take_u64(found))
-}
-
-fn fetch_alias(conn: &Connection, kind: u16, dropped: u64) -> Result<Option<u64>, StorageError> {
-    let found = conn
-        .prepare_cached(SELECT_ALIAS_SQL)
-        .map_err(map_err)?
-        .query_row(params![i64::from(kind), put_u64(dropped)], |row| {
-            row.get::<_, i64>(0)
-        })
-        .optional()
-        .map_err(map_row_err)?;
-    Ok(found.map(take_u64))
 }

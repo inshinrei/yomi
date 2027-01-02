@@ -9,6 +9,7 @@ publish.workspace = true
 default = []
 opfs-wl = []
 encryption-sqlite3mc = ["sqlite-wasm-rs/sqlite3mc"]
+test-harness = []
 
 [dependencies]
 yomi-id = { path = "../yomi-id" }
@@ -27,6 +28,9 @@ sqlite-wasm-rs = { version = "=0.7.1", default-features = false, features = [
 sqlite-wasm-vfs = { version = "=0.3.1", default-features = false, features = [
     "sahpool",
 ] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache"] }
 
 [lints]
 workspace = true

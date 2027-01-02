@@ -3,10 +3,10 @@ use std::cell::RefCell;
 use rusqlite::{CachedStatement, Connection, OptionalExtension, Statement, params};
 use yomi_storage::{
     COUNT_ENTITY_SQL, COUNT_OUTBOX_SQL, DELETE_ENTITY_SQL, EntityListRow, INSERT_OUTBOX_SQL,
-    LIST_ENTITY_KIND_SQL, LIST_ENTITY_PARENT_SQL, OutboxInsert, OutboxRow,
-    SELECT_ENTITY_PARENT_SQL, SELECT_ENTITY_REV_BYTES_SQL, SELECT_ENTITY_REV_SQL,
-    SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL, StorageError, UPSERT_ENTITY_SQL, put_order_u64, put_u64,
-    take_order_u64, take_u16, take_u64,
+    LIST_ENTITY_KIND_SQL, LIST_ENTITY_KIND_STAMP_SQL, LIST_ENTITY_PARENT_SQL,
+    LIST_ENTITY_PARENT_STAMP_SQL, OutboxInsert, OutboxRow, SELECT_ENTITY_PARENT_SQL,
+    SELECT_ENTITY_REV_BYTES_SQL, SELECT_ENTITY_REV_SQL, SELECT_ENTITY_SQL, SELECT_OUTBOX_SQL,
+    StorageError, UPSERT_ENTITY_SQL, put_order_u64, put_u64, take_order_u64, take_u16, take_u64,
 };
 
 use crate::sql::{map_err, map_row_err};
@@ -216,6 +216,16 @@ impl<'conn> DomainRead<'conn> {
     ) -> Result<(), StorageError> {
         visit_entities(self.conn, kind, parent, limit, visit)
     }
+
+    pub(crate) fn visit_stamps(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), StorageError> {
+        visit_stamps(self.conn, kind, parent, limit, visit)
+    }
 }
 
 fn fetch_entity(
@@ -347,6 +357,55 @@ fn visit_entities(
             }
         }
     }
+    Ok(())
+}
+
+fn visit_stamps(
+    conn: &Connection,
+    kind: u16,
+    parent: Option<(u16, u64)>,
+    limit: u32,
+    visit: &mut dyn FnMut(u64, u64),
+) -> Result<(), StorageError> {
+    match parent {
+        None => {
+            let mut stmt = conn
+                .prepare_cached(LIST_ENTITY_KIND_STAMP_SQL)
+                .map_err(map_err)?;
+            let mut query = stmt
+                .query(params![i64::from(kind), i64::from(limit)])
+                .map_err(map_err)?;
+            while let Some(row) = query.next().map_err(map_err)? {
+                visit_stamp_row(row, visit)?;
+            }
+        }
+        Some((parent_kind, parent_local)) => {
+            let mut stmt = conn
+                .prepare_cached(LIST_ENTITY_PARENT_STAMP_SQL)
+                .map_err(map_err)?;
+            let mut query = stmt
+                .query(params![
+                    i64::from(kind),
+                    i64::from(parent_kind),
+                    put_u64(parent_local),
+                    i64::from(limit)
+                ])
+                .map_err(map_err)?;
+            while let Some(row) = query.next().map_err(map_err)? {
+                visit_stamp_row(row, visit)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn visit_stamp_row(
+    row: &rusqlite::Row<'_>,
+    visit: &mut dyn FnMut(u64, u64),
+) -> Result<(), StorageError> {
+    let local = take_u64(row.get::<_, i64>(0).map_err(map_row_err)?);
+    let rev = take_u64(row.get::<_, i64>(1).map_err(map_row_err)?);
+    visit(local, rev);
     Ok(())
 }
 

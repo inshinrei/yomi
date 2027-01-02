@@ -73,6 +73,9 @@ try {
   const blobs = await connect();
   lines.push(await blobs.ask("blob", ""));
   blobs.worker.terminate();
+  const query = await connect();
+  lines.push(await query.ask("query", ""));
+  query.worker.terminate();
   out.textContent = lines.join("\n");
   }
 } catch (err) {

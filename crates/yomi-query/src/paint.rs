@@ -67,6 +67,13 @@ impl Painted {
             .ok()
             .map(|slot| self.by_local[slot].1)
     }
+
+    fn unchanged(&self, local: u64, stamp: u64) -> bool {
+        self.primed
+            && self
+                .index_of(local)
+                .is_some_and(|index| self.stamps[index] == stamp)
+    }
 }
 
 impl DrainScratch {
@@ -80,11 +87,12 @@ impl DrainScratch {
 pub(crate) fn load_live<R: QueryRows + ?Sized>(
     spec: QuerySpec,
     rows: &R,
+    painted: &Painted,
     live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
     match spec {
         QuerySpec::Key { key } => load_keyed(rows, key, live),
-        QuerySpec::List { kind, parent } => load_list(rows, kind, parent, live),
+        QuerySpec::List { kind, parent } => load_list(rows, kind, parent, painted, live),
     }
 }
 
@@ -167,11 +175,6 @@ fn live_slot(live: &mut Vec<LiveRow>, index: usize) -> &mut LiveRow {
     &mut live[index]
 }
 
-fn set_bytes(row: &mut LiveRow, bytes: &[u8]) {
-    row.bytes.clear();
-    row.bytes.extend_from_slice(bytes);
-}
-
 fn load_keyed<R: QueryRows + ?Sized>(
     rows: &R,
     key: EntityKey,
@@ -193,23 +196,32 @@ fn load_list<R: QueryRows + ?Sized>(
     rows: &R,
     kind: EntityKind,
     parent: Option<EntityKey>,
+    painted: &Painted,
     live: &mut Vec<LiveRow>,
 ) -> Result<(), StorageError> {
-    // Lists and keyed watches both take membership, rev, and bytes from
-    // committed storage. The stamp is `entity.rev`.
+    // Phase 1 reads the membership prefix as `(local, rev)` only. Phase 2
+    // fetches bytes for new or changed rows in that same read snapshot.
     let mut used = 0;
-    rows.visit_entities(
-        kind,
-        parent,
-        MEMBERSHIP_CAP as u32,
-        &mut |local, rev, bytes| {
-            let slot = live_slot(live, used);
-            slot.local = local;
-            slot.stamp = rev;
-            set_bytes(slot, bytes);
-            used += 1;
-        },
-    )?;
+    rows.visit_stamps(kind, parent, MEMBERSHIP_CAP as u32, &mut |local, rev| {
+        let slot = live_slot(live, used);
+        slot.local = local;
+        slot.stamp = rev;
+        slot.bytes.clear();
+        used += 1;
+    })?;
     recycle_live(live, used);
+    for row in live.iter_mut() {
+        if painted.unchanged(row.local, row.stamp) {
+            continue;
+        }
+        let key = EntityKey {
+            kind,
+            local_raw: row.local,
+        };
+        let Some(rev) = rows.entity_row_into(key, &mut row.bytes)? else {
+            return Err(StorageError::Corrupt);
+        };
+        row.stamp = rev;
+    }
     Ok(())
 }

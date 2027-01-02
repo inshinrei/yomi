@@ -12,6 +12,8 @@ mod open_db;
 mod outbox;
 #[cfg(target_arch = "wasm32")]
 mod probe;
+#[cfg(all(target_arch = "wasm32", feature = "test-harness"))]
+mod rank_upgrade;
 #[cfg(target_arch = "wasm32")]
 mod rows;
 #[cfg(target_arch = "wasm32")]
@@ -37,11 +39,17 @@ pub use choice::{
 
 #[cfg(target_arch = "wasm32")]
 pub use blob::WebBlobs;
+#[cfg(all(target_arch = "wasm32", feature = "test-harness"))]
+#[doc(hidden)]
+pub use rank_upgrade::v10_upgrades_to_covering_rank_indexes;
 #[cfg(target_arch = "wasm32")]
 pub use store::WebStore;
 
 #[cfg(test)]
 mod tests_choice;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod tests_rank;
 
 const _: () = assert!(yomi_storage::ID_TEXT_MAX_BYTES == yomi_id::REMOTE_TEXT_MAX_BYTES);
 

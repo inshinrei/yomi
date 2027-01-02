@@ -5,6 +5,8 @@ mod blob;
 mod cipher;
 mod codec;
 mod outbox;
+mod query;
+mod query_rows;
 
 use std::cell::RefCell;
 
@@ -48,6 +50,9 @@ async fn dispatch(cmd: &str, profile: &str) -> String {
         "restart" => restart().await,
         "cipher" => cipher_cmd().await,
         "blob" => blob::run().await,
+        "query" => match query::query_line().await {
+            Ok(line) | Err(line) => line,
+        },
         _ => format!("fail command {cmd}"),
     }
 }
@@ -126,6 +131,11 @@ async fn scenario() -> String {
     let _ = again_b.quiesce(5_000);
 
     match outbox::outbox_line().await {
+        Ok(()) => {}
+        Err(line) => return line,
+    }
+
+    match rank_upgrade_line().await {
         Ok(()) => {}
         Err(line) => return line,
     }
@@ -322,6 +332,15 @@ async fn cipher_cmd() -> String {
     }
 }
 
+async fn rank_upgrade_line() -> Result<(), String> {
+    let mut store = open_profile("rankup")
+        .await
+        .map_err(|err| format!("fail open rankup {err:?}"))?;
+    let result = yomi_web::v10_upgrades_to_covering_rank_indexes(&mut store);
+    let _ = store.quiesce(5_000);
+    result
+}
+
 pub(crate) async fn open_profile(profile: &str) -> Result<WebStore, StorageError> {
     open_intent(profile, Intent::SahpoolOrEphemeral).await
 }
@@ -332,7 +351,7 @@ async fn open_intent(profile: &str, intent: Intent) -> Result<WebStore, StorageE
     WebStore::open(&request).await
 }
 
-fn percentile_ms(samples: &[f64], pct: u128) -> Option<f64> {
+pub(crate) fn percentile_ms(samples: &[f64], pct: u128) -> Option<f64> {
     if samples.is_empty() {
         return None;
     }
@@ -380,7 +399,7 @@ fn write_batch(store: &mut WebStore, start: u64) -> Result<(), StorageError> {
     })
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     let global = js_sys::global();
     let Ok(performance) = js_sys::Reflect::get(&global, &JsValue::from_str("performance")) else {
         return js_sys::Date::now();

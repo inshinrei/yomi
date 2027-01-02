@@ -15,6 +15,7 @@ count-alloc = ["dep:rtrb", "dep:yring"]
 yomi-prim = { path = "../yomi-prim" }
 yomi-id = { path = "../yomi-id", features = ["test-harness"] }
 yomi-query = { path = "../yomi-query" }
+yomi-core = { path = "../yomi-core" }
 
 [dev-dependencies]
 yomi-core = { path = "../yomi-core" }
@@ -69,8 +70,19 @@ required-features = ["count-alloc"]
 name = "yomi-b1"
 path = "src/bin/b1.rs"
 
+[[bin]]
+name = "yomi-b5"
+path = "src/bin/b5.rs"
+required-features = ["count-alloc"]
+
 [[bench]]
 name = "sample"
 path = "benches/sample.rs"
+harness = false
+required-features = ["count-alloc"]
+
+[[bench]]
+name = "query_ivm"
+path = "benches/query_ivm.rs"
 harness = false
 required-features = ["count-alloc"]

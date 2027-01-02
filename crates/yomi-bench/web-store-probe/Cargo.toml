@@ -23,4 +23,4 @@ yomi-id = { path = "../../yomi-id", features = ["test-harness"] }
 yomi-outbox = { path = "../../yomi-outbox" }
 yomi-query = { path = "../../yomi-query" }
 yomi-storage = { path = "../../yomi-storage" }
-yomi-web = { path = "../../yomi-web" }
+yomi-web = { path = "../../yomi-web", features = ["test-harness"] }

@@ -175,3 +175,33 @@ fn bench_rows_steady_state_drain_allocates_nothing() {
         assert!(deltas.is_empty());
     }
 }
+
+#[test]
+fn note_applied_and_note_ops_allocate_nothing() {
+    let mut engine = QueryEngine::new();
+    engine.subscribe(QuerySpec::Key { key: key(1, 7) }).unwrap();
+    engine
+        .subscribe(QuerySpec::List {
+            kind: EntityKind(1),
+            parent: None,
+        })
+        .unwrap();
+    let ops = [DbOp::Put {
+        key: key(1, 7),
+        parent: yomi_core::ParentWrite::Keep,
+        rank: yomi_core::RankWrite::Keep,
+        bytes: b"a".to_vec(),
+    }];
+    let applied = [yomi_query::AppliedOp {
+        key: key(1, 7),
+        write: yomi_core::ParentWrite::Keep,
+        previous: None,
+    }];
+    {
+        let _guard = NoAllocGuard::new();
+        for _ in 0..500 {
+            engine.note_ops(&ops);
+            engine.note_applied(&applied);
+        }
+    }
+}
