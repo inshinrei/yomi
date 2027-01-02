@@ -28,11 +28,11 @@ pub(crate) fn recompute_gap<R: QueryRows + ?Sized>(
     let Some(gap) = window.gap else {
         return Ok(());
     };
-    let Some(older_hi) = max_where(window, |order| order < gap.newer_lo) else {
+    let Some(newer_lo) = min_where(window, |order| order >= gap.newer_lo) else {
         window.gap = None;
         return Ok(());
     };
-    let Some(newer_lo) = min_where(window, |order| order > gap.older_hi) else {
+    let Some(older_hi) = max_where(window, |order| order < newer_lo) else {
         window.gap = None;
         return Ok(());
     };

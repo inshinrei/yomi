@@ -11,10 +11,10 @@ pub(crate) fn plan_gap<R: QueryRows + ?Sized>(
     let Some(gap) = window.gap else {
         return Ok(None);
     };
-    let Some(older_hi) = planned_max(window, edge, |order| order < gap.newer_lo) else {
+    let Some(newer_lo) = planned_min(window, edge, |order| order >= gap.newer_lo) else {
         return Ok(None);
     };
-    let Some(newer_lo) = planned_min(window, edge, |order| order > gap.older_hi) else {
+    let Some(older_hi) = planned_max(window, edge, |order| order < newer_lo) else {
         return Ok(None);
     };
     if older_hi >= newer_lo {
