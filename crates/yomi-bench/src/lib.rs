@@ -21,6 +21,9 @@ mod id_hit;
 mod prim_tests;
 
 #[cfg(test)]
+mod table_tests;
+
+#[cfg(test)]
 mod core_tests;
 
 #[cfg(test)]
