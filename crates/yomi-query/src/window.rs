@@ -94,6 +94,13 @@ pub struct ListWindow {
     pub(crate) spare: Vec<u8>,
     pub(crate) scan_gen: u32,
     pub(crate) edge: EvictionEdge,
+    pub(crate) undo: Vec<crate::window_undo::UndoRow>,
+    pub(crate) undo_active: bool,
+    pub(crate) saved_follow: bool,
+    pub(crate) saved_limit: u16,
+    pub(crate) saved_lo: Option<(u64, u64)>,
+    pub(crate) saved_gap: Option<Gap>,
+    pub(crate) saved_edge: EvictionEdge,
     #[cfg(test)]
     pub(crate) cold_reads: usize,
     #[cfg(test)]
@@ -149,6 +156,13 @@ impl ListWindow {
             spare: Vec::new(),
             scan_gen: 0,
             edge: spec.eviction,
+            undo: Vec::with_capacity(cap.saturating_mul(2)),
+            undo_active: false,
+            saved_follow: false,
+            saved_limit: spec.page_size,
+            saved_lo: None,
+            saved_gap: None,
+            saved_edge: spec.eviction,
             #[cfg(test)]
             cold_reads: 0,
             #[cfg(test)]

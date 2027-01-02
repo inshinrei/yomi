@@ -11,6 +11,7 @@ mod window;
 mod window_gap;
 mod window_load;
 mod window_project;
+mod window_undo;
 
 pub use applied::AppliedOp;
 pub use delta::{Delta, DeltaHeader, Row};
@@ -65,13 +66,13 @@ const _: () = assert!(REQUERY_DIRTY_THRESHOLD.is_none());
 
 #[cfg(all(not(test), target_pointer_width = "64"))]
 const _: () =
-    assert!(core::mem::size_of::<ListWindow>() == 504 && core::mem::align_of::<ListWindow>() == 8);
+    assert!(core::mem::size_of::<ListWindow>() == 592 && core::mem::align_of::<ListWindow>() == 8);
 #[cfg(all(test, target_pointer_width = "64"))]
 const _: () =
-    assert!(core::mem::size_of::<ListWindow>() == 520 && core::mem::align_of::<ListWindow>() == 8);
+    assert!(core::mem::size_of::<ListWindow>() == 608 && core::mem::align_of::<ListWindow>() == 8);
 #[cfg(all(not(test), target_pointer_width = "32"))]
 const _: () =
-    assert!(core::mem::size_of::<ListWindow>() == 312 && core::mem::align_of::<ListWindow>() == 8);
+    assert!(core::mem::size_of::<ListWindow>() == 392 && core::mem::align_of::<ListWindow>() == 8);
 
 const _: () = {
     use core::mem::{align_of, size_of};
@@ -136,6 +137,8 @@ mod review_tests;
 mod test_rows;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_atomic_tests;
 #[cfg(test)]
 mod window_prop;
 #[cfg(test)]

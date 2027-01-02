@@ -11,6 +11,21 @@ pub(crate) fn apply_page<R: QueryRows + ?Sized>(
     rows: &R,
     req: PageRequest,
 ) -> Result<(), StorageError> {
+    crate::window_undo::begin(window);
+    let result = apply_inner(window, rows, req);
+    if result.is_err() {
+        crate::window_undo::rollback(window);
+    } else {
+        crate::window_undo::commit(window);
+    }
+    result
+}
+
+fn apply_inner<R: QueryRows + ?Sized>(
+    window: &mut ListWindow,
+    rows: &R,
+    req: PageRequest,
+) -> Result<(), StorageError> {
     match req {
         PageRequest::Latest { limit } => load_latest(window, rows, page_limit(window.spec, limit)),
         PageRequest::OlderThan { cursor, limit } => {
@@ -350,6 +365,7 @@ fn ingest_one<R: QueryRows + ?Sized>(
         return Ok(());
     }
     if window.table.get_hot(&local).is_some() {
+        crate::window_undo::note(window, local);
         let Some(stamp) = rows.entity_row_into(key_of(window.kind, local), &mut window.payload)?
         else {
             return Err(StorageError::Corrupt);
@@ -367,6 +383,7 @@ fn ingest_one<R: QueryRows + ?Sized>(
     if window.table.len() >= window.table.capacity() {
         evict_n(window, 1);
     }
+    crate::window_undo::note(window, local);
     let Some(stamp) = rows.entity_row_into(key_of(window.kind, local), &mut window.payload)? else {
         return Err(StorageError::Corrupt);
     };
@@ -426,6 +443,7 @@ fn evict_n(window: &mut ListWindow, n: usize) {
 }
 
 fn drop_key(window: &mut ListWindow, local: u64) {
+    crate::window_undo::note(window, local);
     if let Some((_, _, cold)) = window.table.remove(&local) {
         window.spare = cold;
     }
