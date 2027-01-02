@@ -2,25 +2,55 @@ use yomi_storage::{PageScan, StorageError};
 
 use crate::rows::QueryRows;
 use crate::window::{EvictionEdge, Gap, ListWindow, order_of};
+use crate::window_gap::{edges_from_islands, probe_closed};
 
 pub(crate) fn plan_gap<R: QueryRows + ?Sized>(
     window: &ListWindow,
     rows: &R,
     edge: EvictionEdge,
+    cursor: (u64, u64),
+    newer: bool,
 ) -> Result<Option<Gap>, StorageError> {
     let Some(gap) = window.gap else {
         return Ok(None);
     };
-    let Some(newer_lo) = planned_min(window, edge, |order| order >= gap.newer_lo) else {
+    let (newer_floor, older_ceil) = extended_edges(window, gap, cursor, newer);
+    let Some(next) = edges_from_islands(newer_floor, older_ceil, |visit| {
+        visit_planned(window, edge, visit);
+    }) else {
         return Ok(None);
     };
-    let Some(older_hi) = planned_max(window, edge, |order| order < newer_lo) else {
-        return Ok(None);
-    };
-    if older_hi >= newer_lo {
-        return Ok(None);
+    probe_closed(window, rows, next)
+}
+
+/// A keyset page is one contiguous run beside its cursor. `OlderThan` from the
+/// newer island moves `newer_lo` down by that run. `NewerThan` from the older
+/// island moves `older_hi` up by that run.
+fn extended_edges(
+    window: &ListWindow,
+    gap: Gap,
+    cursor: (u64, u64),
+    newer: bool,
+) -> ((u64, u64), (u64, u64)) {
+    let mut newer_floor = gap.newer_lo;
+    let mut older_ceil = gap.older_hi;
+    if !newer && cursor >= gap.newer_lo {
+        for &(local, rank, _) in &window.load_buf {
+            let order = (rank, local);
+            if order < newer_floor {
+                newer_floor = order;
+            }
+        }
     }
-    probe_gap(window, rows, Some(Gap { older_hi, newer_lo }))
+    if newer && cursor <= gap.older_hi {
+        for &(local, rank, _) in &window.load_buf {
+            let order = (rank, local);
+            if order > older_ceil {
+                older_ceil = order;
+            }
+        }
+    }
+    (newer_floor, older_ceil)
 }
 
 pub(crate) fn plan_anchor_gap<R: QueryRows + ?Sized>(
@@ -54,33 +84,7 @@ pub(crate) fn plan_anchor_gap<R: QueryRows + ?Sized>(
     if older_hi >= newer_lo {
         return Ok(None);
     }
-    probe_gap(window, rows, Some(Gap { older_hi, newer_lo }))
-}
-
-fn probe_gap<R: QueryRows + ?Sized>(
-    window: &ListWindow,
-    rows: &R,
-    gap: Option<Gap>,
-) -> Result<Option<Gap>, StorageError> {
-    let Some(gap) = gap else {
-        return Ok(None);
-    };
-    let mut next = None;
-    rows.visit_page_stamps(
-        window.kind,
-        window.parent,
-        PageScan::NewerThan {
-            rank: gap.older_hi.0,
-            local: gap.older_hi.1,
-        },
-        1,
-        &mut |local, rank, _| next = Some((rank, local)),
-    )?;
-    if next == Some(gap.newer_lo) {
-        Ok(None)
-    } else {
-        Ok(Some(gap))
-    }
+    probe_closed(window, rows, Gap { older_hi, newer_lo })
 }
 
 pub(crate) fn planned_at_tail<R: QueryRows + ?Sized>(
@@ -140,35 +144,7 @@ fn evicted(window: &ListWindow, edge: EvictionEdge, local: u64) -> bool {
     worse < n
 }
 
-fn planned_max(
-    window: &ListWindow,
-    edge: EvictionEdge,
-    keep: impl Fn((u64, u64)) -> bool,
-) -> Option<(u64, u64)> {
-    let mut best = None;
-    visit_planned(window, edge, |order| {
-        if keep(order) && best.is_none_or(|held| order > held) {
-            best = Some(order);
-        }
-    });
-    best
-}
-
-fn planned_min(
-    window: &ListWindow,
-    edge: EvictionEdge,
-    keep: impl Fn((u64, u64)) -> bool,
-) -> Option<(u64, u64)> {
-    let mut best = None;
-    visit_planned(window, edge, |order| {
-        if keep(order) && best.is_none_or(|held| order < held) {
-            best = Some(order);
-        }
-    });
-    best
-}
-
-fn visit_planned(window: &ListWindow, edge: EvictionEdge, mut visit: impl FnMut((u64, u64))) {
+fn visit_planned(window: &ListWindow, edge: EvictionEdge, visit: &mut dyn FnMut((u64, u64))) {
     let keys = window.table.keys_slice();
     let hot = window.table.hot_slice();
     for (slot, key) in keys.iter().copied().enumerate() {

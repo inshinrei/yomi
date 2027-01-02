@@ -71,7 +71,7 @@ fn apply_cursor<R: QueryRows + ?Sized>(
     } else {
         EvictionEdge::EvictNewestFirst
     };
-    let gap = plan_gap(window, rows, edge)?;
+    let gap = plan_gap(window, rows, edge, (rank, cursor), newer)?;
     let follow = if newer {
         gap.is_none() && planned_at_tail(window, rows, edge)?
     } else {

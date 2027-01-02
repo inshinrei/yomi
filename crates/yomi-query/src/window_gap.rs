@@ -28,35 +28,71 @@ pub(crate) fn recompute_gap<R: QueryRows + ?Sized>(
     let Some(gap) = window.gap else {
         return Ok(());
     };
-    let Some(newer_lo) = min_where(window, |order| order >= gap.newer_lo) else {
+    let Some(next) = edges_from_islands(gap.newer_lo, gap.older_hi, |visit| {
+        visit_stored(window, visit);
+    }) else {
         window.gap = None;
         return Ok(());
     };
-    let Some(older_hi) = max_where(window, |order| order < newer_lo) else {
-        window.gap = None;
-        return Ok(());
-    };
-    if older_hi >= newer_lo {
-        window.gap = None;
-        return Ok(());
+    window.gap = probe_closed(window, rows, next)?;
+    Ok(())
+}
+
+/// Island edges after a membership change.
+///
+/// `newer_floor` is the low end of the newer island and `older_ceil` is the
+/// high end of the older island. A deleted boundary shrinks that island.
+/// Rows between the edges stay in the hole.
+pub(crate) fn edges_from_islands(
+    newer_floor: (u64, u64),
+    older_ceil: (u64, u64),
+    visit: impl FnOnce(&mut dyn FnMut((u64, u64))),
+) -> Option<Gap> {
+    let mut newer_lo = None;
+    let mut older_hi = None;
+    visit(&mut |order| {
+        if order >= newer_floor && newer_lo.is_none_or(|held| order < held) {
+            newer_lo = Some(order);
+        }
+        if order <= older_ceil && older_hi.is_none_or(|held| order > held) {
+            older_hi = Some(order);
+        }
+    });
+    match (older_hi, newer_lo) {
+        (Some(older_hi), Some(newer_lo)) if older_hi < newer_lo => Some(Gap { older_hi, newer_lo }),
+        _ => None,
     }
+}
+
+pub(crate) fn probe_closed<R: QueryRows + ?Sized>(
+    window: &ListWindow,
+    rows: &R,
+    gap: Gap,
+) -> Result<Option<Gap>, StorageError> {
     let mut next = None;
     rows.visit_page_stamps(
         window.kind,
         window.parent,
         PageScan::NewerThan {
-            rank: older_hi.0,
-            local: older_hi.1,
+            rank: gap.older_hi.0,
+            local: gap.older_hi.1,
         },
         1,
         &mut |local, rank, _| next = Some((rank, local)),
     )?;
-    if next == Some(newer_lo) {
-        window.gap = None;
+    if next == Some(gap.newer_lo) {
+        Ok(None)
     } else {
-        window.gap = Some(Gap { older_hi, newer_lo });
+        Ok(Some(gap))
     }
-    Ok(())
+}
+
+fn visit_stored(window: &ListWindow, visit: &mut dyn FnMut((u64, u64))) {
+    let keys = window.table.keys_slice();
+    let hot = window.table.hot_slice();
+    for (slot, key) in keys.iter().copied().enumerate() {
+        visit(order_of(hot[slot], key));
+    }
 }
 
 pub(crate) fn island_ends(window: &ListWindow, island: Island) -> Option<((u64, u64), (u64, u64))> {

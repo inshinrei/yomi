@@ -141,6 +141,8 @@ mod tests;
 #[cfg(test)]
 mod window_atomic_tests;
 #[cfg(test)]
+mod window_gap_tests;
+#[cfg(test)]
 mod window_prop;
 #[cfg(test)]
 mod window_review_tests;
