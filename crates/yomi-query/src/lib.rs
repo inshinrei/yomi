@@ -10,8 +10,9 @@ mod spec;
 mod window;
 mod window_gap;
 mod window_load;
+mod window_page;
+mod window_plan;
 mod window_project;
-mod window_undo;
 
 pub use applied::AppliedOp;
 pub use delta::{Delta, DeltaHeader, Row};
@@ -66,13 +67,13 @@ const _: () = assert!(REQUERY_DIRTY_THRESHOLD.is_none());
 
 #[cfg(all(not(test), target_pointer_width = "64"))]
 const _: () =
-    assert!(core::mem::size_of::<ListWindow>() == 592 && core::mem::align_of::<ListWindow>() == 8);
+    assert!(core::mem::size_of::<ListWindow>() == 528 && core::mem::align_of::<ListWindow>() == 8);
 #[cfg(all(test, target_pointer_width = "64"))]
 const _: () =
-    assert!(core::mem::size_of::<ListWindow>() == 608 && core::mem::align_of::<ListWindow>() == 8);
+    assert!(core::mem::size_of::<ListWindow>() == 544 && core::mem::align_of::<ListWindow>() == 8);
 #[cfg(all(not(test), target_pointer_width = "32"))]
 const _: () =
-    assert!(core::mem::size_of::<ListWindow>() == 392 && core::mem::align_of::<ListWindow>() == 8);
+    assert!(core::mem::size_of::<ListWindow>() == 328 && core::mem::align_of::<ListWindow>() == 8);
 
 const _: () = {
     use core::mem::{align_of, size_of};

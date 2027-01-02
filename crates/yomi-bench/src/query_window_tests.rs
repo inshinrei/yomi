@@ -171,6 +171,61 @@ fn phase1_hot_scan_allocates_nothing() {
 }
 
 #[test]
+fn steady_scroll_page_allocates_nothing() {
+    let rows = MemRows::fill(400);
+    let mut window = open_window();
+    window
+        .page(&rows, PageRequest::Latest { limit: 50 })
+        .expect("latest");
+    for _ in 0..4 {
+        let older = window.painted_ids().first().copied().unwrap_or(1);
+        window
+            .apply(
+                &rows,
+                PageRequest::OlderThan {
+                    cursor: older,
+                    limit: 10,
+                },
+            )
+            .expect("older");
+        let newer = window.painted_ids().last().copied().unwrap_or(1);
+        window
+            .apply(
+                &rows,
+                PageRequest::NewerThan {
+                    cursor: newer,
+                    limit: 10,
+                },
+            )
+            .expect("newer");
+    }
+    let older = window.painted_ids().first().copied().unwrap_or(1);
+    let guard = NoAllocGuard::new();
+    window
+        .apply(
+            &rows,
+            PageRequest::OlderThan {
+                cursor: older,
+                limit: 10,
+            },
+        )
+        .expect("older");
+    drop(guard);
+    let newer = window.painted_ids().last().copied().unwrap_or(1);
+    let guard = NoAllocGuard::new();
+    window
+        .apply(
+            &rows,
+            PageRequest::NewerThan {
+                cursor: newer,
+                limit: 10,
+            },
+        )
+        .expect("newer");
+    drop(guard);
+}
+
+#[test]
 fn unchanged_refresh_projects_with_no_alloc() {
     let rows = MemRows::fill(200);
     let mut window = open_window();
