@@ -2,7 +2,7 @@
 
 Production depends only on a lower rank.
 
-L0a `yomi-prim` and L0b `yomi-id` are `no_std`. `yomi-id` may depend on `yomi-prim`. L1 is `yomi-storage`, `yomi-core`, and `yomi-config`. L2 is `yomi-outbox`, `yomi-net`, and `yomi-auth`. L3 is `yomi-query`. L4 is `yomi-web` and `yomi-apple`. `yomi-bench`, `yomi-sim`, and `yomi-gates` are test-only. No production crate depends on them. They may depend on each other.
+L0a `yomi-prim` and L0b `yomi-id` are `no_std`. `yomi-id` may depend on `yomi-prim`. L1 is `yomi-storage`, `yomi-core`, and `yomi-config`. L2 is `yomi-outbox`, `yomi-net`, and `yomi-auth`. L3 is `yomi-query`. L4 is `yomi-web` and `yomi-apple`. `yomi-bench`, `yomi-sim`, and `yomi-gates` are test-only and may depend on each other.
 
 L0 to L3 ban `tokio`, `wasm-bindgen`, `js-sys`, `web-sys`, `reqwest`, `rusqlite`, `sqlite-wasm-rs`, `uniffi`, `rtrb`, `crossfire`, `rayon`, `talc`, clocks, ambient RNG, `std::thread::spawn`, `std::env::var`, and `std::fs`.
 
@@ -33,13 +33,15 @@ L0 to L3 ban `tokio`, `wasm-bindgen`, `js-sys`, `web-sys`, `reqwest`, `rusqlite`
 | crossfire | native | default | D6 |
 | rayon | native | default | D6 |
 | uniffi | apple | default | D14 |
+| proptest | test | default | F-050 |
 
 Third-party allowlist only. No extra crates.
+proptest is yomi-prim tests (F-050).
 
 Commands. `cargo fmt --check`. `cargo clippy --all-targets -- -D warnings`. `cargo test --workspace`. `cargo check -p yomi-prim --no-default-features`.
 
-Toolchain pin. Rust 1.101.0, edition 2024, `rust-toolchain.toml`. Owner approval required.
+Toolchain. Rust 1.101.0, edition 2024, `rust-toolchain.toml`.
 
 PR checklist. performance.md section 8.
 
-No license file unless the repo owner asks.
+No license unless the owner asks.

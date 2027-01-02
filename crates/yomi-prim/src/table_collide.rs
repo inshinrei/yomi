@@ -1,10 +1,13 @@
 use core::hash::{Hash, Hasher};
 
+use proptest::prelude::*;
+use proptest::test_runner::Config as ProptestConfig;
+
 use crate::hash::hash_one;
 use crate::index::bucket_count;
 use crate::policy::Full;
 use crate::table::HotColdTable;
-use crate::table_check::{Rng, assert_invariants};
+use crate::table_check::assert_invariants;
 
 /// All values with the same `tag` hash equal, so probes form one run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,27 +81,29 @@ fn colliding_run_wraps_and_survives_middle_delete() {
     assert_invariants(&table);
 }
 
-#[test]
-fn colliding_random_walk_covers_probe_and_shift() {
+#[derive(Clone, Debug)]
+enum CollideOp {
+    Insert { id: u16, hot: u16, cold: u16 },
+    Remove { id: u16 },
+    ReplaceOrReject,
+}
+
+fn collide_walk(ops: &[CollideOp]) {
     let cap = 8usize;
     let tag = wrap_tag(cap);
-    let steps = if cfg!(miri) { 48 } else { 200 };
     let mut table = HotColdTable::with_capacity(cap);
-    let mut rng = Rng::new(0x51F7);
     let buckets = table.index_buckets();
-    for step in 0..steps {
-        let id = rng.usize(12) as u16;
-        let key = Collide { id, tag };
-        match rng.usize(3) {
-            0 => {
-                let _ = table.insert(key, step as u16, (step as u16).wrapping_add(1));
+    for (step, op) in ops.iter().enumerate() {
+        match *op {
+            CollideOp::Insert { id, hot, cold } => {
+                let _ = table.insert(Collide { id, tag }, hot, cold);
             }
-            1 => {
-                let _ = table.remove(&key);
+            CollideOp::Remove { id } => {
+                let _ = table.remove(&Collide { id, tag });
             }
-            _ => {
+            CollideOp::ReplaceOrReject => {
                 if table.len() == cap {
-                    let live = table.keys_slice()[rng.usize(table.len())];
+                    let live = table.keys_slice()[step % table.len()];
                     assert!(table.insert(live, 7, 8).is_ok());
                     let fresh = Collide { id: 20, tag };
                     let before = table.len();
@@ -113,5 +118,33 @@ fn colliding_random_walk_covers_probe_and_shift() {
             let key = table.keys_slice()[slot];
             assert_eq!(table.cold_at(slot), table.get_cold(&key));
         }
+    }
+}
+
+fn collide_op() -> impl Strategy<Value = CollideOp> {
+    prop_oneof![
+        (0u16..12, any::<u16>(), any::<u16>()).prop_map(|(id, hot, cold)| CollideOp::Insert {
+            id,
+            hot,
+            cold
+        }),
+        (0u16..12).prop_map(|id| CollideOp::Remove { id }),
+        Just(CollideOp::ReplaceOrReject),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: if cfg!(miri) { 4 } else { 64 },
+        max_shrink_iters: if cfg!(miri) { 0 } else { 1024 },
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn colliding_random_walk_covers_probe_and_shift(
+        ops in prop::collection::vec(collide_op(), 1..if cfg!(miri) { 24 } else { 96 }),
+    ) {
+        collide_walk(&ops);
     }
 }

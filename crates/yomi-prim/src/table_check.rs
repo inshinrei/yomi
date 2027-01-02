@@ -25,28 +25,3 @@ where
     }
     assert_eq!(table.cold_at(table.len()), None);
 }
-
-pub(crate) struct Rng(u64);
-
-impl Rng {
-    pub(crate) fn new(seed: u64) -> Self {
-        Self(seed | 1)
-    }
-
-    pub(crate) fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    pub(crate) fn usize(&mut self, n: usize) -> usize {
-        if n == 0 {
-            0
-        } else {
-            (self.next() as usize) % n
-        }
-    }
-}

@@ -1,8 +1,18 @@
 use alloc::vec::Vec;
 
+use proptest::prelude::*;
+use proptest::test_runner::Config as ProptestConfig;
+
 use crate::policy::Full;
 use crate::table::HotColdTable;
-use crate::table_check::{Rng, assert_invariants};
+use crate::table_check::assert_invariants;
+
+#[derive(Clone, Debug)]
+enum Op {
+    Insert { key: u16, hot: u32, cold: u32 },
+    Remove { key: u16 },
+    ReplaceOrReject,
+}
 
 struct Model {
     keys: Vec<u16>,
@@ -104,26 +114,19 @@ fn apply_remove(table: &mut HotColdTable<u16, u32, u32>, model: &mut Model, key:
     }
 }
 
-fn walk(cap: usize, steps: usize, seed: u64) {
+fn walk(cap: usize, ops: &[Op]) {
     let mut table = HotColdTable::with_capacity(cap);
     let mut model = Model::new();
-    let mut rng = Rng::new(seed);
     let buckets = table.index_buckets();
-    for step in 0..steps {
-        let key = rng.usize(24) as u16;
-        match rng.usize(3) {
-            0 => apply_insert(
-                &mut table,
-                &mut model,
-                key,
-                step as u32,
-                (step as u32).wrapping_mul(3),
-                cap,
-            ),
-            1 => apply_remove(&mut table, &mut model, key),
-            _ => {
+    for (step, op) in ops.iter().enumerate() {
+        match *op {
+            Op::Insert { key, hot, cold } => {
+                apply_insert(&mut table, &mut model, key, hot, cold, cap);
+            }
+            Op::Remove { key } => apply_remove(&mut table, &mut model, key),
+            Op::ReplaceOrReject => {
                 if table.len() == cap && cap > 0 {
-                    let live = table.keys_slice()[rng.usize(table.len())];
+                    let live = table.keys_slice()[step % table.len()];
                     apply_insert(
                         &mut table,
                         &mut model,
@@ -132,7 +135,7 @@ fn walk(cap: usize, steps: usize, seed: u64) {
                         (step as u32).wrapping_add(9),
                         cap,
                     );
-                    let fresh = 40 + rng.usize(8) as u16;
+                    let fresh = 40 + (step as u16 % 8);
                     apply_insert(&mut table, &mut model, fresh, 1, 2, cap);
                 }
             }
@@ -142,17 +145,39 @@ fn walk(cap: usize, steps: usize, seed: u64) {
     }
 }
 
-#[test]
-fn random_insert_remove_replace_holds_invariants() {
-    let steps = if cfg!(miri) { 40 } else { 240 };
-    let caps: &[usize] = if cfg!(miri) {
-        &[0, 1, 4]
-    } else {
-        &[0, 1, 2, 8, 16]
-    };
-    for &cap in caps {
-        for seed in [1u64, 7, 99, 0xC0FFEE] {
-            walk(cap, steps, seed ^ cap as u64);
-        }
+fn cases() -> u32 {
+    if cfg!(miri) { 4 } else { 64 }
+}
+
+fn op_strategy() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (0u16..24, any::<u32>(), any::<u32>()).prop_map(|(key, hot, cold)| Op::Insert {
+            key,
+            hot,
+            cold
+        }),
+        (0u16..24).prop_map(|key| Op::Remove { key }),
+        Just(Op::ReplaceOrReject),
+    ]
+}
+
+fn config() -> ProptestConfig {
+    ProptestConfig {
+        cases: cases(),
+        max_shrink_iters: if cfg!(miri) { 0 } else { 1024 },
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn random_insert_remove_replace_holds_invariants(
+        cap in 0usize..=16,
+        ops in prop::collection::vec(op_strategy(), 1..if cfg!(miri) { 24 } else { 96 }),
+    ) {
+        walk(cap, &ops);
     }
 }
