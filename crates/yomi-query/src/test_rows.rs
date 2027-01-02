@@ -2,6 +2,7 @@ use yomi_id::{EntityKey, EntityKind};
 use yomi_storage::StorageError;
 
 use crate::{Delta, ListedRow, QueryEngine, QueryRows};
+use yomi_storage::PageScan;
 
 struct MemRow {
     key: EntityKey,
@@ -161,6 +162,102 @@ impl QueryRows for MemRows {
         for index in order.into_iter().take(limit as usize) {
             let row = &self.rows[index];
             visit(row.key.local_raw, row.rev, &row.bytes);
+        }
+        Ok(())
+    }
+
+    fn entity_parent(&self, key: EntityKey) -> Result<Option<EntityKey>, StorageError> {
+        Ok(self
+            .rows
+            .iter()
+            .find(|row| row.key == key)
+            .and_then(|row| row.parent))
+    }
+
+    fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
+        if self.fail == Some(key) {
+            return Err(StorageError::Io);
+        }
+        Ok(self
+            .rows
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| (row.rank, row.rev)))
+    }
+
+    fn visit_page_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        scan: PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        if self.fail_list == Some(kind) {
+            return Err(StorageError::Io);
+        }
+        let mut order: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.key.kind == kind && parent.is_none_or(|wanted| row.parent == Some(wanted))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        order.sort_by_key(|index| (self.rows[*index].rank, self.rows[*index].key.local_raw));
+        match scan {
+            PageScan::Latest => {
+                for index in order.into_iter().rev().take(limit as usize) {
+                    let row = &self.rows[index];
+                    visit(row.key.local_raw, row.rank, row.rev);
+                }
+            }
+            PageScan::OlderThan { rank, local } => {
+                let mut seen = 0;
+                for index in order.into_iter().rev() {
+                    let row = &self.rows[index];
+                    if (row.rank, row.key.local_raw) < (rank, local) {
+                        visit(row.key.local_raw, row.rank, row.rev);
+                        seen += 1;
+                        if seen >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
+            PageScan::NewerThan { rank, local } => {
+                let mut seen = 0;
+                for index in order {
+                    let row = &self.rows[index];
+                    if (row.rank, row.key.local_raw) > (rank, local) {
+                        visit(row.key.local_raw, row.rank, row.rev);
+                        seen += 1;
+                        if seen >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
+            PageScan::Between {
+                lo_rank,
+                lo_local,
+                hi_rank,
+                hi_local,
+            } => {
+                let mut seen = 0;
+                for index in order {
+                    let row = &self.rows[index];
+                    let key = (row.rank, row.key.local_raw);
+                    if key >= (lo_rank, lo_local) && key <= (hi_rank, hi_local) {
+                        visit(row.key.local_raw, row.rank, row.rev);
+                        seen += 1;
+                        if seen >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }

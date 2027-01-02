@@ -180,7 +180,7 @@ fn visit_specs(store: &NativeStore, specs: &[QuerySpec]) -> Result<(), i32> {
                     QuerySpec::Key { key } => {
                         let _ = rows.entity_row_into(key, &mut bytes)?;
                     }
-                    QuerySpec::List { kind, parent } => {
+                    QuerySpec::List { kind, parent } | QuerySpec::Window { kind, parent, .. } => {
                         rows.visit_stamps(kind, parent, 256, &mut |_l, rev| {
                             black_box(rev);
                         })?;

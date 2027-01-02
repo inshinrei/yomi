@@ -21,6 +21,17 @@ impl<const WORDS: usize> DirtyBitset<WORDS> {
     }
 
     #[inline]
+    pub fn contains(&self, bit: usize) -> bool {
+        let Some(word) = bit.checked_div(64) else {
+            return false;
+        };
+        if word >= WORDS {
+            return false;
+        }
+        self.words[word] & (1u64 << (bit % 64)) != 0
+    }
+
+    #[inline]
     pub fn intersects(&self, other: &Self) -> bool {
         self.words
             .iter()

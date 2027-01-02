@@ -62,6 +62,21 @@ impl StoreRead for MemOutbox {
         Ok(Vec::new())
     }
 
+    fn entity_order(&self, _kind: u16, _local: u64) -> Result<Option<(u64, u64)>, StorageError> {
+        Err(StorageError::Unsupported)
+    }
+
+    fn visit_page_stamps(
+        &self,
+        _kind: u16,
+        _parent: Option<(u16, u64)>,
+        _scan: yomi_storage::PageScan,
+        _limit: u32,
+        _visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Unsupported)
+    }
+
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         Ok(self
             .rows

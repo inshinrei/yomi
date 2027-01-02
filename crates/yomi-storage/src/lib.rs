@@ -13,6 +13,7 @@ mod port;
 mod row;
 mod schema;
 mod schema_ack;
+mod schema_page;
 mod schema_parent;
 mod schema_poll;
 mod schema_rank;
@@ -35,7 +36,7 @@ pub use http_url::{http_origin, relative_path_ok, same_http_origin, url_bytes_ok
 pub use plan::{Migration, MigrationPlan, PlanError, USER_VERSION_LIMIT, plan};
 pub use port::{
     EntityListRow, IdRead, IdWrite, LeaseAck, LeaseWrite, OutboxClaim, OutboxFail, OutboxInsert,
-    OutboxPark, OutboxRow, OutboxState, StoragePort, StorageTx, StoreRead,
+    OutboxPark, OutboxRow, OutboxState, PageScan, StoragePort, StorageTx, StoreRead,
 };
 pub use row::{
     IdRow, RemoteKey, RemoteShape, put_order_u64, put_u64, remote_shape, take_order_u64, take_u8,
@@ -62,6 +63,11 @@ pub use schema::{
 pub use schema_ack::{
     ACK_MARKER_RETENTION, COUNT_ACK_SQL, DELETE_ACK_SQL, LEASE_ACK_SQL, LIST_ACK_SQL,
     LIVE_OUTBOX_TARGET_SQL, RECLAIM_BOUND_ACK_SQL,
+};
+pub use schema_page::{
+    PAGE_KIND_LATEST_SQL, PAGE_KIND_NEWER_SQL, PAGE_KIND_OLDER_SQL, PAGE_KIND_RANGE_SQL,
+    PAGE_PARENT_LATEST_SQL, PAGE_PARENT_NEWER_SQL, PAGE_PARENT_OLDER_SQL, PAGE_PARENT_RANGE_SQL,
+    SELECT_ENTITY_ORDER_SQL,
 };
 pub use schema_parent::{ENTITY_PARENT_SQL_V9, SELECT_ENTITY_PARENT_SQL, UPDATE_ENTITY_PARENT_SQL};
 pub use schema_poll::{

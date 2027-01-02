@@ -226,6 +226,25 @@ impl<'conn> DomainRead<'conn> {
     ) -> Result<(), StorageError> {
         visit_stamps(self.conn, kind, parent, limit, visit)
     }
+
+    pub(crate) fn entity_order(
+        &self,
+        kind: u16,
+        local: u64,
+    ) -> Result<Option<(u64, u64)>, StorageError> {
+        super::rows_page::entity_order(self.conn, kind, local)
+    }
+
+    pub(crate) fn visit_page_stamps(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        scan: yomi_storage::PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        super::rows_page::visit_page_stamps(self.conn, kind, parent, scan, limit, visit)
+    }
 }
 
 fn fetch_entity(

@@ -69,6 +69,25 @@ impl QueryRows for BenchRows {
         }
         Ok(())
     }
+
+    fn entity_order(&self, _key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
+        Err(StorageError::Unsupported)
+    }
+
+    fn visit_page_stamps(
+        &self,
+        _kind: EntityKind,
+        _parent: Option<EntityKey>,
+        _scan: yomi_storage::PageScan,
+        _limit: u32,
+        _visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Unsupported)
+    }
+
+    fn entity_parent(&self, _key: EntityKey) -> Result<Option<EntityKey>, StorageError> {
+        Err(StorageError::Unsupported)
+    }
 }
 
 fn query_mark_dirty_mutation_site() {}
