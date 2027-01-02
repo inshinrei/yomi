@@ -9,10 +9,23 @@ mod coalesce;
 mod dirty;
 mod fair;
 mod hash;
+mod index;
 mod inflight;
 mod policy;
 mod spsc;
+mod table;
 mod token;
+
+#[cfg(test)]
+mod table_check;
+#[cfg(test)]
+mod table_churn;
+#[cfg(test)]
+mod table_collide;
+#[cfg(test)]
+mod table_prop;
+#[cfg(test)]
+mod table_tests;
 
 pub use batch::BatchingQueue;
 pub use cancel::CancelGen;
@@ -24,6 +37,7 @@ pub use policy::{Counter, Full, OverflowPolicy};
 pub use slotmap::SlotMap;
 pub use smallvec::SmallVec;
 pub use spsc::LocalSpsc;
+pub use table::HotColdTable;
 pub use token::TokenBucket;
 
 const _: () = {
@@ -55,6 +69,8 @@ const _: () = {
     assert!(align_of::<InFlightTable<u64, u64>>() == 8);
     assert!(size_of::<LocalSpsc<u64>>() == 56);
     assert!(align_of::<LocalSpsc<u64>>() == 8);
+    assert!(size_of::<HotColdTable<u64, u64, u64>>() == 112);
+    assert!(align_of::<HotColdTable<u64, u64, u64>>() == 8);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -70,4 +86,6 @@ const _: () = {
     assert!(align_of::<InFlightTable<u64, u64>>() == 8);
     assert!(size_of::<LocalSpsc<u64>>() == 32);
     assert!(align_of::<LocalSpsc<u64>>() == 8);
+    assert!(size_of::<HotColdTable<u64, u64, u64>>() == 56);
+    assert!(align_of::<HotColdTable<u64, u64, u64>>() == 4);
 };
