@@ -69,6 +69,15 @@ fn remove_last_slot_does_not_rewrite() {
 }
 
 #[test]
+fn bucket_count_matches_the_spec() {
+    for (max_entries, buckets) in [(0, 0), (1, 2), (3, 8), (8, 16), (9, 32)] {
+        assert_eq!(crate::index::bucket_count(max_entries), buckets);
+        let table = HotColdTable::<u32, u32, u32>::with_capacity(max_entries);
+        assert_eq!(table.index_buckets(), buckets);
+    }
+}
+
+#[test]
 fn replace_at_cap_succeeds() {
     let mut table = HotColdTable::with_capacity(1);
     assert_eq!(table.insert(7, 1, 2), Ok(None));
