@@ -48,6 +48,14 @@ pub struct EntityListRow {
     pub bytes: Vec<u8>,
 }
 
+/// Keyset page scan over the v11 `(rank, local_order)` covering indexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageScan {
+    Latest,
+    OlderThan { rank: u64, local: u64 },
+    NewerThan { rank: u64, local: u64 },
+}
+
 pub trait StoreRead: IdRead {
     fn entity_bytes(&self, kind: u16, local: u64) -> Result<Option<Vec<u8>>, StorageError>;
     fn entity_parent(&self, kind: u16, local: u64) -> Result<Option<(u16, u64)>, StorageError>;
@@ -103,6 +111,24 @@ pub trait StoreRead: IdRead {
         self.visit_entities(kind, parent, limit, &mut |local, rev, _bytes| {
             visit(local, rev);
         })
+    }
+    /// `(rank, rev)` for one stored row. Default is a miss.
+    fn entity_order(&self, kind: u16, local: u64) -> Result<Option<(u64, u64)>, StorageError> {
+        let _ = (kind, local);
+        Ok(None)
+    }
+    /// Visit at most `limit` `(local, rank, rev)` stamps for a keyset page.
+    /// Default visits nothing. Native and Web stores override with index scans.
+    fn visit_page_stamps(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        scan: PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        let _ = (kind, parent, scan, limit, visit);
+        Ok(())
     }
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError>;
     fn outbox_state(&self, seq_id: u64) -> Result<Option<OutboxState>, StorageError>;

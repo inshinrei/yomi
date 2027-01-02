@@ -7,6 +7,9 @@ mod interest;
 mod paint;
 mod rows;
 mod spec;
+mod window;
+mod window_load;
+mod window_project;
 
 pub use applied::AppliedOp;
 pub use delta::{Delta, DeltaHeader, Row};
@@ -14,6 +17,7 @@ pub use engine::QueryEngine;
 pub use paint::MEMBERSHIP_CAP;
 pub use rows::{ListedRow, QueryRows};
 pub use spec::{MAX_QUERIES, QuerySpec, REQUERY_DIRTY_THRESHOLD};
+pub use window::{EvictionEdge, ListWindow, PageRequest, SortScratch, WindowSpec};
 
 /// Packed live-query handle. `query.md` names this `u32`.
 ///
@@ -63,6 +67,9 @@ const _: () = {
     assert!(size_of::<QueryId>() == 4 && align_of::<QueryId>() == 4);
     assert!(size_of::<QueryError>() == 1 && align_of::<QueryError>() == 1);
     assert!(size_of::<QuerySpec>() == 32 && align_of::<QuerySpec>() == 8);
+    assert!(size_of::<EvictionEdge>() == 1 && align_of::<EvictionEdge>() == 1);
+    assert!(size_of::<WindowSpec>() == 12 && align_of::<WindowSpec>() == 4);
+    assert!(size_of::<PageRequest>() == 24 && align_of::<PageRequest>() == 8);
     assert!(size_of::<engine::QuerySlot>() == 40 && align_of::<engine::QuerySlot>() == 8);
     assert!(size_of::<engine::QuerySlot>() <= 128);
     assert!(size_of::<DeltaHeader>() == 24 && align_of::<DeltaHeader>() == 8);
@@ -116,3 +123,7 @@ mod review_tests;
 mod test_rows;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_prop;
+#[cfg(test)]
+mod window_tests;

@@ -215,6 +215,22 @@ impl StoreRead for Reader<'_> {
         self.domain()?.visit_stamps(kind, parent, limit, visit)
     }
 
+    fn entity_order(&self, kind: u16, local: u64) -> Result<Option<(u64, u64)>, StorageError> {
+        self.domain()?.entity_order(kind, local)
+    }
+
+    fn visit_page_stamps(
+        &self,
+        kind: u16,
+        parent: Option<(u16, u64)>,
+        scan: yomi_storage::PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        self.domain()?
+            .visit_page_stamps(kind, parent, scan, limit, visit)
+    }
+
     fn outbox_row(&self, seq_id: u64) -> Result<Option<OutboxRow>, StorageError> {
         self.domain()?.outbox_row(seq_id)
     }

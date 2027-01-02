@@ -12,5 +12,8 @@ yomi-id = { path = "../yomi-id" }
 yomi-prim = { path = "../yomi-prim" }
 yomi-storage = { path = "../yomi-storage" }
 
+[dev-dependencies]
+proptest = { version = "=1.12.0", default-features = true }
+
 [lints]
 workspace = true

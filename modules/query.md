@@ -96,6 +96,16 @@ Optional evaluation path for list windows whose backing store is a `yomi_prim::H
 
 The result is emitted as the existing `Delta<Row>` (`order`, `upserted`, `removed`). `WindowSpec` and the `Delta<Row>` / `DeltaHeader` ABI are unchanged, so Web (`postcard` frames) and Apple (UniFFI) still receive AoS row structs. `painted_cap` and `store_cap` keep their current meaning.
 
+## F-031 window choices
+
+List order is `(rank, local)` ascending, matching the v11 covering indexes. `Latest` paints the newest tail of that order. `PageRequest` cursors are the edge row's `local`; the window looks up that row's `rank` and walks the covering index. No schema migration.
+
+A gap is one hole between two loaded islands: consecutive stored keys whose storage successor is not the next stored key. Jump-to-message keeps the previous latest island when it does not overlap the ±before/after neighborhood, then records that hole. Healing walks `NewerThan` from the older island or `OlderThan` from the newer island until the successor check finds no hole.
+
+`OlderThan` / deep scrollback evicts newest first. `NewerThan` and `Latest` evict oldest first. `AroundAnchor` uses `WindowSpec.eviction`. Painted and stored lengths stay within `painted_cap` and `store_cap` after every page, refresh, insert, and remove.
+
+Unwindowed `QuerySpec::List` drain stays the membership prefix so B5 and the drain allocation bound stay on the existing path. Windows are `ListWindow`.
+
 ## Left out
 
 - No arbitrary ad-hoc SQL strings exposed to UI components.

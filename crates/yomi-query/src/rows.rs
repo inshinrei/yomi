@@ -1,5 +1,5 @@
 use yomi_id::{EntityKey, EntityKind};
-use yomi_storage::{StorageError, StoreRead};
+use yomi_storage::{PageScan, StorageError, StoreRead};
 
 /// One stored list member. `rank` is the persisted sort key.
 /// Default order is `(rank, local)` ascending. `rev` bumps on every Put.
@@ -74,6 +74,25 @@ pub trait QueryRows {
             visit(local, rev);
         })
     }
+
+    /// `(rank, rev)` for one stored row. Default is a miss.
+    fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
+        let _ = key;
+        Ok(None)
+    }
+
+    /// Visit at most `limit` `(local, rank, rev)` stamps for a keyset page.
+    fn visit_page_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        scan: PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        let _ = (kind, parent, scan, limit, visit);
+        Ok(())
+    }
 }
 
 impl<T: StoreRead + ?Sized> QueryRows for T {
@@ -136,5 +155,21 @@ impl<T: StoreRead + ?Sized> QueryRows for T {
     ) -> Result<(), StorageError> {
         let parent = parent.map(|key| (key.kind.0, key.local_raw));
         StoreRead::visit_stamps(self, kind.0, parent, limit, visit)
+    }
+
+    fn entity_order(&self, key: EntityKey) -> Result<Option<(u64, u64)>, StorageError> {
+        StoreRead::entity_order(self, key.kind.0, key.local_raw)
+    }
+
+    fn visit_page_stamps(
+        &self,
+        kind: EntityKind,
+        parent: Option<EntityKey>,
+        scan: PageScan,
+        limit: u32,
+        visit: &mut dyn FnMut(u64, u64, u64),
+    ) -> Result<(), StorageError> {
+        let parent = parent.map(|key| (key.kind.0, key.local_raw));
+        StoreRead::visit_page_stamps(self, kind.0, parent, scan, limit, visit)
     }
 }

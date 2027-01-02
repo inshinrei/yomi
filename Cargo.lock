@@ -983,6 +983,7 @@ dependencies = [
 name = "yomi-query"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "slotmap",
  "yomi-core",
  "yomi-id",

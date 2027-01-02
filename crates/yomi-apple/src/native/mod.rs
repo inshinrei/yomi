@@ -4,6 +4,7 @@ mod open;
 mod outbox;
 mod preflight;
 mod rows;
+mod rows_page;
 mod sql;
 mod sql_ack;
 mod sql_poll;
@@ -65,3 +66,6 @@ mod tests_parent;
 
 #[cfg(test)]
 mod tests_rank;
+
+#[cfg(test)]
+mod tests_page;

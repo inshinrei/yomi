@@ -80,6 +80,9 @@ mod query_delta_sqlite;
 #[cfg(test)]
 mod query_drain_alloc;
 
+#[cfg(test)]
+mod query_window_tests;
+
 #[cfg(all(not(target_arch = "wasm32"), not(miri)))]
 pub mod query_ivm;
 
